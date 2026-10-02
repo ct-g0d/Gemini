@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self'; img-src 'self' https: http: data: chrome-extension: file:; script-src 'self'; connect-src 'none'">
+  <title>Gemini</title>
+  <link rel="stylesheet" href="styles.css">
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <header>
+    <div class="titlebar">
+      <div class="window-controls" aria-label="窗口控制">
+        <button class="traffic close" id="close-window" aria-label="关闭窗口"><img class="tl tl-base" src="../assets/icons/traffic/close.png" alt="" draggable="false"><img class="tl tl-hover" src="../assets/icons/traffic/close-hover.png" alt="" draggable="false"></button>
+        <button class="traffic minimize" id="minimize-window" aria-label="最小化窗口"><img class="tl tl-base" src="../assets/icons/traffic/minimize.png" alt="" draggable="false"><img class="tl tl-hover" src="../assets/icons/traffic/minimize-hover.png" alt="" draggable="false"></button>
+        <button class="traffic fullscreen" id="fullscreen-window" aria-label="进入全屏"><img class="tl tl-base" src="../assets/icons/traffic/fullscreen.png" alt="" draggable="false"><img class="tl tl-hover" src="../assets/icons/traffic/fullscreen-hover.png" alt="" draggable="false"></button>
+      </div>
+      <button class="tool tab-search" id="tab-search" aria-label="搜索标签页" title="搜索标签页"><i class="icon down"></i></button>
+      <div id="tabs" role="tablist" aria-label="标签页"></div>
+      <button class="tool add-tab" id="add-tab" aria-label="添加标签页" title="新建标签页 (Ctrl+T)"><i class="icon add"></i></button>
+      <div class="window-drag"></div>
+    </div>
+    <div class="toolbar" aria-label="浏览器工具栏">
+      <button class="tool" id="back" aria-label="后退" title="后退 (Alt+←)"><i class="icon back"></i></button>
+      <button class="tool" id="forward" aria-label="前进" title="前进 (Alt+→)"><i class="icon forward"></i></button>
+      <button class="tool" id="reload" aria-label="刷新" title="重新加载此网页 (Ctrl+R)"><i class="icon reload"></i></button>
+      <button class="tool" id="home" aria-label="主页" title="主页"><i class="icon home"></i></button>
+      <form class="address" id="address-form">
+        <button type="button" class="tool site-info" id="site-info" aria-label="查看网站信息"><i class="icon tune"></i></button>
+        <input id="omnibox" aria-label="搜索或输入网址" placeholder="在 Google 中搜索，或输入网址" autocomplete="off" spellcheck="false" list="address-suggestions">
+        <datalist id="address-suggestions"></datalist>
+        <button type="button" class="tool favorite" id="favorite" aria-label="为此标签页添加书签" title="为此标签页添加书签 (Ctrl+D)"><i class="icon star"></i></button>
+      </form>
+      <button class="tool" id="extensions" aria-label="扩展程序" title="扩展程序"><i class="icon extensions"></i></button>
+      <span class="separator"></span>
+      <button class="tool" id="history" aria-label="历史记录" title="历史记录" aria-haspopup="dialog"><i class="icon history"></i></button>
+      <button class="tool" id="downloads" aria-label="下载" title="下载内容"><i class="icon download"></i><svg class="dl-ring" viewBox="0 0 34 34" aria-hidden="true"><circle class="dl-track" cx="17" cy="17" r="13"></circle><circle class="dl-bar" cx="17" cy="17" r="13"></circle></svg><span class="dl-dot" aria-hidden="true"></span></button>
+      <button class="tool" id="profile" aria-label="个人资料" title="个人资料"><i class="icon person"></i></button>
+      <button class="tool" id="menu-button" aria-label="自定义及控制 Gemini" title="自定义及控制 Gemini" aria-haspopup="menu" aria-expanded="false"><i class="icon more"></i></button>
+    </div>
+    <nav id="bookmark-bar" aria-label="书签栏"></nav>
+  </header>
+  <main>
+    <section id="new-tab" aria-label="新标签页">
+      <nav class="google-links"><a href="https://mail.google.com/">Gmail</a><a href="https://www.google.com/imghp">图片</a><button class="tool" id="google-apps" aria-label="Google 应用"><i class="icon grid"></i></button></nav>
+      <div class="ntp-content">
+        <div class="logo-wrap"><img class="google-logo" src="../assets/google-logo.png" width="272" height="92" alt="Google"></div>
+        <form id="search-form" class="realbox"><i class="icon search"></i><input id="search-input" aria-label="在 Google 中搜索" placeholder="在 Google 中搜索，或输入网址" autocomplete="off"><button class="tool" type="submit" aria-label="搜索"><i class="icon forward"></i></button></form>
+        <div id="shortcuts"></div>
+      </div>
+      <button class="customize" id="customize"><i class="icon edit"></i>自定义 Gemini</button>
+    </section>
+    <section id="library" hidden><div class="library-header"><h1 id="library-title"></h1><input id="library-search" type="search" aria-label="搜索此页面" placeholder="搜索"></div><div class="library-body"><nav id="library-nav"></nav><div id="library-content"></div></div></section>
+  </main>
+  <div id="popup" role="dialog" hidden></div>
+  <div id="tab-preview" hidden></div>
+  <output id="error" role="alert" hidden></output>
+</body>
+</html>

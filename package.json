@@ -1,0 +1,30 @@
+{
+  "name": "gemini",
+  "version": "2.1.0",
+  "description": "Outlook",
+  "main": "src/main.js",
+  "private": true,
+  "scripts": {
+    "start": "electron .",
+    "dist": "electron-builder --win portable --x64"
+  },
+  "build": {
+    "appId": "com.geminii.browser",
+    "productName": "Outlook",
+    "compression": "maximum",
+    "electronLanguages": ["en-US", "zh-CN", "ru"],
+    "files": ["src/**/*", "package.json"],
+    "directories": { "output": "dist" },
+    "electronFuses": {
+      "runAsNode": false,
+      "enableNodeOptionsEnvironmentVariable": false,
+      "enableNodeCliInspectArguments": false
+    },
+    "win": { "target": "portable", "icon": "src/assets/gemini.ico", "executableName": "Geminii", "signExecutable": false },
+    "portable": { "artifactName": "Geminii.exe", "useZip": true }
+  },
+  "devDependencies": {
+    "electron": "44.5.1",
+    "electron-builder": "^26.15.3"
+  }
+}
