@@ -1,5 +1,6 @@
 const { app, BrowserWindow, WebContentsView, ipcMain, session, shell, screen, safeStorage, dialog } = require('electron');
 const path = require('node:path');
+const fs = require('node:fs');
 
 const { AppController } = require('./main/app-controller.js');
 const { CertificateManager } = require('./main/certificate-manager.js');
@@ -20,19 +21,29 @@ let privateDownloadManager = null;
 
 // Cast/SSDP discovery opens inbound multicast sockets, which is what makes
 // Windows raise the firewall prompt for an unsigned portable app. Nothing in
-// Gemini uses Cast, so the whole subsystem stays off. Must run before ready.
+// Surfex uses Cast, so the whole subsystem stays off. Must run before ready.
 app.commandLine.appendSwitch('disable-features', 'MediaRouter');
+
+// GPU raster/zero-copy are left to Chromium's per-GPU defaults: forcing them
+// on Windows causes flicker, stale frames and GPU process crashes on some drivers.
+
+// Expose Chrome DevTools Protocol port only when explicitly requested via CLI or env
+const cliDebugPort = process.argv.find((arg) => arg.startsWith('--remote-debugging-port='))?.split('=')[1];
+const debugPort = cliDebugPort || process.env.GEMINI_DEBUG_PORT;
+if (debugPort) {
+  app.commandLine.appendSwitch('remote-debugging-port', String(debugPort));
+}
 
 function createBrowserWindow() {
   const window = new BrowserWindow({
     width: 1380,
     height: 900,
-    minWidth: 860,
-    minHeight: 600,
+    minWidth: 440,
+    minHeight: 160,
     frame: false,
     backgroundColor: '#ffffff',
-    title: 'Gemini',
-    icon: path.join(__dirname, 'assets/gemini.ico'),
+    title: 'Surfex',
+    icon: path.join(__dirname, 'assets/surfex.ico'),
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
       nodeIntegration: false,
@@ -52,6 +63,7 @@ function createRemoteView({ sessionPartition }) {
       contextIsolation: true,
       sandbox: true,
       webSecurity: true,
+      plugins: true,
       partition: sessionPartition,
     },
   });
@@ -76,7 +88,8 @@ function createOverlayView() {
 }
 
 function buildControllers() {
-  const store = new Store({ filePath: path.join(app.getPath('userData'), 'gemini-data.json') });
+  prepareDataRoot();
+  const store = new Store({ filePath: path.join(dataRoot, 'gemini-data.json') });
   const loadResult = store.load();
   const ownerResolver = (webContents) => appController?.resolveWebContents(webContents) || null;
 
@@ -144,19 +157,41 @@ function buildControllers() {
   appController.storeNotice = loadResult.notice || null;
   // Popup windows are plain user-level BrowserWindows: no installation and no
   // elevation is ever required to open, track, or close them.
-  appController.setPopupManager(new PopupManager({ iconPath: path.join(__dirname, 'assets/gemini.ico') }));
+  appController.setPopupManager(new PopupManager({ iconPath: path.join(__dirname, 'assets/surfex.ico') }));
   appController.setCertificateManager(new CertificateManager());
-  appController.extensions = new ExtensionManager({ appController, session: sessionManager.getNormalSession(), directory: path.join(app.getPath('userData'), 'extensions'), dialog, BrowserWindow });
+  appController.extensions = new ExtensionManager({ appController, session: sessionManager.getNormalSession(), directory: path.join(dataRoot, 'extensions'), dialog, BrowserWindow });
   registerIpc({ ipcMain, appController });
-  registerPasswordIpc({ ipcMain, appController, safeStorage, filePath: path.join(app.getPath('userData'), 'passwords.enc') });
+  registerPasswordIpc({ ipcMain, appController, safeStorage, filePath: path.join(dataRoot, 'passwords.enc') });
   return appController;
 }
 
 let secondInstancePending = false;
-const RUNTIME_APP_NAME = 'Geminii';
+const RUNTIME_APP_NAME = 'Surfex';
+const DATA_APP_NAME = 'gemini';
 app.setName(RUNTIME_APP_NAME);
-app.setPath('userData', path.join(app.getPath('appData'), RUNTIME_APP_NAME));
+// Carry the Chromium profile (cookies, site logins) over from the old Geminii name;
+// if the folder is still locked by a running Geminii, keep using it this launch.
+let userDataRoot = path.join(app.getPath('appData'), RUNTIME_APP_NAME);
+const oldUserDataRoot = path.join(app.getPath('appData'), 'Geminii');
+if (!fs.existsSync(userDataRoot) && fs.existsSync(oldUserDataRoot)) {
+  try { fs.renameSync(oldUserDataRoot, userDataRoot); } catch { userDataRoot = oldUserDataRoot; }
+}
+app.setPath('userData', userDataRoot);
 const hasSingleInstanceLock = app.requestSingleInstanceLock();
+const dataRoot = path.join(app.getPath('appData'), DATA_APP_NAME);
+const legacyDataRoot = userDataRoot;
+
+function prepareDataRoot() {
+  fs.mkdirSync(dataRoot, { recursive: true });
+  for (const name of ['gemini-data.json', 'passwords.enc']) {
+    const target = path.join(dataRoot, name);
+    const legacy = path.join(legacyDataRoot, name);
+    if (!fs.existsSync(target) && fs.existsSync(legacy)) fs.copyFileSync(legacy, target);
+  }
+  const extensions = path.join(dataRoot, 'extensions');
+  const legacyExtensions = path.join(legacyDataRoot, 'extensions');
+  if (!fs.existsSync(extensions) && fs.existsSync(legacyExtensions)) fs.cpSync(legacyExtensions, extensions, { recursive: true });
+}
 
 // "Open specific pages" startup: explicit pages win over session restore.
 function openStartupPages(appController, targetWindow) {
@@ -189,7 +224,7 @@ function parseCommandLineTargets(argv = [], cwd = process.cwd()) {
     const arg = args[i];
     if (!arg || typeof arg !== 'string') continue;
     if (arg.startsWith('--') || arg.startsWith('-')) continue;
-    if (arg === '.' || arg.endsWith('main.js') || arg.endsWith('electron.exe') || arg.endsWith('Gemini.exe') || arg.endsWith('Geminii.exe')) continue;
+    if (arg === '.' || arg.endsWith('main.js') || arg.endsWith('electron.exe') || arg.endsWith('Gemini.exe') || arg.endsWith('Surfex.exe')) continue;
     if (/^https?:\/\//i.test(arg) || /^file:\/\//i.test(arg)) {
       targets.push(arg);
     } else {
@@ -205,7 +240,7 @@ function parseCommandLineTargets(argv = [], cwd = process.cwd()) {
 }
 
 if (!hasSingleInstanceLock) {
-  console.log('[gemini] An existing instance owns the development lock; exiting this launcher.');
+  console.log('[Surfex] An existing instance owns the development lock; exiting this launcher.');
   app.quit();
 } else {
   app.on('second-instance', (_event, commandLine, workingDirectory) => {
@@ -222,7 +257,7 @@ if (!hasSingleInstanceLock) {
   });
 
   app.whenReady().then(() => {
-    app.setAppUserModelId('com.geminii.browser');
+    app.setAppUserModelId('com.surfex.browser');
     const controller = buildControllers();
     const launchTargets = parseCommandLineTargets(process.argv);
     // Untrusted certificates never fail silently: the user decides per request.
@@ -249,7 +284,7 @@ if (!hasSingleInstanceLock) {
     const firstWindow = controller.createWindow({ mode: 'normal', ensureInitialTab: false });
     controller.extensionsReady = controller.extensions.initialize().catch(error => {
       controller.extensions.records = [];
-      console.error('[Gemini] Extensions could not be restored:', error.message);
+      console.error('[Surfex] Extensions could not be restored:', error.message);
     }).then(() => {
       if (firstWindow.closed) return;
       if (launchTargets.length > 0) {

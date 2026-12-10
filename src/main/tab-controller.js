@@ -3,6 +3,7 @@ const { LOCAL_PAGE_URLS, isFileUrl, localPageRouteForUrl } = require('./navigati
 
 const GROUP_COLORS = Object.freeze(['blue', 'purple', 'pink', 'red', 'orange', 'green']);
 const MAX_GROUP_TITLE_LENGTH = 80;
+const WATCHDOG_HANG_TIMEOUT_MS = 60000;
 const CONTENT_CORNER_RADIUS = 0;
 const ZOOM_FACTORS = Object.freeze([0.5, 0.67, 0.8, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2]);
 const ZOOM_FACTOR_SET = new Set(ZOOM_FACTORS);
@@ -312,6 +313,7 @@ class TabController {
     recentlyClosedLimit = 25,
     keepOneTab = false,
     deferLocalViews = false,
+    onTabStateSaved = () => {},
     now = () => new Date(),
   } = {}) {
     if (!ownerId || !container || typeof createView !== 'function') throw new Error('TabController requires an owner, container, and view factory');
@@ -341,6 +343,7 @@ class TabController {
     this.recentlyClosedLimit = Math.max(0, Number.isInteger(recentlyClosedLimit) ? recentlyClosedLimit : 25);
     this.keepOneTab = keepOneTab === true;
     this.deferLocalViews = deferLocalViews === true;
+    this.onTabStateSaved = onTabStateSaved;
     this.now = now;
     this.tabs = new Map();
     this.webContentsTabCache = new WeakMap();
@@ -714,6 +717,7 @@ class TabController {
       const finish = (value) => {
         if (settled) return;
         settled = true;
+        try { if (typeof sleepTimer !== 'undefined') clearTimeout(sleepTimer); } catch {}
         webContents.removeListener?.('will-prevent-unload', onPreventUnload);
         webContents.removeListener?.('destroyed', onDestroyed);
         resolve(value);
@@ -740,7 +744,8 @@ class TabController {
       tab.sleepBlocked = Boolean(result.vetoed);
       safeCall(view, 'setVisible', false);
       this.setBackgroundThrottling(tab, true);
-      this.notify();
+      if (this._activeTabId === tab.id && this.tabs.get(tab.id) === tab && !tab.destroyed) this.showActiveBrowser();
+      else this.notify();
       return false;
     }
     tab.sleepSnapshot = snapshot;
@@ -748,12 +753,22 @@ class TabController {
     try { view?.__geminiCleanup?.(); } catch { /* View-specific listeners are best effort during sleep teardown. */ }
     safeCall(webContents, 'setWindowOpenHandler', () => ({ action: 'deny' }));
     if (webContents && typeof webContents === 'object') this.webContentsTabCache.delete(webContents);
+    if (webContents && safeCall(webContents, 'isDestroyed') !== true && typeof webContents.destroy === 'function') {
+      try { webContents.destroy(); } catch {}
+    }
     tab.view = null;
     tab.viewAttached = false;
     tab.viewState = 'sleeping';
     tab.lastViewBounds = null;
     tab.backgroundThrottling = false;
-    this.notify();
+    // Activation can race the async close above. Recreate and re-show an
+    // active tab here, otherwise the close completion leaves it blank.
+    if (this._activeTabId === tab.id && this.tabs.get(tab.id) === tab && !tab.destroyed) {
+      let woke = false;
+      try { woke = await this.wakeTab(tab); } catch {}
+      if (woke && this._activeTabId === tab.id && this.tabs.get(tab.id) === tab) this.activateTab(tab.id);
+      else this.notify();
+    } else this.notify();
     return true;
   }
 
@@ -792,6 +807,191 @@ class TabController {
     return true;
   }
 
+    teardownDeadTabView(tab) {
+    if (!tab || !tab.view) return false;
+    const view = tab.view;
+    const webContents = view?.webContents;
+    this.clearWatchdogForTab(tab);
+    this.detachTabEvents(tab);
+    try { view?.__geminiCleanup?.(); } catch {}
+    safeCall(webContents, 'setWindowOpenHandler', () => ({ action: 'deny' }));
+    if (webContents && typeof webContents === 'object') this.webContentsTabCache.delete(webContents);
+    if (tab.viewAttached) safeCall(this.container, 'removeChildView', view);
+    tab.viewAttached = false;
+    safeCall(view, 'setVisible', false);
+    if (webContents && safeCall(webContents, 'isDestroyed') !== true) {
+      try { safeCall(webContents, 'stop'); } catch {}
+      if (typeof webContents.close === 'function') {
+        try { webContents.close({ waitForBeforeUnload: false }); } catch {}
+      }
+      if (safeCall(webContents, 'isDestroyed') !== true && typeof webContents.destroy === 'function') {
+        try { webContents.destroy(); } catch {}
+      }
+    }
+    tab.view = null;
+    return true;
+  }
+
+  async recoverCrashedTab(tab) {
+    if (!tab || tab.destroyed || tab.localPage) return false;
+    const savedState = tab.savedState || {
+      url: tab.url,
+      title: tab.title,
+      favicon: tab.favicon,
+      navigationHistory: null,
+      zoomFactor: tab.zoomFactor || 1,
+    };
+    this.teardownDeadTabView(tab);
+    tab.crashed = false;
+    tab.unresponsive = false;
+    tab.unresponsiveSince = null;
+    tab.failed = false;
+    tab.errorPage = false;
+    tab.loadError = null;
+    tab.loading = Boolean(savedState.url || tab.url);
+    tab.url = savedState.url || tab.url;
+    tab.title = savedState.title || tab.title;
+    tab.favicon = savedState.favicon || tab.favicon;
+
+    const view = this.ensureTabView(tab);
+    if (!view) return false;
+    const webContents = view.webContents;
+
+    let restoredHistory = false;
+    if (savedState.navigationHistory && typeof webContents?.navigationHistory?.restore === 'function') {
+      try {
+        const result = await webContents.navigationHistory.restore(savedState.navigationHistory);
+        if (result !== false) restoredHistory = true;
+      } catch (err) {
+        console.warn(`[tab-controller] Failed to restore navigation history for tab ${tab.id}:`, err);
+      }
+    }
+
+    if (!restoredHistory && tab.url) {
+      try {
+        await Promise.resolve(webContents?.loadURL?.(tab.url));
+      } catch (err) {
+        console.warn(`[tab-controller] Failed to reload crashed tab ${tab.id}:`, err);
+      }
+    }
+
+    if (savedState.zoomFactor && savedState.zoomFactor !== 1) {
+      try { webContents?.setZoomFactor?.(savedState.zoomFactor); } catch {}
+    }
+
+    if (this._activeTabId === tab.id && this.tabs.get(tab.id) === tab && !tab.destroyed) {
+      this.showActiveBrowser({ focus: true });
+    }
+    this.notify();
+    return true;
+  }
+
+  autoSaveTabState(tab) {
+    if (!tab || tab.destroyed || tab.localPage) return null;
+    const history = this.navigationHistorySnapshot(tab);
+    const snapshot = {
+      id: tab.id,
+      url: tab.url,
+      title: tab.title || tab.url || 'New tab',
+      favicon: tab.favicon || '',
+      pinned: Boolean(tab.pinned),
+      groupId: tab.groupId || null,
+      zoomFactor: tab.zoomFactor || 1,
+      navigationHistory: history || tab.savedState?.navigationHistory || null,
+      savedAt: Date.now(),
+    };
+    tab.savedState = snapshot;
+    if (typeof this.onTabStateSaved === 'function') {
+      try { this.onTabStateSaved(tab, snapshot); } catch {}
+    }
+    return snapshot;
+  }
+
+  clearWatchdogForTab(tab) {
+    if (!tab) return;
+    if (tab.watchdogTimer) {
+      clearTimeout(tab.watchdogTimer);
+      tab.watchdogTimer = null;
+    }
+  }
+
+  scheduleWatchdogCheck(tab, timeoutMs = WATCHDOG_HANG_TIMEOUT_MS) {
+    if (!tab || tab.destroyed || tab.localPage) return;
+    this.clearWatchdogForTab(tab);
+    tab.watchdogTimer = setTimeout(() => {
+      tab.watchdogTimer = null;
+      this.handleFrozenTab(tab);
+    }, timeoutMs);
+  }
+
+  handleFrozenTab(tab) {
+    if (!tab || tab.destroyed || tab.localPage || tab.crashed) return false;
+    if (!tab.unresponsive) return false;
+    const elapsed = tab.unresponsiveSince ? Math.round((Date.now() - tab.unresponsiveSince) / 1000) : 10;
+    console.warn(`[watchdog] Tab ${tab.id} (${tab.url}) is frozen/unresponsive for ${elapsed}s. Terminating hung renderer to relieve CPU pressure.`);
+
+    if (!tab.savedState) {
+      this.autoSaveTabState(tab);
+    }
+
+    this.teardownDeadTabView(tab);
+    tab.unresponsive = false;
+    tab.unresponsiveSince = null;
+    tab.crashed = true;
+    tab.failed = false;
+    tab.errorPage = false;
+    tab.loadError = {
+      code: 'TAB_FROZEN',
+      description: 'The page froze and was terminated by the watchdog to restore CPU performance.',
+      frozen: true,
+      reason: 'frozen-watchdog',
+    };
+    tab.title = tab.title ? `${tab.title} (Frozen)` : 'Page frozen';
+
+    if (this._activeTabId === tab.id && !tab.destroyed) {
+      this.recoverCrashedTab(tab);
+    } else {
+      this.deferNotify({
+        tabId: tab.id,
+        patch: {
+          loading: false,
+          crashed: true,
+          unresponsive: false,
+          failed: false,
+          loadError: tab.loadError,
+          title: tab.title,
+        },
+        priority: 'critical',
+      });
+    }
+    return true;
+  }
+
+  checkWatchdog(hangThresholdMs = WATCHDOG_HANG_TIMEOUT_MS) {
+    const now = Date.now();
+    for (const tab of this.tabs.values()) {
+      if (tab.destroyed || tab.localPage) continue;
+      if (tab.unresponsive && tab.unresponsiveSince && (now - tab.unresponsiveSince) >= hangThresholdMs) {
+        this.handleFrozenTab(tab);
+        continue;
+      }
+      if (!tab.crashed && tab.view?.webContents && safeCall(tab.view.webContents, 'isCrashed')) {
+        console.warn(`[watchdog] Detected silently crashed webContents for tab ${tab.id}`);
+        tab.crashed = true;
+        tab.loadError = {
+          code: 'RENDERER_GONE',
+          description: 'The page renderer crashed.',
+          reason: 'crashed',
+        };
+        if (this._activeTabId === tab.id) {
+          this.recoverCrashedTab(tab);
+        } else {
+          this.teardownDeadTabView(tab);
+        }
+      }
+    }
+  }
+
   attachTabView(tab) {
     if (!tab || tab.destroyed) return false;
     this.ensureTabView(tab);
@@ -804,6 +1004,11 @@ class TabController {
     }
     tab.viewState = 'live';
     this.setBackgroundThrottling(tab, false);
+    // A hidden WebContentsView can keep a stale compositor surface after it
+    // becomes visible again. Reapply its bounds on the next layout pass and
+    // request a repaint so switching tabs does not require a window resize.
+    tab.lastViewBounds = null;
+    safeCall(tab.view.webContents, 'invalidate');
     return true;
   }
 
@@ -1052,6 +1257,9 @@ class TabController {
       viewAttached: false,
       viewState: 'parked',
       backgroundThrottling: Boolean(view),
+      savedState: null,
+      unresponsiveSince: null,
+      watchdogTimer: null,
     };
     this.tabs.set(id, tab);
     // Ordered insertion for link drops: place the new tab at the requested
@@ -1085,6 +1293,8 @@ class TabController {
       if (url && !localPage) Promise.resolve(safeCall(view.webContents, 'loadURL', url)).catch(() => {});
     }
     if (activate || !this._activeTabId) {
+      const previous = this.getActive();
+      if (previous && previous !== tab && !previous.destroyed) previous.lastActiveAt = isoNow(this.now);
       this._activeTabId = id;
       for (const item of this.tabs.values()) item.selected = item.id === id;
       this._selectionAnchorId = id;
@@ -1108,10 +1318,18 @@ class TabController {
 
   ensureTabView(tab) {
     if (!tab || tab.destroyed) return null;
-    if (tab.view) return tab.view;
+    if (tab.view) {
+      if (tab.crashed || safeCall(tab.view?.webContents, 'isCrashed') || safeCall(tab.view?.webContents, 'isDestroyed')) {
+        this.teardownDeadTabView(tab);
+      } else {
+        return tab.view;
+      }
+    }
     const view = this.createView({ ownerId: this.ownerId, privateMode: this.privateMode, sessionPartition: this.sessionPartition });
     tab.view = view;
     tab.unresponsive = false;
+    tab.unresponsiveSince = null;
+    this.clearWatchdogForTab(tab);
     tab.appliedZoomFactor = undefined;
     tab.lastViewBounds = null;
     safeCall(view, 'setVisible', false);
@@ -1254,21 +1472,13 @@ class TabController {
               if (extracted && typeof extracted === 'string' && extracted !== tab.favicon) {
                 tab.favicon = extracted;
                 this.deferNotify({ tabId: tab.id, patch: { favicon: tab.favicon }, priority: 'metadata' });
+      this.autoSaveTabState(tab);
               }
             })?.catch?.(() => {});
           }
         } catch {}
       }
-      // Capture only while visible: parked views yield blank frames, and a
-      // capture storm across background tabs is exactly what stalls old CPUs.
-      // Hover previews backfill on demand instead.
-      if (tab === this.getActive()) {
-        try {
-          Promise.resolve(this.captureTabThumbnail(tab)).catch(() => {});
-        } catch {
-          // Thumbnail capture must never disturb navigation.
-        }
-      }
+      this.autoSaveTabState(tab);
     });
     bind('did-navigate', (_event, url) => {
       if (tab.destroyed || tab.localPage) return;
@@ -1280,6 +1490,7 @@ class TabController {
       this.clearFindForTab(tab);
       this.syncTabNavigation(tab, url, { defer: false, priority: 'navigation' });
       this.onVisit(tab, { isMainFrame: true, committed: true, previousUrl, sameDocument: false });
+      this.autoSaveTabState(tab);
     });
     bind('did-navigate-in-page', (_event, url, isMainFrame = true) => {
       if (tab.destroyed || tab.localPage || isMainFrame === false) return;
@@ -1289,11 +1500,13 @@ class TabController {
       this.clearFindForTab(tab);
       this.syncTabNavigation(tab, url, { defer: false, priority: 'navigation' });
       if (isMainFrame !== false && !sameDocumentHashOnly(previousUrl, tab.url)) this.onVisit(tab, { isMainFrame: true, committed: true, previousUrl, sameDocument: true });
+      this.autoSaveTabState(tab);
     });
     bind('page-title-updated', (_event, title) => {
       if (tab.destroyed || tab.localPage || tab.errorPage) return;
       tab.title = title || tab.url || 'New tab';
       this.deferNotify({ tabId: tab.id, patch: { title: tab.title }, priority: 'metadata' });
+      this.autoSaveTabState(tab);
     });
     bind('page-favicon-updated', (_event, favicons) => {
       if (tab.destroyed || tab.localPage || tab.errorPage) return;
@@ -1325,22 +1538,53 @@ class TabController {
       if (tab.localPage || tab.destroyed || tab.crashed || tab.failed || tab.eventController !== this || tab.view?.webContents !== webContents) return;
       if (tab.unresponsive === value) return;
       tab.unresponsive = value;
+      if (value) {
+        tab.unresponsiveSince = Date.now();
+        this.autoSaveTabState(tab);
+        this.scheduleWatchdogCheck(tab);
+      } else {
+        tab.unresponsiveSince = null;
+        this.clearWatchdogForTab(tab);
+      }
       this.deferNotify({ tabId: tab.id, patch: { unresponsive: value }, priority: 'critical' });
     };
     bind('unresponsive', () => setUnresponsive(true));
     bind('responsive', () => setUnresponsive(false));
-    bind('render-process-gone', () => {
+    bind('render-process-gone', (_event, details) => {
       if (tab.localPage || tab.destroyed) return;
+      this.clearWatchdogForTab(tab);
       tab.loading = false;
       tab.crashed = true;
       tab.unresponsive = false;
+      tab.unresponsiveSince = null;
       tab.mediaPlaying = false;
       tab.audibleProbe = false;
       tab.audibleProbeAt = Date.now();
       tab.failed = false;
-      tab.loadError = { code: 'RENDERER_GONE', description: 'The page renderer stopped unexpectedly.' };
+      const reason = details?.reason || 'crashed';
+      const exitCode = details?.exitCode;
+      console.warn(`[tab-controller] Tab ${tab.id} render process gone: reason=${reason}, exitCode=${exitCode}`);
+      tab.loadError = {
+        code: 'RENDERER_GONE',
+        description: `The page renderer stopped unexpectedly (${reason}).`,
+        reason,
+        exitCode,
+      };
       tab.title = 'Page crashed';
       this.deferNotify({ tabId: tab.id, patch: { loading: false, crashed: true, unresponsive: false, failed: false, loadError: tab.loadError, title: tab.title }, priority: 'critical' });
+
+      if (this._activeTabId === tab.id && !tab.destroyed) {
+        const now = Date.now();
+        if (!tab.lastCrashAt || now - tab.lastCrashAt > 8000) {
+          tab.lastCrashAt = now;
+          tab.crashCount = (tab.crashCount || 0) + 1;
+          setTimeout(() => {
+            if (!tab.destroyed && tab.crashed && this._activeTabId === tab.id) {
+              this.recoverCrashedTab(tab);
+            }
+          }, 400);
+        }
+      }
     });
     bind('did-fail-load', (_event, errorCode, errorDescription, validatedURL, isMainFrame = true) => {
       if (tab.localPage || tab.destroyed || isMainFrame === false || Number(errorCode) === -3) return;
@@ -1363,7 +1607,7 @@ class TabController {
       tab.title = '无法访问此网站';
       try {
         const errorHtml = buildErrorPageHtml({ url: targetUrl, code: tab.loadError.code, description: tab.loadError.description });
-        safeCall(webContents, 'loadURL', `data:text/html;charset=utf-8,${encodeURIComponent(errorHtml)}`);
+        Promise.resolve(safeCall(webContents, 'loadURL', `data:text/html;charset=utf-8,${encodeURIComponent(errorHtml)}`)).catch(() => {});
       } catch {}
       this.deferNotify({ tabId: tab.id, patch: { loading: false, crashed: false, unresponsive: false, failed: true, loadError: tab.loadError, title: tab.title }, priority: 'critical' });
     });
@@ -1429,6 +1673,8 @@ class TabController {
   activateTab(id, { focus = true } = {}) {
     const tab = this.tabs.get(id);
     if (!tab) return false;
+    const previous = this.getActive();
+    if (previous && previous !== tab && !previous.destroyed) previous.lastActiveAt = isoNow(this.now);
     if (tab.viewState === 'sleeping') {
       this._activeTabId = id;
       for (const item of this.tabs.values()) item.selected = item.id === id;
@@ -1442,14 +1688,17 @@ class TabController {
         return this.activateTab(id, { focus });
       }).catch(() => false);
     }
-    const previous = this.getActive();
+    if (tab.crashed || safeCall(tab.view?.webContents, 'isCrashed') || safeCall(tab.view?.webContents, 'isDestroyed')) {
+      this._activeTabId = id;
+      for (const item of this.tabs.values()) item.selected = item.id === id;
+      this._selectionAnchorId = id;
+      tab.lastActiveAt = isoNow(this.now);
+      this.recoverCrashedTab(tab);
+      return true;
+    }
     if (previous && previous !== tab && !previous.destroyed && !previous.localPage && previous.url) {
-      // Still visible at this point: snapshot it for hover previews before
-      // it gets parked.
-      try {
-        Promise.resolve(this.captureTabThumbnail(previous)).catch(() => {});
-      } catch {
-        // Thumbnail capture must never disturb activation.
+      if (!previous.muted && !previous.mediaPlaying && !this.isTabAudible(previous)) {
+        this.setBackgroundThrottling(previous, true);
       }
     }
     this._activeTabId = id;
@@ -1800,14 +2049,28 @@ class TabController {
 
   reload() {
     const tab = this.getActive();
-    if (tab) {
-      this.clearFindForTab(tab);
-      tab.crashed = false;
-      tab.failed = false;
-      tab.loadError = null;
-      tab.errorPage = false;
+    if (!tab || tab.localPage) return false;
+    if (tab.crashed || !tab.view?.webContents || safeCall(tab.view?.webContents, 'isCrashed') || safeCall(tab.view?.webContents, 'isDestroyed')) {
+      return this.recoverCrashedTab(tab);
     }
-    return safeCall(tab?.view?.webContents, 'reload') || false;
+    const webContents = tab?.view?.webContents;
+    this.clearFindForTab(tab);
+    tab.crashed = false;
+    tab.failed = false;
+    tab.loadError = null;
+    const retryUrl = tab.errorPage ? tab.url : '';
+    tab.errorPage = false;
+    try {
+      if (retryUrl) Promise.resolve(webContents.loadURL(retryUrl)).catch(() => {});
+      else webContents.reload();
+      // Reload can recreate Chromium's compositor surface without changing
+      // the tab bounds. Re-showing the active view reapplies bounds and
+      // invalidates that surface while preserving the current focus target.
+      if (this.visiblePage === 'browser' && !this.overlayVisible) this.showActiveBrowser({ focus: false });
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   duplicateTab(id, activate = true) {
@@ -2117,7 +2380,7 @@ class TabController {
     tab.pinned = source.pinned === true;
     tab.groupId = tab.pinned ? null : source.groupId || null;
     if (!restoredHistory && tab.url && !tab.localPage) {
-      safeCall(tab.view?.webContents, 'loadURL', tab.url);
+      Promise.resolve(safeCall(tab.view?.webContents, 'loadURL', tab.url)).catch(() => {});
       this.onRestoreNotice({ tabId: id, reason: 'navigation-history-fallback' });
     }
     this.visiblePage = pageForTab(tab);
@@ -2167,16 +2430,21 @@ class TabController {
       if (this._activeTabId) this.activateTab(this._activeTabId);
       else {
         this.notify();
-        if (this.closeWindowWithLastTab) this.onWindowShouldClose();
+        if (this.closeWindowWithLastTab) {
+          // A close guard can veto the window (for example, while asking
+          // about active downloads); keep the shell usable with one tab.
+          if (!this.onWindowShouldClose()) this.createTab('', true);
+        }
         else if (this.keepOneTab || !this.closeWindowWithLastTab) this.createTab('', true);
       }
     } else this.notify();
     return true;
   }
 
-  destroyTab(tab) {
+    destroyTab(tab) {
     if (!tab || tab.destroyed) return false;
     tab.destroyed = true;
+    this.clearWatchdogForTab(tab);
     const view = tab.view;
     const webContents = view?.webContents;
     this.detachTabEvents(tab);
@@ -2191,17 +2459,25 @@ class TabController {
     try { webContents?.setAudioMuted?.(true); } catch { /* Muting is best effort before teardown. */ }
     if (tab.viewAttached) safeCall(this.container, 'removeChildView', view);
     tab.viewAttached = false;
+    safeCall(view, 'setVisible', false);
     tab.viewState = 'destroyed';
     this.clearFindForTab(tab);
-    // Close the page through Electron so its renderer and media pipeline stop
-    // immediately instead of lingering in a detached view.
-    if (webContents && typeof webContents.close === 'function' && safeCall(webContents, 'isDestroyed') !== true) {
-      try { webContents.close({ waitForBeforeUnload: false }); }
-      catch { safeCall(webContents, 'destroy'); }
-    } else if (webContents && typeof webContents.destroy === 'function' && safeCall(webContents, 'isDestroyed') !== true) {
-      safeCall(webContents, 'destroy');
+    // Explicitly close and destroy the WebContents immediately to terminate
+    // the renderer process and release all RAM/GPU resources back to the OS.
+    if (webContents && safeCall(webContents, 'isDestroyed') !== true) {
+      try { safeCall(webContents, 'stop'); } catch {}
+      if (typeof webContents.close === 'function') {
+        try { webContents.close({ waitForBeforeUnload: false }); } catch {}
+      }
+      if (safeCall(webContents, 'isDestroyed') !== true && typeof webContents.destroy === 'function') {
+        try { webContents.destroy(); } catch {}
+      }
     }
     tab.view = null;
+    tab.savedState = null;
+    tab.sleepSnapshot = null;
+    tab.eventBindings = null;
+    tab.eventController = null;
     return true;
   }
 
@@ -2369,6 +2645,8 @@ class TabController {
   setTransferActive(id) {
     const tab = this.tabs.get(id);
     if (!tab) return false;
+    const previous = this.getActive();
+    if (previous && previous !== tab && !previous.destroyed) previous.lastActiveAt = isoNow(this.now);
     this._activeTabId = id;
     this._selectionAnchorId = id;
     for (const item of this.tabs.values()) {
@@ -2493,6 +2771,7 @@ module.exports = {
   GROUP_COLORS,
   MAX_GROUP_TITLE_LENGTH,
   TabController,
+  WATCHDOG_HANG_TIMEOUT_MS,
   ZOOM_FACTORS,
   buildErrorPageHtml,
   inputKey,

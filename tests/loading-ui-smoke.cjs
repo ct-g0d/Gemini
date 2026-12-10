@@ -23,8 +23,11 @@ const path = require('node:path');
     const elapsed = await page.evaluate(async url => { const start = performance.now(); await window.gemini.navigate(url); return performance.now()-start; },`http://127.0.0.1:${server.address().port}/`);
     assert.ok(elapsed<1500,`navigation dispatch blocked for ${elapsed} ms`);
     await page.locator('.selected.loading').waitFor();
-    const spinner = await page.locator('.selected.loading > :first-child').evaluate(el => ({name:getComputedStyle(el).animationName,state:getComputedStyle(el).animationPlayState}));
-    assert.equal(spinner.name,'tab-loading'); assert.equal(spinner.state,'running');
+    const loadingIcon = await page.locator('.selected.loading > :first-child').evaluate(el => ({
+      animation: getComputedStyle(el).animationName,
+      transform: getComputedStyle(el).transform,
+    }));
+    assert.equal(loadingIcon.animation,'none'); assert.equal(loadingIcon.transform,'none');
     const before = await page.locator('.tab').evaluateAll(nodes => nodes.map(node=>node.dataset.id));
     const last = await page.locator('.tab').last().boundingBox();
     await page.mouse.move(last.x+40,last.y+15); await page.mouse.down();

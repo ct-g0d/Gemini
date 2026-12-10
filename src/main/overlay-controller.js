@@ -1,8 +1,7 @@
 const crypto = require('node:crypto');
 
 const SAFE_INSET = 8;
-const TAB_PREVIEW_SHADOW_MARGIN = 24;
-const SURFACE_TYPES = new Set(['menu', 'listbox', 'sheet', 'toast', 'drag-preview', 'placement', 'app-actions', 'permission', 'tab-preview']);
+const SURFACE_TYPES = new Set(['menu', 'listbox', 'sheet', 'toast', 'drag-preview', 'placement', 'app-actions', 'permission']);
 const FALLBACK_MESSAGE = 'This overlay could not be displayed. Close it and try again.';
 const CONTEXT_NONCE_TTL_MS = 30_000;
 
@@ -24,15 +23,6 @@ function normalizedRect(value = {}) {
     y: finite(value.y),
     width: Math.max(0, finite(value.width)),
     height: Math.max(0, finite(value.height)),
-  };
-}
-
-function tabPreviewLocalOffset(surfaceType, bounds = {}) {
-  if (surfaceType !== 'tab-preview') return { x: 0, y: 0 };
-  const panelBounds = normalizedRect(bounds);
-  return {
-    x: Math.min(TAB_PREVIEW_SHADOW_MARGIN, Math.max(0, integer(panelBounds.x))),
-    y: Math.min(TAB_PREVIEW_SHADOW_MARGIN, Math.max(0, integer(panelBounds.y))),
   };
 }
 
@@ -62,7 +52,7 @@ function placeOverlay({ anchor = {}, size = {}, viewport = {}, safeInset = SAFE_
 }
 
 function fallbackUrl() {
-  const document = `<!doctype html><html lang="en"><head><meta charset="UTF-8"><title>gemini overlay unavailable</title><style>html,body{height:100%;margin:0}body{display:grid;place-items:center;background:#111217;color:#f5f5f7;font:15px system-ui,sans-serif}main{max-width:28rem;padding:24px;text-align:center}</style></head><body><main role="alert">${FALLBACK_MESSAGE}</main></body></html>`;
+  const document = `<!doctype html><html lang="en"><head><meta charset="UTF-8"><title>Surfex overlay unavailable</title><style>html,body{height:100%;margin:0}body{display:grid;place-items:center;background:#111217;color:#f5f5f7;font:15px system-ui,sans-serif}main{max-width:28rem;padding:24px;text-align:center}</style></head><body><main role="alert">${FALLBACK_MESSAGE}</main></body></html>`;
   return `data:text/html;charset=utf-8,${encodeURIComponent(document)}`;
 }
 
@@ -125,12 +115,11 @@ class OverlayController {
     };
     if (this.state?.boundsMode !== 'panel' || !this.state.bounds) return fullBounds;
     const panelBounds = normalizedRect(this.state.bounds);
-    const localOffset = tabPreviewLocalOffset(this.state.surfaceType, panelBounds);
     return {
-      x: Math.max(0, integer(panelBounds.x - localOffset.x)),
-      y: Math.max(0, integer(panelBounds.y - localOffset.y)),
-      width: Math.max(1, integer(panelBounds.width + localOffset.x, 1)),
-      height: Math.max(1, integer(panelBounds.height + localOffset.y, 1)),
+      x: Math.max(0, integer(panelBounds.x)),
+      y: Math.max(0, integer(panelBounds.y)),
+      width: Math.max(1, integer(panelBounds.width, 1)),
+      height: Math.max(1, integer(panelBounds.height, 1)),
     };
   }
 
@@ -158,6 +147,7 @@ class OverlayController {
     this.view.setVisible?.(false);
     this.view.webContents?.on?.('did-finish-load', () => this.handleReady());
     this.view.webContents?.on?.('did-fail-load', (...args) => this.handleLoadFailure(...args));
+    this.view.webContents?.on?.('render-process-gone', () => { this.loaded = false; this.loadRequested = false; this.loadOnce(); });
     return this.view;
   }
 
@@ -227,8 +217,7 @@ class OverlayController {
     if (!view || !this.container) return null;
     const selectedSurface = SURFACE_TYPES.has(surfaceType) ? surfaceType : 'menu';
     this.loadOnce();
-    // Same-surface refresh (hover previews): swap content in place. Tearing
-    // the native view down and up per hover is what froze the browser.
+    // Same-surface refresh: swap content in place without tearing down the view.
     const reattach = !(this.open && this.state?.surfaceType === selectedSurface);
     if (reattach) {
       if (this.open) view.setVisible?.(false);
@@ -253,8 +242,8 @@ class OverlayController {
       surfaceType: selectedSurface,
       payload: this.fallback ? { ...(payload && typeof payload === 'object' ? payload : {}), fallbackMessage: FALLBACK_MESSAGE } : payload,
       bounds: panelBounds,
-      boundsMode: selectedSurface === 'drag-preview' || selectedSurface === 'tab-preview' ? 'panel' : 'viewport',
-      localOffset: tabPreviewLocalOffset(selectedSurface, panelBounds),
+      boundsMode: selectedSurface === 'drag-preview' ? 'panel' : 'viewport',
+      localOffset: { x: 0, y: 0 },
       anchorBounds: bounds,
       invokingWebContents,
       focus: focus !== false,
@@ -315,7 +304,7 @@ class OverlayController {
       safeInset: SAFE_INSET,
     });
     this.state.bounds = panelBounds;
-    this.state.localOffset = tabPreviewLocalOffset(this.state.surfaceType, panelBounds);
+    this.state.localOffset = { x: 0, y: 0 };
     this.version += 1;
     this.state.version = this.version;
     this.applyViewBounds(this.view, this.viewBounds(viewport));
@@ -348,7 +337,7 @@ class OverlayController {
       viewport,
       safeInset: SAFE_INSET,
     });
-    this.state.localOffset = tabPreviewLocalOffset(this.state.surfaceType, this.state.bounds);
+    this.state.localOffset = { x: 0, y: 0 };
     this.version += 1;
     this.state.version = this.version;
     this.applyViewBounds(this.view, this.viewBounds(viewport));

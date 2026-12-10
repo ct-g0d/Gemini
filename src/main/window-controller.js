@@ -58,6 +58,7 @@ class WindowController {
     onPrivateClose = null,
     onNormalClose = null,
     onShortcut = null,
+    onTabStateSaved = () => {},
     overlayController = null,
     screenModule = null,
     keepOneTab = false,
@@ -77,6 +78,7 @@ class WindowController {
     this.onPrivateClose = onPrivateClose;
     this.onNormalClose = onNormalClose;
     this.stateProvider = stateProvider;
+    this.onTabStateSaved = onTabStateSaved;
     this.closed = false;
     this.closeRequested = false;
     this.closeSnapshot = null;
@@ -148,6 +150,7 @@ class WindowController {
       onContextMenu: ({ tab, params, webContents }) => onContextMenu(this, tab, params, webContents),
       keepOneTab,
       deferLocalViews,
+      onTabStateSaved: (tab, snapshot) => this.onTabStateSaved?.(tab, snapshot),
     });
     this.tabs = this.tabController;
     browserWindow.webContents?.setZoomFactor?.(1);
@@ -248,6 +251,10 @@ class WindowController {
       // A window can disappear while a transfer is being committed.
     }
     return fallback;
+  }
+
+  checkWatchdog() {
+    return this.tabController?.checkWatchdog?.();
   }
 
   focusShell() {

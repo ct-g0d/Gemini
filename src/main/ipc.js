@@ -296,7 +296,7 @@ function validateSurfaceState(value) {
 
 function requireOwner(event, appController) {
   const owner = appController.resolveSender(event?.sender);
-  if (!owner) throw new IpcError('UNTRUSTED_SENDER', 'IPC sender is not a registered gemini shell or overlay');
+  if (!owner) throw new IpcError('UNTRUSTED_SENDER', 'IPC sender is not a registered Surfex shell or overlay');
   return owner;
 }
 
@@ -1479,7 +1479,7 @@ function registerIpc({ ipcMain, appController } = {}) {
     const dialog = require('electron').dialog;
     if (!dialog?.showSaveDialog) throw new IpcError('DIALOG_UNAVAILABLE', 'The bookmark save dialog is unavailable.');
     const selection = await dialog.showSaveDialog(owner.browserWindow, {
-      defaultPath: 'gemini-bookmarks.html',
+      defaultPath: 'surfex-bookmarks.html',
       filters: [{ name: 'Bookmarks', extensions: ['html'] }],
     });
     const selectedPath = selection?.canceled ? null : selection?.filePath;
@@ -1715,7 +1715,7 @@ function registerIpc({ ipcMain, appController } = {}) {
     validateString(payload.section, 'settings section', 64);
     validateString(payload.key, 'setting key', 128);
     try {
-      const settings = appController.store.updateSetting(payload.section, payload.key, payload.value, { privateMode: owner.privateMode });
+      let settings = appController.store.updateSetting(payload.section, payload.key, payload.value, { privateMode: owner.privateMode });
       if (payload.section === 'sitePermissions') {
         const capability = { location: 'geolocation', displayCapture: 'display-capture', clipboardRead: 'clipboard-read' }[payload.key] || payload.key;
         owner.permissionManager?.setDefault?.(capability, payload.value);
@@ -1723,6 +1723,7 @@ function registerIpc({ ipcMain, appController } = {}) {
       if (payload.section === 'privacy' && ['proxyMode', 'proxyRules', 'proxyBypass'].includes(payload.key)) {
         const applied = await appController.sessionManager?.applyProxy?.().catch(() => false);
         if (!applied) throw new IpcError('PROXY_FAILED', '代理设置已保存，但未能生效：请检查代理规则格式。');
+        settings = appController.store.getSettings();
       }
       broadcastSettings(appController, owner, payload.section, payload.key, settings);
       return { settings, section: payload.section, key: payload.key };
@@ -1854,7 +1855,7 @@ function registerIpc({ ipcMain, appController } = {}) {
         try {
           app.setAsDefaultProtocolClient(protocol);
         } catch {
-          throw new IpcError('DEFAULT_BROWSER_FAILED', 'Gemini could not register as the default browser.');
+          throw new IpcError('DEFAULT_BROWSER_FAILED', 'Surfex could not register as the default browser.');
         }
       }
     }
@@ -2118,7 +2119,7 @@ function runtimeInfo(appController) {
     recoveryStatus: load?.corrupt
       ? 'A corrupt data file was quarantined and defaults are active.'
       : appController.store?.recoveryNotice?.message || 'Recovery manifest preserved; intentional source changes are recorded.',
-    safeBrowsing: 'gemini does not provide Safe Browsing or malware scanning.',
+    safeBrowsing: 'Surfex does not provide Safe Browsing or malware scanning.',
   };
 }
 

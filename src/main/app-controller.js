@@ -87,9 +87,27 @@ class AppController {
     this.tabSleepTimer.unref?.();
   }
 
+  handleTabStateSaved(controller, tab, snapshot) {
+    if (!controller.privateMode) {
+      this.saveSession();
+    }
+  }
+
+  saveSession() {
+    if (typeof this.store?.setSessionRestore !== 'function') return null;
+    const windows = [];
+    for (const controller of this.windows.values()) {
+      if (controller.mode !== 'normal' || controller.privateMode || controller.closed) continue;
+      const snapshot = controller.tabs?.getRestoreSnapshot?.();
+      if (snapshot) windows.push(snapshot);
+    }
+    return this.store.setSessionRestore({ windows });
+  }
+
   sweepIdleTabs() {
     for (const controller of this.windows.values()) {
       if (controller.closed) continue;
+      controller.checkWatchdog?.();
       const activeSourceTabIds = new Set(
         (controller.downloads?.getActiveRecords?.(controller.privateMode) || [])
           .map((record) => record.sourceTabId)
@@ -172,6 +190,7 @@ class AppController {
       onNormalClose: (owner) => this.requestNormalWindowClose(owner),
       onState: (owner) => this.emitState(owner),
       onClosed: (owner) => this.removeWindow(owner, owner.closeSnapshot),
+      onTabStateSaved: (tab, snapshot) => this.handleTabStateSaved(controller, tab, snapshot),
       stateProvider: (owner) => this.stateFor(owner),
       deferLocalViews: true,
     });
@@ -189,6 +208,12 @@ class AppController {
       controller.overlay?.warmUp?.();
       if (ensureInitialTab && !controller.tabs.getActive()) controller.createTab('', true);
       this.emitState(controller);
+    });
+    // A dead shell renderer leaves the window frozen; reload it and resend state.
+    browserWindow.webContents.on?.('render-process-gone', () => {
+      if (browserWindow.isDestroyed?.()) return;
+      browserWindow.webContents.once?.('did-finish-load', () => this.emitState(controller));
+      browserWindow.webContents.reload?.();
     });
     browserWindow.loadFile(require('node:path').join(__dirname, '../renderer/index.html'));
     return controller;
@@ -978,16 +1003,21 @@ class AppController {
   requestNormalWindowClose(controller) {
     if (!controller || controller.closed || controller.privateMode) return false;
     if (this.quitting || this.normalWindows.length > 1) return controller.finalizeClose();
-    if (controller.normalClosePending) return false;
     const active = controller.downloads?.getActiveRecords?.(false) || [];
-    if (!active.length) return controller.finalizeClose();
+    // A download can finish after the close sheet is shown. Clear that stale
+    // veto so a later close request can complete instead of being ignored.
+    if (!active.length) {
+      controller.normalClosePending = false;
+      return controller.finalizeClose();
+    }
+    if (controller.normalClosePending) return false;
     controller.normalClosePending = 'awaiting-choice';
     controller.overlay?.show?.({
       surfaceType: 'sheet',
       payload: {
         label: 'Downloads',
         title: 'Downloads are still active',
-        message: 'Keep this window open, or cancel active downloads and quit gemini.',
+        message: 'Keep this window open, or cancel active downloads and quit Surfex.',
         panelWidth: 440,
         panelHeight: 240,
         options: [
@@ -1001,28 +1031,31 @@ class AppController {
 
   requestPrivateWindowClose(controller) {
     if (!controller || controller.closed || !controller.privateMode) return false;
-    if (controller.privateClosePending) return false;
     if (this.privateWindows.length > 1) return controller.finalizeClose();
     const active = controller.downloads?.getActivePrivateRecords?.() || [];
-    if (active.length) {
-      controller.privateClosePending = 'awaiting-choice';
-      controller.overlay?.show?.({
-        surfaceType: 'sheet',
-        payload: {
-          label: 'Private Window',
-          title: 'Downloads are still active',
-          message: 'Keep this Private Window open, or cancel the active downloads before closing it.',
-          panelWidth: 420,
-          panelHeight: 220,
-          options: [
-            { label: 'Keep Window Open', action: 'private-close-keep', payload: { windowId: controller.id }, icon: 'home' },
-            { label: `Close and Cancel ${active.length} Downloads`, action: 'private-close-cancel', payload: { windowId: controller.id }, icon: 'close' },
-          ],
-        },
-      });
-      return false;
+    // Match normal-window close behavior when a guarded download finishes
+    // without the user choosing an option from the sheet.
+    if (!active.length) {
+      controller.privateClosePending = false;
+      return controller.finalizeClose();
     }
-    return controller.finalizeClose();
+    if (controller.privateClosePending) return false;
+    controller.privateClosePending = 'awaiting-choice';
+    controller.overlay?.show?.({
+      surfaceType: 'sheet',
+      payload: {
+        label: 'Private Window',
+        title: 'Downloads are still active',
+        message: 'Keep this Private Window open, or cancel the active downloads before closing it.',
+        panelWidth: 420,
+        panelHeight: 220,
+        options: [
+          { label: 'Keep Window Open', action: 'private-close-keep', payload: { windowId: controller.id }, icon: 'home' },
+          { label: `Close and Cancel ${active.length} Downloads`, action: 'private-close-cancel', payload: { windowId: controller.id }, icon: 'close' },
+        ],
+      },
+    });
+    return false;
   }
 
   createPrivateWindow() {

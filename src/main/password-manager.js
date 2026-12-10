@@ -87,7 +87,7 @@ function registerPasswordIpc({ ipcMain, appController, safeStorage, filePath }) 
     const owner = ownerFor(event);
     const records = await read();
     const { dialog } = require('electron');
-    const result = await dialog.showSaveDialog(owner.browserWindow, { title: '导出密码', defaultPath: 'gemini-passwords.csv', filters: [{ name: 'CSV 文件', extensions: ['csv'] }] });
+    const result = await dialog.showSaveDialog(owner.browserWindow, { title: '导出密码', defaultPath: 'surfex-passwords.csv', filters: [{ name: 'CSV 文件', extensions: ['csv'] }] });
     if (result.canceled || !result.filePath) return false;
     const quote = (value) => `"${String(value ?? '').replace(/"/g, '""')}"`;
     const csv = ['origin,username,password', ...records.map((item) => [item.origin, item.username, item.password].map(quote).join(','))].join('\r\n');
