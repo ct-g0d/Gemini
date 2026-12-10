@@ -971,7 +971,7 @@ class Store {
         corrupt: true,
         corruptPath,
         backupPath: null,
-        notice: { code: 'STORE_RECOVERED', message: 'gemini recovered an unreadable data file; a fresh store is in use.' },
+        notice: { code: 'STORE_RECOVERED', message: 'Surfex recovered an unreadable data file; a fresh store is in use.' },
         errorCode: error.code || 'INVALID_JSON',
       };
       return this.lastLoad;
@@ -1032,7 +1032,7 @@ class Store {
       this.lastFlush = { ok: false, at: nowIso(this.now), code: error?.code || 'STORE_WRITE_FAILED' };
       this.recoveryNotice = {
         code: 'STORE_WRITE_FAILED',
-        message: 'gemini could not save local data. The previous data file was preserved; retry after storage is available.',
+        message: 'Surfex could not save local data. The previous data file was preserved; retry after storage is available.',
         at: this.lastFlush.at,
       };
       if (this.lastLoad) this.lastLoad.notice = this.recoveryNotice;

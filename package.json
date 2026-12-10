@@ -1,15 +1,16 @@
 {
-  "name": "gemini",
-  "version": "2.1.0",
+  "name": "surfex",
+  "version": "2.1.7",
   "description": "Outlook",
   "main": "src/main.js",
   "private": true,
   "scripts": {
     "start": "electron .",
+    "test": "node --test scripts/verify-identity.test.mjs",
     "dist": "electron-builder --win portable --x64"
   },
   "build": {
-    "appId": "com.geminii.browser",
+    "appId": "com.surfex.browser",
     "productName": "Outlook",
     "compression": "maximum",
     "electronLanguages": ["en-US", "zh-CN", "ru"],
@@ -20,8 +21,8 @@
       "enableNodeOptionsEnvironmentVariable": false,
       "enableNodeCliInspectArguments": false
     },
-    "win": { "target": "portable", "icon": "src/assets/gemini.ico", "executableName": "Geminii", "signExecutable": false },
-    "portable": { "artifactName": "Geminii.exe", "useZip": true }
+    "win": { "target": "portable", "icon": "src/assets/surfex.ico", "executableName": "Surfex", "signExecutable": false },
+    "portable": { "artifactName": "Surfex.exe", "useZip": true }
   },
   "devDependencies": {
     "electron": "44.5.1",

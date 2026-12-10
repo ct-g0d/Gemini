@@ -1,7 +1,7 @@
 const { isFileUrl, isHttpUrl } = require('./navigation.js');
 
-const DEFAULT_POPUP_WIDTH = 1024;
-const DEFAULT_POPUP_HEIGHT = 720;
+const DEFAULT_POPUP_WIDTH = 800;
+const DEFAULT_POPUP_HEIGHT = 600;
 const MIN_POPUP_WIDTH = 240;
 const MIN_POPUP_HEIGHT = 160;
 const MAX_POPUP_WIDTH = 1600;
@@ -55,10 +55,10 @@ function formatPopupTitle(rawTitle, rawUrl) {
   }
   if (title) return `${lock}${title}`;
   if (host) return `${lock}${host}`;
-  return 'Gemini';
+  return 'Surfex';
 }
 
-function buildPopupOptions(features = {}, { iconPath = null, title = 'Gemini' } = {}) {
+function buildPopupOptions(features = {}, { iconPath = null, title = 'Surfex' } = {}) {
   const options = {
     width: clampInt(features.width, DEFAULT_POPUP_WIDTH, MIN_POPUP_WIDTH, MAX_POPUP_WIDTH),
     height: clampInt(features.height, DEFAULT_POPUP_HEIGHT, MIN_POPUP_HEIGHT, MAX_POPUP_HEIGHT),
@@ -122,6 +122,9 @@ class PopupManager {
       openInTab(url, false);
       return { action: 'deny' };
     }
+    // Sites use NEW_WINDOW for links that must leave the custom tab shell,
+    // even when they omit window dimensions (for example, Grok from X).
+    if (disposition === 'new-window') return this.allowPopup({ webContents, details });
     if (!wantsPopupWindow(parseWindowFeatures(details.features))) {
       // Plain window.open() / target=_blank without dimensions behaves like a
       // new tab, matching Chrome.
@@ -221,7 +224,7 @@ class PopupManager {
 
   // Standalone utility windows (view source, …): tracked for shutdown, but
   // with no opener cascade since the user owns their lifetime.
-  openUrlPopup(url, { title = 'Gemini', width = DEFAULT_POPUP_WIDTH, height = 620, session = null } = {}) {
+  openUrlPopup(url, { title = 'Surfex', width = DEFAULT_POPUP_WIDTH, height = DEFAULT_POPUP_HEIGHT, session = null } = {}) {
     if (typeof url !== 'string' || !url) return null;
     let window = null;
     try {
@@ -248,7 +251,7 @@ class PopupManager {
   previewDir() {
     const path = require('node:path');
     const base = this.tempDirOverride || require('electron').app.getPath('temp');
-    return path.join(base, 'gemini-preview');
+    return path.join(base, 'surfex-preview');
   }
 
   previewPath(filename) {
@@ -258,13 +261,13 @@ class PopupManager {
     return { dir: this.previewDir(), file: path.join(this.previewDir(), `${Date.now()}-${crypto.randomUUID().slice(0, 8)}-${safe}`) };
   }
 
-  openFilePopup(filePath, { title = 'Gemini' } = {}) {
+  openFilePopup(filePath, { title = 'Surfex' } = {}) {
     if (typeof filePath !== 'string' || !filePath) return null;
     let window = null;
     try {
       window = this.spawnPopup(
         {},
-        buildPopupOptions({ width: 1100, height: 800 }, { iconPath: this.iconPath, title }),
+        buildPopupOptions({ width: 960, height: 680 }, { iconPath: this.iconPath, title }),
         { webContents: null, openerWcId: null },
       );
     } catch {

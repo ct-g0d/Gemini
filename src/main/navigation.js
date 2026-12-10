@@ -202,7 +202,8 @@ function classifyNavigation(input = '', options = {}) {
     try { return { kind: 'file', url: pathToFileURL(path.normalize(value)).href }; } catch { return { kind: 'blocked', reason: 'invalid-file-path' }; }
   }
 
-  const scheme = blockedScheme(value);
+  // "localhost:3000" looks like a "localhost:" scheme; treat host:port as a host.
+  const scheme = hostLike(value) ? null : blockedScheme(value);
   if (scheme) {
     if (scheme === 'gemini:') {
       const route = localPageRouteForUrl(value);

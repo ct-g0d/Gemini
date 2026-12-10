@@ -2,7 +2,7 @@ const assert = require('node:assert/strict');
 const path = require('node:path');
 const fs = require('node:fs');
 
-console.log('=== Gemini v2.1.0 Enhancements Verification ===\n');
+console.log('=== Surfex v2.1.0 Enhancements Verification ===\n');
 
 // 1. Navigation & Local Path Classification
 console.log('1. Testing Navigation & Path Classification...');
@@ -120,7 +120,7 @@ console.log('   ✓ Password import & export verified');
 // 8. Package version bump
 console.log('8. Testing Package.json Version...');
 const pkg = JSON.parse(fs.readFileSync(path.join(__dirname, '../package.json'), 'utf8'));
-assert.equal(pkg.version, '2.1.0', 'Version must be 2.1.0');
+assert.equal(pkg.version, '2.1.7', 'Version must be 2.1.7');
 console.log(`   ✓ Version bumped to ${pkg.version}`);
 
 console.log('\n=== ALL VERIFICATIONS PASSED SUCCESSFULLY! ===');

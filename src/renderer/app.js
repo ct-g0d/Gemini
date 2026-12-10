@@ -210,6 +210,8 @@ function siteIcon(item = {}) {
   if (item.url && /^file:/i.test(item.url)) {
     return icon('document');
   }
+  const page = /^gemini:\/\/(history|downloads|favorites|settings)/i.exec(item.url || '')?.[1].toLowerCase();
+  if (page) return icon({ history: 'history', downloads: 'download', favorites: 'star', settings: 'settings' }[page]);
   let host = '';
   let fallback = '';
   try { const url = new URL(item.url); host = url.hostname.replace(/^www\./, ''); if (/^https?:$/.test(url.protocol)) fallback = new URL('/favicon.ico', url.origin).href; } catch {}
@@ -217,12 +219,12 @@ function siteIcon(item = {}) {
   monogram.className = 'site-monogram';
   monogram.textContent = host ? host[0].toUpperCase() : '✦';
   monogram.setAttribute('aria-hidden', 'true');
-  const source = /^(https?:|chrome-extension:|file:|data:image\/)/i.test(item.favicon || '') ? item.favicon : fallback;
-  if (!source) return monogram;
+  const sources = [...new Set([/^(https?:|chrome-extension:|file:|data:image\/)/i.test(item.favicon || '') ? item.favicon : '', fallback, fallback && `https://www.google.com/s2/favicons?domain=${encodeURIComponent(host)}&sz=32`].filter(Boolean))];
+  if (!sources.length) return monogram;
   const image = document.createElement('img');
   image.className = 'tab-favicon'; image.alt = ''; image.draggable = false; image.referrerPolicy = 'no-referrer';
-  image.onerror = () => { if (fallback && image.src !== fallback) image.src = fallback; else image.replaceWith(monogram); };
-  image.src = source;
+  image.onerror = () => { sources.shift(); if (sources.length) image.src = sources[0]; else image.replaceWith(monogram); };
+  image.src = sources[0];
   return image;
 }
 function reducedMotion() { return document.body.classList.contains('reduce-motion') || reducedMotionQuery.matches; }
@@ -415,8 +417,10 @@ function computeSnapWidths() {
   const searchW = tabSearchButton ? (tabSearchButton.offsetWidth + (parseFloat(getComputedStyle(tabSearchButton).marginRight) || 0)) : 33;
   const addW = addTabButton ? (addTabButton.offsetWidth + (parseFloat(getComputedStyle(addTabButton).marginLeft) || 0)) : 32;
   const minDragW = 32;
+  const titleStyle = titlebar ? getComputedStyle(titlebar) : null;
+  const titlePad = titleStyle ? (parseFloat(titleStyle.paddingLeft) || 0) + (parseFloat(titleStyle.paddingRight) || 0) : 0;
   const totalAvail = titlebar
-    ? Math.max(0, titlebar.clientWidth - controlsW - searchW - addW - minDragW - pad - pinnedW)
+    ? Math.max(0, titlebar.clientWidth - titlePad - controlsW - searchW - addW - minDragW - pad - pinnedW)
     : Math.max(0, tabs.clientWidth - pad - pinnedW);
   const avail = Math.max(tabs.clientWidth - pad - pinnedW, totalAvail);
   const fit = avail / normals.length;
@@ -427,7 +431,7 @@ function computeSnapWidths() {
   const widths = new Map();
   for (let index = 0; index < normals.length; index += 1) {
     const node = normals[index];
-    const minWidth = node.querySelector('.tab-audio') ? 102 : 72;
+    const minWidth = 72;
     widths.set(node.dataset.id, fit > 240 ? deviceSnap(240) : fit < minWidth ? deviceSnap(minWidth) : (base + (index < extra ? 1 : 0)) / dpr);
   }
   return widths;
@@ -758,27 +762,6 @@ function render(state) {
     }
   }
   updateDownloadButton(state);
-  // A refresh capture can land while its preview is already open: repaint it
-  // in place instead of waiting for the next hover. Never repaint while a
-  // close/drag cooldown is active: the card must not pop back over the tab
-  // the pointer just acted on.
-  if (tabPreviewFor && !api.isOverlay && typeof tabPreviewSuppressed === 'function' && tabPreviewSuppressed()) {
-    hideTabPreview();
-  } else if (tabPreviewFor && !api.isOverlay) {
-    let live = null;
-    for (const item of currentState.tabs || []) {
-      if (item.id === tabPreviewFor) {
-        live = item;
-        break;
-      }
-    }
-    if (!live) hideTabPreview();
-    else if (live.thumbnail && live.thumbnail !== tabPreviewShownThumb) {
-      const node = tabs.querySelector(`.tab[data-id="${tabPreviewFor}"]`);
-      if (node) showTabPreview(node, tabPreviewFor);
-      else hideTabPreview();
-    }
-  }
   if (previousPage && previousPage !== state.visiblePage && state.visiblePage !== 'browser' && !reducedMotion()) {
     const surface = home ? newTab : library;
     surface.getAnimations().forEach(animation => animation.cancel());
@@ -839,17 +822,13 @@ async function appMenu() {
   if (!await openPopup($('#menu-button'))) return;
   row('新建标签页', 'add', () => api.createTab(''), 'Ctrl+T');
   row('新建窗口', 'expand', () => api.createWindow(), 'Ctrl+N');
-  row('打开本地文件…', 'folder', () => api.openLocal('file'), 'Ctrl+O');
-  row('打开本地文件夹…', 'folder', () => api.openLocal('folder'));
   row('打开新的无痕式窗口', 'person', () => api.createPrivateWindow(), 'Ctrl+Shift+N');
   rule();
-  row('个人资料', 'person', () => profileMenu(), null, true);
   row('密码和自动填充', 'shield', () => { settingsPage = 'passwords'; return api.showPage('settings'); });
   row('历史记录', 'history', () => api.showPage('history'), 'Ctrl+H');
   row('下载内容', 'download', () => api.showPage('downloads'), 'Ctrl+J');
   row('书签和清单', 'star', () => api.showPage('favorites'));
   row('扩展程序', 'extensions', () => extensionsMenu(), null, true);
-  row('任务管理器', 'grid', () => api.taskManager());
   rule();
   const zoom = document.createElement('div'); zoom.className = 'zoom-row';
   const label = document.createElement('span'); label.textContent = '缩放';
@@ -858,9 +837,6 @@ async function appMenu() {
   zoom.append(label, button('−', null, () => change('out'), 'tool'), value, button('+', null, () => change('in'), 'tool'), button('', 'expand', () => api.maximize(), 'tool')); popup.append(zoom);
   rule();
   row('打印…', 'print', () => api.print(), 'Ctrl+P');
-  row('打印预览', 'print', () => api.printPreview());
-  row('截取屏幕…', 'download', () => api.captureScreenshot());
-  row('阅读模式', 'document', () => api.openReader());
   row('网页另存为…', 'download', () => api.savePage(), 'Ctrl+S');
   row('在页面中查找…', 'search', () => findDialog(), 'Ctrl+F', true);
   row('设置', 'settings', () => api.showPage('settings'));
@@ -920,14 +896,57 @@ function historyDayLabel(key) {
   }
 }
 
+function formatHistoryTime(visitedAt) {
+  if (!visitedAt) return '';
+  const date = new Date(visitedAt);
+  if (Number.isNaN(date.getTime())) return '';
+  return date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false });
+}
+
 function historyRow(item) {
-  const node = document.createElement('div'); node.className = 'library-item'; node.append(icon('globe'));
-  node.firstElementChild.replaceWith(siteIcon(item));
-  const link = document.createElement('a'); link.textContent = item.title || item.url || '文件';
+  const node = document.createElement('div');
+  node.className = 'library-item history-item';
+
+  const link = document.createElement('a');
+  link.className = 'history-link';
   if (item.url) link.href = item.url;
-  const sub = document.createElement('small'); sub.textContent = item.url || ''; link.append(sub); node.append(link);
-  const remove = button('', 'dismiss', () => api.removeHistoryItem(item.id), 'tool');
-  remove.title = '从历史记录中移除'; remove.setAttribute('aria-label', remove.title); node.append(remove);
+
+  const iconEl = siteIcon(item);
+  iconEl.classList.add('history-icon');
+  link.append(iconEl);
+
+  const textWrap = document.createElement('div');
+  textWrap.className = 'history-text';
+
+  const title = document.createElement('span');
+  title.className = 'history-title';
+  title.textContent = item.title || item.url || '文件';
+  title.title = item.title || item.url || '';
+
+  const sub = document.createElement('small');
+  sub.className = 'history-url';
+  sub.textContent = item.url || '';
+  sub.title = item.url || '';
+
+  textWrap.append(title, sub);
+  link.append(textWrap);
+  node.append(link);
+
+  const time = document.createElement('time');
+  time.className = 'history-time';
+  time.textContent = formatHistoryTime(item.visitedAt);
+  if (item.visitedAt) {
+    try {
+      time.title = new Date(item.visitedAt).toLocaleString();
+    } catch {}
+  }
+  node.append(time);
+
+  const remove = button('', 'dismiss', () => api.removeHistoryItem(item.id), 'tool history-remove');
+  remove.title = '从历史记录中移除';
+  remove.setAttribute('aria-label', remove.title);
+  node.append(remove);
+
   return node;
 }
 
@@ -1068,6 +1087,7 @@ function renderLibrary() {
   libraryNav.replaceChildren();
   if (page === 'settings') { renderSettings(); return; }
   for (const [key, name] of Object.entries(names)) {
+    if (key === 'settings') continue;
     const node = button(name, {favorites:'star',downloads:'download',settings:'settings',history:'history'}[key], () => api.showPage(key));
     node.classList.toggle('selected', page === key); libraryNav.append(node);
   }
@@ -1164,7 +1184,7 @@ function renderDefaultBrowserCard(content) {
     const item = document.createElement('div'); item.className = 'library-item';
     const label = document.createElement('span');
     const isDefault = Boolean(status && status.http && status.https);
-    label.textContent = status ? (isDefault ? 'Gemini 已是默认浏览器' : 'Gemini 尚未设为默认浏览器') : '无法读取默认浏览器状态';
+    label.textContent = status ? (isDefault ? 'Surfex 已是默认浏览器' : 'Surfex 尚未设为默认浏览器') : '无法读取默认浏览器状态';
     item.append(icon('globe'), label);
     if (status && !isDefault) item.append(button('设为默认', 'check', async () => { await api.defaultBrowser('set'); refresh(); }, 'download-action'));
     card.append(item);
@@ -1338,7 +1358,8 @@ $('#fullscreen-window').onclick = () => act(() => api.maximize());
 $('#add-tab').onclick = () => act(() => api.createTab(''));
 $('#back').onclick = () => act(() => api.goBack());
 $('#forward').onclick = () => act(() => api.goForward());
-$('#reload').onclick = () => act(() => currentState.current?.loading ? api.stop() : api.reload());
+const reloadPage = () => !['browser', 'home'].includes(currentState.visiblePage) ? renderLibrary() : api.reload();
+$('#reload').onclick = () => act(() => currentState.current?.loading ? api.stop() : reloadPage());
 $('#home').onclick = () => act(() => api.navigate(''));
 $('#favorite').onclick = () => act(() => api.toggleFavorite());
 $('#downloads').onclick = () => act(async () => { dlAttention = false; updateDownloadButton(currentState); await recentPopup('downloads'); });
@@ -1403,7 +1424,7 @@ $('#tab-search').onclick = () => act(async () => {
   input.onkeydown = event => { if (event.key === 'ArrowDown') { event.preventDefault(); list.querySelector('button')?.focus(); } if (event.key === 'Enter') list.querySelector('button')?.click(); };
   input.oninput = update; update(); input.focus();
 });
-$('#customize').onclick = () => act(async () => { if (await openPopup($('#customize'), '自定义 Gemini')) { row('浅色', 'settings', () => api.updateSetting('appearance','theme','light')); row('深色', 'settings', () => api.updateSetting('appearance','theme','dark')); row('添加快捷方式', 'add', shortcutDialog); } });
+$('#customize').onclick = () => act(async () => { if (await openPopup($('#customize'), '自定义 Surfex')) { row('浅色', 'settings', () => api.updateSetting('appearance','theme','light')); row('深色', 'settings', () => api.updateSetting('appearance','theme','dark')); row('添加快捷方式', 'add', shortcutDialog); } });
 $('#google-apps').onclick = () => act(async () => { if (await openPopup($('#google-apps'), 'Google 应用')) for (const [name,url] of [['搜索','https://www.google.com/'],['Gmail','https://mail.google.com/'],['云端硬盘','https://drive.google.com/'],['YouTube','https://www.youtube.com/']]) row(name,'grid',() => api.navigate(url)); });
 document.addEventListener('click', event => {
   const link = event.target.closest('a[href]');
@@ -1417,41 +1438,6 @@ document.addEventListener('contextmenu', event => {
   act(() => bookmarkMenu(owner, owner.dataset.bookmarkId, {x:event.clientX,y:event.clientY,width:0,height:0}));
 });
 
-function renderTabPreviewOverlay(payload = {}, localOffset = {}) {
-  // The native view leaves bounded shadow room around this card.
-  const box = $('#tab-preview');
-  box.replaceChildren();
-  if (payload.thumbnail) {
-    const shot = document.createElement('img');
-    shot.className = 'preview-shot';
-    shot.alt = '';
-    shot.draggable = false;
-    shot.src = payload.thumbnail;
-    box.append(shot);
-  }
-  const head = document.createElement('div'); head.className = 'preview-head';
-  if (payload.favicon && /^(https?:|chrome-extension:|data:image\/)/i.test(payload.favicon)) {
-    const favicon = document.createElement('img');
-    favicon.className = 'tab-favicon'; favicon.alt = ''; favicon.draggable = false;
-    favicon.src = payload.favicon;
-    head.append(favicon);
-  } else {
-    head.append(siteIcon({ url: payload.url || '', favicon: '' }));
-  }
-  const title = document.createElement('span'); title.className = 'preview-title'; title.textContent = payload.url ? payload.title || payload.url : '新标签页';
-  head.append(title);
-  box.append(head);
-  if (payload.url) {
-    const url = document.createElement('p'); url.className = 'preview-url'; url.textContent = payload.url;
-    box.append(url);
-  }
-  // Keep the card at the panel origin inside the expanded native view.
-  const offsetX = Number.isFinite(Number(localOffset.x)) ? Number(localOffset.x) : 0;
-  const offsetY = Number.isFinite(Number(localOffset.y)) ? Number(localOffset.y) : 0;
-  box.style.left = `${Math.max(0, offsetX)}px`;
-  box.style.top = `${Math.max(0, offsetY)}px`;
-  box.hidden = false;
-}
 async function bookmarkMenu(owner, id, anchor) {
   const item = currentState.bookmarks.find(bookmark => bookmark.id === id);
   if (!item || !await openPopup(owner, '书签菜单', anchor)) return;
@@ -1484,7 +1470,7 @@ async function bookmarkMenu(owner, id, anchor) {
   row('书签管理器', 'folder', () => api.showPage('favorites'));
 }
 document.addEventListener('keydown', event => {
-  if (event.key === 'Escape') { if (drag) act(() => finishDrag({ type: 'cancel' })); hideTabPreview(); if (!api.isOverlay && currentState?.overlay?.open && currentState?.overlay?.surfaceType === 'tab-preview') act(() => api.dismissOverlay()); act(closePopup); act(() => api.stopFind()); address.value = currentState?.current?.url || ''; address.blur(); return; }
+  if (event.key === 'Escape') { if (drag) act(() => finishDrag({ type: 'cancel' })); act(closePopup); act(() => api.stopFind()); address.value = currentState?.current?.url || ''; address.blur(); return; }
   if (!popup.hidden && ['ArrowDown','ArrowUp','Home','End'].includes(event.key) && !['INPUT','SELECT'].includes(event.target.tagName)) {
     const items = [...popup.querySelectorAll('button:not(:disabled)')];
     if (items.length) {
@@ -1513,7 +1499,7 @@ document.addEventListener('keydown', event => {
     act(() => clearDataDialog(null));
     return;
   }
-  const action = key === 'l' ? () => { address.focus(); address.select(); } : key === 't' ? () => event.shiftKey ? api.restoreRecentlyClosed() : api.createTab('') : key === 'w' ? () => api.closeTab(currentState.activeTabId) : key === 'n' ? () => event.shiftKey ? api.createPrivateWindow() : api.createWindow() : key === 'r' ? () => api.reload() : key === 'h' ? () => api.showPage('history') : key === 'j' ? () => api.showPage('downloads') : key === 'd' ? () => api.toggleFavorite() : key === 'f' ? findDialog : null;
+  const action = key === 'l' ? () => { address.focus(); address.select(); } : key === 't' ? () => event.shiftKey ? api.restoreRecentlyClosed() : api.createTab('') : key === 'w' ? () => api.closeTab(currentState.activeTabId) : key === 'n' ? () => event.shiftKey ? api.createPrivateWindow() : api.createWindow() : key === 'r' ? reloadPage : key === 'h' ? () => api.showPage('history') : key === 'j' ? () => api.showPage('downloads') : key === 'd' ? () => api.toggleFavorite() : key === 'f' ? findDialog : null;
   if (action) { event.preventDefault(); act(action); }
 });
 tabs.addEventListener('click', event => {
@@ -1524,175 +1510,10 @@ tabs.addEventListener('click', event => {
     act(() => api.muteTab(tab.dataset.id, !(live && live.muted)));
     return;
   }
-  if (event.target.closest('.tab-close')) { suppressTabPreview(); act(() => api.closeTab(tab.dataset.id)); }
-});
-tabs.addEventListener('auxclick', event => { const tab = event.target.closest('.tab'); if (event.button === 1 && tab) { suppressTabPreview(); act(() => api.closeTab(tab.dataset.id)); } });
-// Tab hover previews: a stationary hover is required before the card opens,
-// and no preview may interrupt a close click or a tab drag. Both complaints
-// (sweep jank + sticky close/drag) are this same timer.
-const TAB_PREVIEW_HOVER_MS = 800;
-const TAB_PREVIEW_COOLDOWN_MS = 1200;
-const TAB_PREVIEW_MOVE_TOLERANCE_PX = 8;
-let tabPreviewTimer = null;
-let tabPreviewFor = null;
-let tabPreviewShownThumb = null;
-let tabPreviewNode = null;
-let tabPreviewPendingId = null;
-let tabPreviewAnchorX = 0;
-let tabPreviewAnchorY = 0;
-let tabPreviewSuppressUntil = 0;
-const tabPreviewRefreshTried = new Set();
-function tabPreviewSuppressed() {
-  return drag != null || Date.now() < tabPreviewSuppressUntil;
-}
-function suppressTabPreview() {
-  clearTimeout(tabPreviewTimer);
-  tabPreviewTimer = null;
-  tabPreviewPendingId = null;
-  tabPreviewSuppressUntil = Date.now() + TAB_PREVIEW_COOLDOWN_MS;
-  hideTabPreview();
-  if (!api.isOverlay && currentState?.overlay?.open && currentState?.overlay?.surfaceType === 'tab-preview') {
-    act(() => api.dismissOverlay());
-  }
-}
-function hideTabPreview() {
-  clearTimeout(tabPreviewTimer);
-  tabPreviewTimer = null;
-  tabPreviewPendingId = null;
-  tabPreviewFor = null;
-  tabPreviewShownThumb = null;
-  tabPreviewNode = null;
-  $('#tab-preview').hidden = true;
-}
-function scheduleTabPreview(node, id, x, y) {
-  clearTimeout(tabPreviewTimer);
-  tabPreviewPendingId = id;
-  tabPreviewAnchorX = x;
-  tabPreviewAnchorY = y;
-  tabPreviewTimer = setTimeout(() => {
-    tabPreviewTimer = null;
-    tabPreviewPendingId = null;
-    showTabPreview(node, id);
-  }, TAB_PREVIEW_HOVER_MS);
-}
-function showTabPreview(node, id, thumbnailOverride = null) {
-  if (tabPreviewSuppressed()) return;
-  const tab = currentState.tabs.find(item => item.id === id);
-  if (!tab || !node.isConnected) return;
-  // Restored tabs may never have produced a thumbnail: ask main for one and
-  // repaint this card inline when it lands. Parked views reject the capture.
-  if (tab.url && !tab.thumbnail && !tab.loading && thumbnailOverride === null) {
-    const key = `${id}|${tab.url}`;
-    if (!tabPreviewRefreshTried.has(key)) {
-      tabPreviewRefreshTried.add(key);
-      if (tabPreviewRefreshTried.size > 50) tabPreviewRefreshTried.delete(tabPreviewRefreshTried.values().next().value);
-      act(async () => {
-        const result = await api.refreshTabThumbnail(id).catch(() => null);
-        if (tabPreviewFor !== id || !result?.thumbnail || !tabPreviewNode?.isConnected) return;
-        showTabPreview(tabPreviewNode, id, result.thumbnail);
-      });
-    }
-  }
-  // Never clobber an open menu or sheet; previews may replace previews.
-  if (currentState.overlay?.open && currentState.overlay?.surfaceType !== 'tab-preview') return;
-  tabPreviewFor = id;
-  tabPreviewNode = node;
-  const thumbnail = thumbnailOverride || tab.thumbnail || null;
-  tabPreviewShownThumb = thumbnail;
-  if (currentState.visiblePage === 'browser' && !api.isOverlay) {
-    // The remote page is a native view above this document: render the card
-    // in a panel-sized overlay view instead, without stealing focus. A small
-    // panel keeps compositing (and backdrop blur) cheap on weak GPUs.
-    const rect = node.getBoundingClientRect();
-    const anchor = { x: rect.x, y: rect.y, width: rect.width, height: rect.height };
-    act(() => api.showOverlay('tab-preview', {
-      title: tab.url ? tab.title : '新标签页',
-      url: tab.url || '',
-      favicon: tab.favicon || '',
-      thumbnail,
-      tabId: id,
-      anchor,
-      panelWidth: 344,
-      panelHeight: thumbnail ? 300 : 150,
-    }, anchor, { focus: false }));
-    return;
-  }
-  const box = $('#tab-preview');
-  box.replaceChildren();
-  // Thumbnails are captured while tabs are visible and ride along in state,
-  // so hovering never depends on screenshotting a parked view.
-  if (thumbnail) {
-    const shot = document.createElement('img');
-    shot.className = 'preview-shot';
-    shot.alt = '';
-    shot.draggable = false;
-    shot.src = thumbnail;
-    box.append(shot);
-  }
-  const head = document.createElement('div'); head.className = 'preview-head';
-  head.append(siteIcon(tab));
-  const title = document.createElement('span'); title.className = 'preview-title'; title.textContent = tab.url ? tab.title : '新标签页';
-  head.append(title);
-  const close = document.createElement('button'); close.className = 'preview-close'; close.title = '关闭标签页';
-  close.setAttribute('aria-label', '关闭标签页');
-  close.append(icon('dismiss'));
-  close.onclick = event => { event.stopPropagation(); suppressTabPreview(); act(() => api.closeTab(id)); };
-  head.append(close);
-  box.append(head);
-  if (tab.url) {
-    const url = document.createElement('p'); url.className = 'preview-url'; url.textContent = tab.url;
-    box.append(url);
-  }
-  const rect = node.getBoundingClientRect();
-  box.style.left = `${Math.max(8, Math.min(innerWidth - 336, rect.x))}px`;
-  box.style.top = `${Math.min(innerHeight - 280, rect.bottom + 8)}px`;
-  box.hidden = false;
-}
-tabs.addEventListener('pointerover', event => {
-  const node = event.target.closest('.tab');
-  if (!node || node.dataset.id === tabPreviewFor) return;
-  // Hovering the close/mute button means "click", not "preview": never arm
-  // the timer there, or every close click summons a card on top of itself.
-  if (event.target.closest('.tab-close, .tab-audio')) {
-    clearTimeout(tabPreviewTimer);
-    tabPreviewTimer = null;
-    tabPreviewPendingId = null;
-    return;
-  }
-  if (event.relatedTarget && event.relatedTarget instanceof Node && node.contains(event.relatedTarget)) return;
-  if (tabPreviewSuppressed()) return;
-  scheduleTabPreview(node, node.dataset.id, event.clientX, event.clientY);
-});
-tabs.addEventListener('pointermove', event => {
-  if (!tabPreviewTimer || !tabPreviewPendingId) return;
-  const moved = Math.hypot(event.clientX - tabPreviewAnchorX, event.clientY - tabPreviewAnchorY);
-  if (moved <= TAB_PREVIEW_MOVE_TOLERANCE_PX) return;
-  const node = event.target.closest('.tab');
-  if (!node || node.dataset.id !== tabPreviewPendingId) return;
-  if (event.target.closest('.tab-close, .tab-audio')) {
-    clearTimeout(tabPreviewTimer);
-    tabPreviewTimer = null;
-    tabPreviewPendingId = null;
-    return;
-  }
-  // The pointer is still travelling across the strip: re-arm the stationary
-  // hover timer instead of opening while sweeping.
-  scheduleTabPreview(node, node.dataset.id, event.clientX, event.clientY);
-});
-tabs.addEventListener('pointerleave', () => {
-  hideTabPreview();
-  // The overlay card floats above the page outside this document: only ever
-  // dismiss it when it is actually a preview, never a menu or sheet.
-  if (!api.isOverlay && currentState?.overlay?.open && currentState?.overlay?.surfaceType === 'tab-preview') {
-    act(() => api.dismissOverlay());
-  }
-});
-tabs.addEventListener('pointerdown', () => {
-  suppressTabPreview();
+  if (event.target.closest('.tab-close')) act(() => api.closeTab(tab.dataset.id));
 });
 tabs.addEventListener('contextmenu', event => {
   const node = event.target.closest('.tab'); if (!node) return; event.preventDefault();
-  hideTabPreview();
   act(async () => { if (!await openPopup(node, '标签页')) return; const tab = currentState.tabs.find(item => item.id === node.dataset.id); if (!tab) return; row('复制标签页', 'copy', () => api.duplicateTab(tab.id)); if (tab.url) row('复制链接', 'external', () => api.copyText(tab.url)); row(tab.pinned ? '取消固定' : '固定', 'star', () => api.pinTab(tab.id, !tab.pinned)); row(tab.muted ? '取消静音' : '将网站静音', 'audio', () => api.muteTab(tab.id, !tab.muted)); if (tab.url && tab.sleeping !== true) row('休眠标签页', 'pause', () => api.sleepTab(tab.id)); rule(); row('关闭', 'dismiss', () => api.closeTab(tab.id)); row('重新打开关闭的标签页', 'history', () => api.restoreRecentlyClosed(), 'Ctrl+Shift+T'); });
 });
 tabs.addEventListener('keydown', event => {
@@ -1882,10 +1703,6 @@ async function finishDrag(event) {
   for (const node of finished.nodes) { node.classList.remove('dragging'); node.style.transform = ''; }
   drag = null;
   snapTabWidths();
-  // A drag just ended under the pointer: keep previews suppressed briefly so
-  // the card doesn't open on the tab the pointer was released over.
-  tabPreviewSuppressUntil = Date.now() + TAB_PREVIEW_COOLDOWN_MS;
-  hideTabPreview();
   if (currentState) render(currentState);
   if (event.type === 'pointerup') await api.activateTab(finished.node.dataset.id);
 }
@@ -1894,7 +1711,7 @@ window.addEventListener('blur', () => act(() => finishDrag({ type: 'cancel' })))
 new ResizeObserver(reportViewport).observe($('main'));
 new ResizeObserver(positionPopup).observe(popup);
 window.addEventListener('resize', () => {
-  const rect = popupOwner?.getBoundingClientRect();
+  const rect = popupOwner ? anchorRect(popupOwner) : null;
   if (rect) popupAnchor = { x: rect.x, y: rect.y, width: rect.width, height: rect.height };
   positionPopup();
 });
@@ -1919,21 +1736,11 @@ matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => { if
 if (api.isOverlay) {
   document.documentElement.classList.add('overlay-document');
   api.onOverlayState(message => act(async () => {
-    // Hover previews refresh constantly while sweeping tabs: render the card
-    // straight from the message. A full getState (all thumbnails, history)
-    // per hover is what locked the browser up.
-    if (message.surfaceType === 'tab-preview') {
-      popupOwner = null;
-      popup.hidden = true;
-      renderTabPreviewOverlay(message.payload || {}, message.localOffset || {});
-      return;
-    }
     currentState = await api.getState();
     render(currentState);
     popupOwner = null;
     popupAnchor = message.payload?.anchor || message.bounds;
     popup.hidden = true;
-    $('#tab-preview').hidden = true;
     if (message.payload?.passwordOffer) {
       const offer = message.payload.passwordOffer;
       passwordOfferToken = offer.token;
@@ -1975,7 +1782,7 @@ async function recentPopup(kind) {
   popup.classList.add('recent-popup');
   const records = currentState[kind] || [];
   if (!records.length) paragraph(kind === 'history' ? '您访问过的网页会显示在这里' : '下载的文件会显示在这里');
-  for (const item of records.slice(0, 10)) {
+  for (const item of records.slice(0, 6)) {
     const entry = document.createElement('div'); entry.className = 'recent-item';
     const isDownload = kind === 'downloads';
     const open = button(item.title || item.filename || item.fileName || item.url || '文件', isDownload ? 'download' : 'globe', async () => { await closePopup(); await (isDownload ? api.openDownload(item.id) : api.navigate(item.url)); }, 'recent-open');

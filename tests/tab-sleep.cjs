@@ -11,6 +11,7 @@ class FakeWebContents extends EventEmitter {
     this.destroyed = false;
     this.audible = false;
     this.vetoClose = false;
+    this.deferClose = false;
     this.throttled = false;
     this.navigationHistory = {
       entries: [{ url, title: 'Page', pageState: 'saved-form-and-scroll' }],
@@ -33,6 +34,12 @@ class FakeWebContents extends EventEmitter {
   close(options) {
     assert.deepEqual(options, { waitForBeforeUnload: true });
     if (this.vetoClose) return this.emit('will-prevent-unload');
+    if (this.deferClose) return;
+    this.destroyed = true;
+    this.emit('destroyed');
+  }
+  completeClose() {
+    if (this.destroyed) return;
     this.destroyed = true;
     this.emit('destroyed');
   }
@@ -113,6 +120,27 @@ awake.loading = false;
 assert.equal(await controller.sleepTab(sleepId), true, 'an idle tab can sleep again');
 assert.equal(await controller.activateTab(sleepId), true, 'activating a sleeping tab wakes it');
 assert.equal(controller.activeTabId, sleepId);
+
+const raceId = controller.createTab('https://example.test/race', false);
+const raceTab = controller.tabs.get(raceId);
+raceTab.loading = false;
+raceTab.lastActiveAt = idleAt;
+awake.lastActiveAt = idleAt;
+const raceView = raceTab.view;
+raceView.webContents.deferClose = true;
+const raceSleep = controller.sleepTab(raceId);
+assert.equal(raceTab.sleepInFlight, true, 'sleep marks the tab while close is pending');
+assert.equal(controller.activateTab(raceId), true, 'activation can arrive while sleep close is pending');
+raceView.webContents.completeClose();
+assert.equal(await raceSleep, true, 'the pending sleep completes');
+const recoveredRace = controller.tabs.get(raceId);
+assert.equal(controller.activeTabId, raceId, 'the raced tab remains active');
+assert.ok(recoveredRace.view && recoveredRace.view !== raceView, 'the raced tab gets a fresh view');
+assert.equal(recoveredRace.viewState, 'live', 'the raced tab is visible after recovery');
+assert.equal(await controller.sleepTab(sleepId), false, 'a tab gets the full idle window after switching away');
+recoveredRace.lastActiveAt = idleAt;
+controller.createTab('https://example.test/opened', true);
+assert.equal(await controller.sleepTab(raceId), false, 'opening a tab refreshes the outgoing idle window');
 
 const vetoTab = controller.tabs.get(vetoId);
 const vetoView = vetoTab.view;
