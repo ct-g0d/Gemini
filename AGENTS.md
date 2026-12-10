@@ -11,4 +11,4 @@ SurfeX / Gemini Electron desktop client.
 - **UI & design:** Follow [DESIGN.md](DESIGN.md) for layout, header stability, color discipline, and motion.
 - **Repo hygiene:** Never commit built binaries (`dist/*.exe`), `node_modules/`, or temporary QA dumps.
 - **Hidden spawns:** Spawn any child process hidden (`windowsHide: true`).
-- **Git & PRs:** Branch off `main` and open a PR instead of pushing directly to `main`.
+- **Git & PRs:** Branch off `main`, open a PR, verify checks pass, and **always merge your PR** once ready—then sync local `main` and delete the merged branch. Never leave completed PRs sitting open unless asked.
