@@ -154,6 +154,12 @@ class AppController {
         if (state?.surfaceType === 'permission') {
           controller?.permissionManager?.respond?.(state.payload?.id, 'block', controller.id);
         }
+        if (state?.surfaceType === 'sheet') {
+          const denyOption = Array.isArray(state.payload?.options)
+            ? state.payload.options.find((option) => option?.action === 'cert-deny')
+            : null;
+          if (denyOption?.payload?.id) this.certificateManager?.deny?.(denyOption.payload.id);
+        }
       },
       onVisibilityChange: () => {},
       getSurfaceState: () => controller?.getSurfaceState?.() || null,
@@ -797,9 +803,31 @@ class AppController {
     // history page renders its initial list from this array but searches older
     // entries on demand via `history:query`, so only the most recent slice
     // rides along. The store keeps the full history; this is IPC-only.
-    const history = [];
+    let history = [];
     if (!controller.privateMode) {
-      for (let index = 0; index < this.store.data.history.length && index < 200; index += 1) history.push({ ...this.store.data.history[index] });
+      const historyRevision = Number.isFinite(this.store.historyRevision) ? this.store.historyRevision : null;
+      if (historyRevision !== null && this.historyStateCache?.revision === historyRevision) {
+        history = this.historyStateCache.entries;
+      } else {
+        for (let index = 0; index < this.store.data.history.length && index < 200; index += 1) history.push({ ...this.store.data.history[index] });
+        if (historyRevision !== null) this.historyStateCache = { revision: historyRevision, entries: history };
+      }
+    }
+    const settingsRevision = Number.isFinite(this.store.settingsRevision) ? this.store.settingsRevision : null;
+    let settings;
+    if (settingsRevision !== null && this.settingsStateCache?.revision === settingsRevision) {
+      settings = this.settingsStateCache.value;
+    } else {
+      settings = this.store.getSettings?.() || {};
+      if (settingsRevision !== null) this.settingsStateCache = { revision: settingsRevision, value: settings };
+    }
+    const permRevision = `${Number.isFinite(this.store.permissionsRevision) ? this.store.permissionsRevision : -1}|${Number.isFinite(controller.permissionManager?.revision) ? controller.permissionManager.revision : -1}`;
+    let permissions;
+    if (permRevision !== '-1|-1' && controller._permissionStateCache?.revision === permRevision) {
+      permissions = controller._permissionStateCache.value;
+    } else {
+      permissions = controller.permissionManager?.listDecisions?.() || { origins: {}, pending: [] };
+      if (permRevision !== '-1|-1') controller._permissionStateCache = { revision: permRevision, value: permissions };
     }
     const transferWindows = [];
     for (const item of this.windows.values()) {
@@ -812,9 +840,9 @@ class AppController {
       recentlyClosedWindows: controller.privateMode ? [] : this.getRecentlyClosedWindows(),
       downloads,
       downloadSessionStarted: Boolean(controller.downloads?.sessionStarted),
-      settings: this.store.getSettings?.() || {},
+      settings,
       runtime: this.runtimeProvider?.() || null,
-      permissions: controller.permissionManager?.listDecisions?.() || { origins: {}, pending: [] },
+      permissions,
       transferWindows,
     };
   }
@@ -1017,7 +1045,7 @@ class AppController {
       payload: {
         label: 'Downloads',
         title: 'Downloads are still active',
-        message: 'Keep this window open, or cancel active downloads and quit Surfex.',
+        message: 'Keep this window open, or cancel active downloads and quit ChatGPT.',
         panelWidth: 440,
         panelHeight: 240,
         options: [
@@ -1131,6 +1159,14 @@ class AppController {
   }
 
   flush() {
+    if (!this.quitting) {
+      for (const controller of this.windows.values()) {
+        if (controller.mode === 'normal' && !controller.privateMode && !controller.closed) {
+          this.saveSession();
+          break;
+        }
+      }
+    }
     this.store.flush();
     this.quitting = true;
   }

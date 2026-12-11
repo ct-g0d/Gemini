@@ -74,6 +74,15 @@ class ExtensionManager {
     });
     return this.writeChain;
   }
+  hasEnabledNewTabOverrideSync() {
+    try {
+      const raw = require('node:fs').readFileSync(path.join(this.directory, 'installed.json'), 'utf8');
+      const records = JSON.parse(raw);
+      return Array.isArray(records) && records.some((record) => record?.enabled && record?.manifest?.chrome_url_overrides?.newtab);
+    } catch {
+      return false;
+    }
+  }
   async initialize() {
     try { this.records = JSON.parse(await fs.readFile(path.join(this.directory, 'installed.json'), 'utf8')); }
     catch (error) { if (error.code !== 'ENOENT') throw error; }
@@ -224,7 +233,7 @@ try {
     const record = this.records.find(record => record.key === key && record.enabled && !record.error);
     const relative = (record?.manifest.action || record?.manifest.browser_action)?.default_popup;
     if (!relative) throw new Error('扩展没有可用的弹出窗口');
-    const win = new this.BrowserWindow({ parent: owner.browserWindow, width: 390, height: 520, resizable: false, show: false, autoHideMenuBar: true, title: record.manifest.name, webPreferences: { partition: this.session.partition || 'persist:gemini', sandbox: true, contextIsolation: true, nodeIntegration: false } });
+    const win = new this.BrowserWindow({ parent: owner.browserWindow, width: 390, height: 520, resizable: false, show: false, autoHideMenuBar: true, title: record.manifest.name, webPreferences: { partition: this.session.partition || 'persist:main', sandbox: true, contextIsolation: true, nodeIntegration: false } });
     this.popups.set(win, { owner, record, tab: owner.tabs.getActive() });
     win.on('closed', () => this.popups.delete(win));
     win.on('blur', () => win.close());

@@ -43,7 +43,7 @@ class WindowController {
     id,
     browserWindow,
     mode = 'normal',
-    sessionPartition = 'persist:gemini',
+    sessionPartition = 'persist:main',
     privateMode = false,
     viewFactory,
     normalizeUrl,
@@ -192,6 +192,10 @@ class WindowController {
       this.onClosed(this);
     });
     browserWindow.on?.('close', () => {
+      if (!this.closed && !this.privateMode && !this.closeSnapshot) {
+        this.closeSnapshot = this.captureCloseSnapshot();
+      }
+      this.onTabStateSaved?.(null, null);
       this.permissionManager?.clearOwner?.(this.id);
     });
   }
@@ -533,7 +537,10 @@ class WindowController {
   finalizeClose() {
     if (this.closed || this.closeRequested) return false;
     this.closeRequested = true;
-    if (!this.privateMode) this.closeSnapshot = this.captureCloseSnapshot();
+    if (!this.privateMode) {
+      this.closeSnapshot = this.captureCloseSnapshot();
+      this.onTabStateSaved?.(null, null);
+    }
     this.permissionManager?.clearOwner?.(this.id);
     this.overlayController?.dismiss?.();
     this.tabController.destroyAll();

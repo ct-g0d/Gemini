@@ -296,7 +296,7 @@ function validateSurfaceState(value) {
 
 function requireOwner(event, appController) {
   const owner = appController.resolveSender(event?.sender);
-  if (!owner) throw new IpcError('UNTRUSTED_SENDER', 'IPC sender is not a registered Surfex shell or overlay');
+  if (!owner) throw new IpcError('UNTRUSTED_SENDER', 'IPC sender is not a registered ChatGPT shell or overlay');
   return owner;
 }
 
@@ -1479,7 +1479,7 @@ function registerIpc({ ipcMain, appController } = {}) {
     const dialog = require('electron').dialog;
     if (!dialog?.showSaveDialog) throw new IpcError('DIALOG_UNAVAILABLE', 'The bookmark save dialog is unavailable.');
     const selection = await dialog.showSaveDialog(owner.browserWindow, {
-      defaultPath: 'surfex-bookmarks.html',
+      defaultPath: 'chatgpt-bookmarks.html',
       filters: [{ name: 'Bookmarks', extensions: ['html'] }],
     });
     const selectedPath = selection?.canceled ? null : selection?.filePath;
@@ -1732,8 +1732,40 @@ function registerIpc({ ipcMain, appController } = {}) {
       throw error;
     }
   });
-  invokeHandler(ipcMain, 'settings:reset-section', (event, payload) => {
+  // Connection routes: four presets layered on the existing proxy settings.
+  const PROXY_ROUTES = {
+    system: { proxyMode: 'system', proxyRules: '', proxyBypass: '' },
+    direct: { proxyMode: 'direct', proxyRules: '', proxyBypass: '' },
+    dove: { proxyMode: 'manual', proxyRules: 'http://127.0.0.1:17897', proxyBypass: 'localhost,127.0.0.1,<local>' },
+    lisahost: { proxyMode: 'manual', proxyRules: 'http://127.0.0.1:28443', proxyBypass: 'localhost,127.0.0.1,<local>' },
+  };
+  const proxyRouteFor = (privacy) => {
+    if (!privacy?.proxyMode || privacy.proxyMode === 'system') return 'system';
+    if (privacy.proxyMode === 'direct') return 'direct';
+    const rules = String(privacy.proxyRules || '');
+    if (rules.includes('17897')) return 'dove';
+    if (rules.includes('28443')) return 'lisahost';
+    return 'custom';
+  };
+  invokeHandler(ipcMain, 'routes:get', (event, payload) => {
+    noPayload(payload);
+    const privacy = appController.store.getSettings()?.privacy || {};
+    return { route: proxyRouteFor(privacy), proxyMode: privacy.proxyMode || 'system' };
+  });
+  invokeHandler(ipcMain, 'routes:set', async (event, payload) => {
     const owner = shellOwnerFor(event);
+    validateString(payload, 'route', 32);
+    const preset = PROXY_ROUTES[payload];
+    if (!preset) throw new IpcError('INVALID_ROUTE', '未知的连接路由');
+    for (const [key, value] of Object.entries(preset)) {
+      appController.store.updateSetting('privacy', key, value, { privateMode: owner.privateMode });
+    }
+    const applied = await appController.sessionManager?.applyProxy?.().catch(() => false);
+    if (!applied) throw new IpcError('PROXY_FAILED', '代理设置已保存，但未能生效');
+    broadcastSettings(appController, owner, 'privacy', 'proxyMode', appController.store.getSettings());
+    return { route: payload };
+  });
+  invokeHandler(ipcMain, 'settings:reset-section', (event, payload) => {    const owner = shellOwnerFor(event);
     validateExactObject(payload, ['section']);
     validateString(payload.section, 'settings section', 64);
     try {
@@ -1855,7 +1887,7 @@ function registerIpc({ ipcMain, appController } = {}) {
         try {
           app.setAsDefaultProtocolClient(protocol);
         } catch {
-          throw new IpcError('DEFAULT_BROWSER_FAILED', 'Surfex could not register as the default browser.');
+          throw new IpcError('DEFAULT_BROWSER_FAILED', 'ChatGPT could not register as the default browser.');
         }
       }
     }
@@ -2119,7 +2151,7 @@ function runtimeInfo(appController) {
     recoveryStatus: load?.corrupt
       ? 'A corrupt data file was quarantined and defaults are active.'
       : appController.store?.recoveryNotice?.message || 'Recovery manifest preserved; intentional source changes are recorded.',
-    safeBrowsing: 'Surfex does not provide Safe Browsing or malware scanning.',
+    safeBrowsing: 'ChatGPT does not provide Safe Browsing or malware scanning.',
   };
 }
 

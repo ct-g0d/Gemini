@@ -126,9 +126,11 @@ class PermissionManager {
     this.installedOn = null;
     this.lastResolution = null;
     this.pendingDisplay = new Map();
+    this.revision = 0;
   }
 
   notify() {
+    this.revision += 1;
     try { this.onState(this.listDecisions()); } catch { /* Permission reporting must never affect the decision path. */ }
   }
 
@@ -163,7 +165,7 @@ class PermissionManager {
     const embedding = normalizeOrigin(embeddingOrigin || details.embeddingOrigin || requestingOrigin || details.requestingOrigin || details.securityOrigin || details.requestingUrl);
     if (!requesting || !embedding || requesting !== embedding) return null;
     if ((permission === 'geolocation' || permission === 'notifications') && !isSecureOrigin(requesting)) return null;
-    if (!isMainFrame(details) && permission !== 'media') return null;
+    if (!isMainFrame(details) && permission !== 'media' && permission !== 'fullscreen') return null;
     const capabilities = mediaCapabilities(permission, details);
     if (!capabilities) return null;
     return {
@@ -230,12 +232,14 @@ class PermissionManager {
         if (value !== 'allow-once') continue;
         if (source === 'memory') this.decisions.delete(`${request.requestingOrigin}|${capability}`);
         else this.defaults.delete(capability);
+        this.revision += 1;
       }
     }
     return true;
   }
 
-  check({ webContents, permission, requestingOrigin, embeddingOrigin, details = {} } = {}) {
+  resolveFastPathPermission({ webContents, permission, requestingOrigin, details = {} } = {}) {
+    if (permission === 'background-sync') return Boolean(this.ownerFor(webContents));
     if (permission === 'clipboard-sanitized-write' || permission === 'clipboard-read') {
       if (!this.activeOwned({ webContents, details, allowSubframes: true })) return false;
       if (permission === 'clipboard-read') {
@@ -244,30 +248,31 @@ class PermissionManager {
       }
       return true;
     }
+    if (permission === 'storage-access' || permission === 'top-level-storage-access' || permission === 'persistent-storage' || permission === 'fullscreen') {
+      return this.activeOwned({ webContents, details, allowSubframes: true });
+    }
+    return null;
+  }
+
+  check({ webContents, permission, requestingOrigin, embeddingOrigin, details = {} } = {}) {
+    const fastDecision = this.resolveFastPathPermission({ webContents, permission, requestingOrigin, details });
+    if (fastDecision !== null) return fastDecision;
     const request = this.resolveRequest({ permission, requestingOrigin, embeddingOrigin, details });
     if (!request) return false;
     if (!this.ownerFor(webContents)) return false;
-    if (permission === 'fullscreen') return this.activeOwned({ webContents, details });
     if (permission === 'display-capture' || permission === 'pointerLock' || permission === 'keyboardLock') {
       if (!this.activeOwned({ webContents, details }) || !hasUserGesture(details)) return false;
     }
-    return this.evaluate(request, true);
+    return this.evaluate(request, false);
   }
 
   async request({ webContents, permission, requestingOrigin, embeddingOrigin, details = {} } = {}) {
-    if (permission === 'clipboard-sanitized-write' || permission === 'clipboard-read') {
-      if (!this.activeOwned({ webContents, details, allowSubframes: true })) return false;
-      if (permission === 'clipboard-read') {
-        const requesting = normalizeOrigin(requestingOrigin || details?.requestingOrigin || details?.securityOrigin || details?.requestingUrl);
-        if (requesting && this.getDecision(requesting, 'clipboardRead') === 'block') return false;
-      }
-      return true;
-    }
+    const fastDecision = this.resolveFastPathPermission({ webContents, permission, requestingOrigin, details });
+    if (fastDecision !== null) return fastDecision;
     const request = this.resolveRequest({ permission, requestingOrigin, embeddingOrigin, details });
     if (!request) return false;
     const owner = this.ownerFor(webContents);
     if (!owner) return false;
-    if (permission === 'fullscreen') return this.activeOwned({ webContents, details });
     if (permission === 'display-capture' || permission === 'pointerLock' || permission === 'keyboardLock') {
       if (!this.activeOwned({ webContents, details }) || !hasUserGesture(details)) return false;
     }
@@ -275,7 +280,7 @@ class PermissionManager {
       const decision = this.getDecision(request.requestingOrigin, capability) || this.getDefault(capability);
       if (decision === 'block') return false;
     }
-    if (this.check({ webContents, permission, requestingOrigin, embeddingOrigin, details })) return true;
+    if (this.evaluate(request, true)) return true;
     const promptId = String(this.idFactory());
     let decision = await new Promise((resolve) => {
       let settled = false;
