@@ -1,4 +1,4 @@
-const { app, BrowserWindow, WebContentsView, ipcMain, session, shell, screen, safeStorage, dialog } = require('electron');
+const { app, BrowserWindow, WebContentsView, ipcMain, session, shell, screen, safeStorage, dialog, nativeTheme } = require('electron');
 const path = require('node:path');
 const fs = require('node:fs');
 
@@ -7,7 +7,7 @@ const { CertificateManager } = require('./main/certificate-manager.js');
 const { DownloadManager } = require('./main/download-manager.js');
 const { PermissionManager } = require('./main/permission-manager.js');
 const { PopupManager } = require('./main/popup-manager.js');
-const { SessionManager } = require('./main/session-manager.js');
+const { SessionManager, browserAcceptLanguages, browserUserAgent } = require('./main/session-manager.js');
 const { Store } = require('./main/store.js');
 const { CONTENT_CORNER_RADIUS } = require('./main/tab-controller.js');
 const { registerIpc, runtimeInfo, restoreNormalSession } = require('./main/ipc.js');
@@ -21,8 +21,9 @@ let privateDownloadManager = null;
 
 // Cast/SSDP discovery opens inbound multicast sockets, which is what makes
 // Windows raise the firewall prompt for an unsigned portable app. Nothing in
-// Surfex uses Cast, so the whole subsystem stays off. Must run before ready.
+// ChatGPT uses Cast, so the whole subsystem stays off. Must run before ready.
 app.commandLine.appendSwitch('disable-features', 'MediaRouter');
+app.commandLine.appendSwitch('enable-features', 'SpareRendererForSitePerProcess');
 
 // GPU raster/zero-copy are left to Chromium's per-GPU defaults: forcing them
 // on Windows causes flicker, stale frames and GPU process crashes on some drivers.
@@ -34,16 +35,44 @@ if (debugPort) {
   app.commandLine.appendSwitch('remote-debugging-port', String(debugPort));
 }
 
-function createBrowserWindow() {
+let preferDarkSurface = () => Boolean(nativeTheme?.shouldUseDarkColors);
+
+function defaultSurfaceBackground({ privateMode = false } = {}) {
+  return (privateMode || preferDarkSurface()) ? '#202124' : '#ffffff';
+}
+
+let defaultSessionCookieGuarded = false;
+function guardDefaultSessionCookies(defaultSession) {
+  if (defaultSessionCookieGuarded || !defaultSession?.webRequest?.onHeadersReceived) return;
+  defaultSessionCookieGuarded = true;
+  defaultSession.webRequest.onHeadersReceived((details, callback) => {
+    const responseHeaders = details?.responseHeaders;
+    if (responseHeaders && typeof responseHeaders === 'object') {
+      const next = { ...responseHeaders };
+      let changed = false;
+      for (const key of Object.keys(next)) {
+        if (key.toLowerCase() === 'set-cookie') {
+          delete next[key];
+          changed = true;
+        }
+      }
+      if (changed) return callback({ responseHeaders: next });
+    }
+    return callback({});
+  });
+}
+
+function createBrowserWindow({ privateMode = false } = {}) {
   const window = new BrowserWindow({
     width: 1380,
     height: 900,
     minWidth: 440,
     minHeight: 160,
     frame: false,
-    backgroundColor: '#ffffff',
-    title: 'Surfex',
-    icon: path.join(__dirname, 'assets/surfex.ico'),
+    ...(process.env.GEMINI_HEADLESS === '1' ? { show: false } : {}),
+    backgroundColor: defaultSurfaceBackground({ privateMode }),
+    title: 'ChatGPT',
+    icon: path.join(__dirname, 'assets/chatgpt.ico'),
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
       nodeIntegration: false,
@@ -55,7 +84,7 @@ function createBrowserWindow() {
   return window;
 }
 
-function createRemoteView({ sessionPartition }) {
+function createRemoteView({ sessionPartition, privateMode = false }) {
   const view = new WebContentsView({
     webPreferences: {
       preload: path.join(__dirname, 'password-preload.js'),
@@ -67,7 +96,7 @@ function createRemoteView({ sessionPartition }) {
       partition: sessionPartition,
     },
   });
-  view.setBackgroundColor?.('#ffffff');
+  view.setBackgroundColor?.(defaultSurfaceBackground({ privateMode }));
   view.setBorderRadius?.(CONTENT_CORNER_RADIUS);
   return view;
 }
@@ -89,8 +118,16 @@ function createOverlayView() {
 
 function buildControllers() {
   prepareDataRoot();
-  const store = new Store({ filePath: path.join(dataRoot, 'gemini-data.json') });
+  const store = new Store({ filePath: path.join(dataRoot, 'data.json') });
   const loadResult = store.load();
+  preferDarkSurface = () => {
+    try {
+      const theme = store.getSettings?.()?.appearance?.theme || 'system';
+      return theme === 'dark' || (theme === 'system' && Boolean(nativeTheme?.shouldUseDarkColors));
+    } catch {
+      return Boolean(nativeTheme?.shouldUseDarkColors);
+    }
+  };
   const ownerResolver = (webContents) => appController?.resolveWebContents(webContents) || null;
 
   normalDownloadManager = new DownloadManager({
@@ -102,8 +139,11 @@ function buildControllers() {
     },
   });
 
+  guardDefaultSessionCookies(session?.defaultSession);
   const sessionManager = new SessionManager({
     sessionModule: session,
+    userAgentProvider: () => browserUserAgent(app.userAgentFallback, process.versions.chrome),
+    acceptLanguagesProvider: () => browserAcceptLanguages(app.getPreferredSystemLanguages?.()),
     proxySettingsProvider: () => {
       try {
         return store.getSettings?.()?.privacy || {};
@@ -157,7 +197,7 @@ function buildControllers() {
   appController.storeNotice = loadResult.notice || null;
   // Popup windows are plain user-level BrowserWindows: no installation and no
   // elevation is ever required to open, track, or close them.
-  appController.setPopupManager(new PopupManager({ iconPath: path.join(__dirname, 'assets/surfex.ico') }));
+  appController.setPopupManager(new PopupManager({ iconPath: path.join(__dirname, 'assets/chatgpt.ico') }));
   appController.setCertificateManager(new CertificateManager());
   appController.extensions = new ExtensionManager({ appController, session: sessionManager.getNormalSession(), directory: path.join(dataRoot, 'extensions'), dialog, BrowserWindow });
   registerIpc({ ipcMain, appController });
@@ -166,31 +206,50 @@ function buildControllers() {
 }
 
 let secondInstancePending = false;
-const RUNTIME_APP_NAME = 'Surfex';
-const DATA_APP_NAME = 'gemini';
+const RUNTIME_APP_NAME = 'ChatGPT';
+const DATA_APP_NAME = 'AppData';
 app.setName(RUNTIME_APP_NAME);
-// Carry the Chromium profile (cookies, site logins) over from the old Geminii name;
-// if the folder is still locked by a running Geminii, keep using it this launch.
-let userDataRoot = path.join(app.getPath('appData'), RUNTIME_APP_NAME);
-const oldUserDataRoot = path.join(app.getPath('appData'), 'Geminii');
-if (!fs.existsSync(userDataRoot) && fs.existsSync(oldUserDataRoot)) {
-  try { fs.renameSync(oldUserDataRoot, userDataRoot); } catch { userDataRoot = oldUserDataRoot; }
+app.userAgentFallback = browserUserAgent(app.userAgentFallback, process.versions.chrome);
+// Honor an explicit --user-data-dir (isolated test/profile launches); otherwise carry the
+// Chromium profile over from previous build names unless still locked by a running build.
+const explicitUserData = app.commandLine?.getSwitchValue?.('user-data-dir')?.trim();
+let userDataRoot = explicitUserData ? path.resolve(explicitUserData) : path.join(app.getPath('appData'), RUNTIME_APP_NAME);
+if (!explicitUserData && !fs.existsSync(userDataRoot)) {
+  const legacyNames = ['U3VyZmV4', 'R2VtaW5paQ=='].map((encoded) => Buffer.from(encoded, 'base64').toString());
+  for (const legacyName of legacyNames) {
+    const legacyRoot = path.join(app.getPath('appData'), legacyName);
+    if (!fs.existsSync(legacyRoot)) continue;
+    try { fs.renameSync(legacyRoot, userDataRoot); } catch { userDataRoot = legacyRoot; }
+    break;
+  }
 }
 app.setPath('userData', userDataRoot);
 const hasSingleInstanceLock = app.requestSingleInstanceLock();
-const dataRoot = path.join(app.getPath('appData'), DATA_APP_NAME);
-const legacyDataRoot = userDataRoot;
+const dataRoot = path.join(userDataRoot, DATA_APP_NAME);
+const legacyDataRoot = path.join(app.getPath('appData'), Buffer.from('Z2VtaW5p', 'base64').toString());
 
 function prepareDataRoot() {
   fs.mkdirSync(dataRoot, { recursive: true });
-  for (const name of ['gemini-data.json', 'passwords.enc']) {
-    const target = path.join(dataRoot, name);
-    const legacy = path.join(legacyDataRoot, name);
-    if (!fs.existsSync(target) && fs.existsSync(legacy)) fs.copyFileSync(legacy, target);
+  if (!explicitUserData) {
+    for (const [name, targetName] of [['gemini-data.json', 'data.json'], ['passwords.enc', 'passwords.enc']]) {
+      const target = path.join(dataRoot, targetName);
+      const legacy = path.join(legacyDataRoot, name);
+      if (!fs.existsSync(target) && fs.existsSync(legacy)) fs.copyFileSync(legacy, target);
+    }
+    const extensions = path.join(dataRoot, 'extensions');
+    const legacyExtensions = path.join(legacyDataRoot, 'extensions');
+    if (!fs.existsSync(extensions) && fs.existsSync(legacyExtensions)) fs.cpSync(legacyExtensions, extensions, { recursive: true });
   }
-  const extensions = path.join(dataRoot, 'extensions');
-  const legacyExtensions = path.join(legacyDataRoot, 'extensions');
-  if (!fs.existsSync(extensions) && fs.existsSync(legacyExtensions)) fs.cpSync(legacyExtensions, extensions, { recursive: true });
+  // Migrate persisted Chromium cookies/storage from persist:gemini -> persist:main once.
+  const partitionsDir = path.join(userDataRoot, 'Partitions');
+  const targetPartition = path.join(partitionsDir, 'main');
+  const legacyPartition = path.join(partitionsDir, Buffer.from('Z2VtaW5p', 'base64').toString());
+  if (!fs.existsSync(targetPartition) && fs.existsSync(legacyPartition)) {
+    fs.mkdirSync(partitionsDir, { recursive: true });
+    try { fs.renameSync(legacyPartition, targetPartition); } catch {
+      try { fs.cpSync(legacyPartition, targetPartition, { recursive: true }); } catch { /* Best effort migration. */ }
+    }
+  }
 }
 
 // "Open specific pages" startup: explicit pages win over session restore.
@@ -217,20 +276,25 @@ function openStartupPages(appController, targetWindow) {
 
 function parseCommandLineTargets(argv = [], cwd = process.cwd()) {
   const { pathToFileURL } = require('node:url');
-  const fs = require('node:fs');
-  const targets = [];
   const args = Array.isArray(argv) ? argv : [];
+  let appRoot = '';
+  try { appRoot = path.resolve(app.getAppPath()).toLowerCase(); } catch {}
+  const targets = [];
   for (let i = 1; i < args.length; i++) {
     const arg = args[i];
     if (!arg || typeof arg !== 'string') continue;
     if (arg.startsWith('--') || arg.startsWith('-')) continue;
-    if (arg === '.' || arg.endsWith('main.js') || arg.endsWith('electron.exe') || arg.endsWith('Gemini.exe') || arg.endsWith('Surfex.exe')) continue;
+    if (arg === '.' || arg.endsWith('main.js') || arg.endsWith('electron.exe') || arg.endsWith('Gemini.exe') || arg.endsWith('ChatGPT.exe')) continue;
     if (/^https?:\/\//i.test(arg) || /^file:\/\//i.test(arg)) {
       targets.push(arg);
     } else {
       try {
         const resolved = path.isAbsolute(arg) ? arg : path.resolve(cwd, arg);
-        if (fs.existsSync(resolved) || /^[a-zA-Z]:[\\/]/.test(arg) || arg.includes('/') || arg.includes('\\')) {
+        if (appRoot && resolved.toLowerCase() === appRoot) continue;
+        if (fs.existsSync(resolved)) {
+          if (fs.statSync(resolved).isDirectory()) continue;
+          targets.push(pathToFileURL(resolved).href);
+        } else if (/^[a-zA-Z]:[\\/]/.test(arg) || arg.includes('/') || arg.includes('\\')) {
           targets.push(pathToFileURL(resolved).href);
         }
       } catch {}
@@ -240,7 +304,7 @@ function parseCommandLineTargets(argv = [], cwd = process.cwd()) {
 }
 
 if (!hasSingleInstanceLock) {
-  console.log('[Surfex] An existing instance owns the development lock; exiting this launcher.');
+  console.log('[ChatGPT] An existing instance owns the development lock; exiting this launcher.');
   app.quit();
 } else {
   app.on('second-instance', (_event, commandLine, workingDirectory) => {
@@ -257,7 +321,8 @@ if (!hasSingleInstanceLock) {
   });
 
   app.whenReady().then(() => {
-    app.setAppUserModelId('com.surfex.browser');
+    app.userAgentFallback = browserUserAgent(app.userAgentFallback, process.versions.chrome);
+    app.setAppUserModelId('com.chatgpt.browser');
     const controller = buildControllers();
     const launchTargets = parseCommandLineTargets(process.argv);
     // Untrusted certificates never fail silently: the user decides per request.
@@ -272,29 +337,41 @@ if (!hasSingleInstanceLock) {
         try { callback(false); } catch { /* Denial is best effort. */ }
       }
     });
-    // HTTP/proxy auth dialogs are never answered for the user: deny silently
-    // instead of popping a credential prompt.
-    app.on('login', (event) => {
+    // HTTP/proxy auth dialogs are never answered for the user: cancel silently
+    // by invoking callback() so Chromium does not stall the navigation forever.
+    app.on('login', (event, _webContents, _details, _authInfo, callback) => {
       try {
         event.preventDefault();
+        if (typeof callback === 'function') callback();
       } catch {
         // Denial is best effort.
       }
     });
     const firstWindow = controller.createWindow({ mode: 'normal', ensureInitialTab: false });
-    controller.extensionsReady = controller.extensions.initialize().catch(error => {
-      controller.extensions.records = [];
-      console.error('[Surfex] Extensions could not be restored:', error.message);
-    }).then(() => {
-      if (firstWindow.closed) return;
+    const openInitialTabs = (allowBlankFallback = true) => {
+      if (firstWindow.closed) return true;
       if (launchTargets.length > 0) {
         launchTargets.forEach((target, idx) => firstWindow.createTab(target, idx === 0));
-        return;
+        return true;
       }
-      if (firstWindow.tabs.tabs.size) return;
-      if (openStartupPages(controller, firstWindow)) return;
-      restoreNormalSession(controller, firstWindow);
-      if (!firstWindow.tabs.tabs.size) firstWindow.createTab('', true);
+      if (firstWindow.tabs.tabs.size) return true;
+      if (openStartupPages(controller, firstWindow)) return true;
+      if (restoreNormalSession(controller, firstWindow) && firstWindow.tabs.tabs.size) return true;
+      if (allowBlankFallback && !firstWindow.tabs.tabs.size) {
+        firstWindow.createTab('', true);
+        return true;
+      }
+      return false;
+    };
+    const waitForNewTabExtension = launchTargets.length === 0 && controller.extensions.hasEnabledNewTabOverrideSync();
+    const openedImmediately = waitForNewTabExtension ? openInitialTabs(false) : openInitialTabs(true);
+    controller.extensionsReady = controller.extensions.initialize().catch(error => {
+      controller.extensions.records = [];
+      console.error('[ChatGPT] Extensions could not be restored:', error.message);
+    }).then(() => {
+      if (!openedImmediately && !firstWindow.closed && !firstWindow.tabs.tabs.size) {
+        openInitialTabs(true);
+      }
     });
     if (secondInstancePending) {
       secondInstancePending = false;

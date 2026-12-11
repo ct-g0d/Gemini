@@ -21,8 +21,25 @@ const librarySearch = $('#library-search');
 const libraryNav = $('#library-nav');
 const libraryContent = $('#library-content');
 const bookmarkBar = $('#bookmark-bar');
+const loadProgress = $('#load-progress');
+const routesButton = $('#routes');
+const routeBadge = $('#route-badge');
 const shortcuts = $('#shortcuts');
 const downloadsButton = $('#downloads');
+const PROXY_ROUTES = Object.freeze([
+  { id: 'system', label: 'System Proxy', sub: '跟随系统代理', badge: 'SYS' },
+  { id: 'direct', label: 'No VPN', sub: '直连', badge: 'OFF' },
+  { id: 'dove', label: 'Dove VPN', sub: '127.0.0.1:17897', badge: 'DOVE' },
+  { id: 'lisahost', label: 'Lisahost Server', sub: '127.0.0.1:28443', badge: 'LISA' },
+]);
+function proxyRouteFor(privacy) {
+  if (!privacy?.proxyMode || privacy.proxyMode === 'system') return 'system';
+  if (privacy.proxyMode === 'direct') return 'direct';
+  const rules = String(privacy.proxyRules || '');
+  if (rules.includes('17897')) return 'dove';
+  if (rules.includes('28443')) return 'lisahost';
+  return 'custom';
+}
 const LIBRARY_PAGE_META = Object.freeze({
   history: { name: '历史记录', icon: 'history' },
   downloads: { name: '下载内容', icon: 'download' },
@@ -62,6 +79,9 @@ let lastWindowInactive = null;
 let lastSurfaceVisibility = '';
 let lastShowBookmarkBar = null;
 let lastNavigationControlSignature = '';
+let lastProgressSignature = '';
+let wasRemoteLoading = false;
+let lastRouteSignature = '';
 function tabSignatures(state) {
   let ids = '';
   let pinned = '';
@@ -198,6 +218,14 @@ function updateDownloadButton(state) {
 }
 
 function notice(text) {
+  if (!api.isOverlay && currentState?.visiblePage === 'browser') {
+    Promise.resolve(api.showOverlay('toast', {
+      label: '提示',
+      message: text,
+      options: [{ label: '确定', action: 'dismiss', payload: {} }],
+    })).catch(() => {});
+    return;
+  }
   const err = $('#error');
   if (!err) return;
   err.textContent = text;
@@ -219,7 +247,7 @@ function siteIcon(item = {}) {
   monogram.className = 'site-monogram';
   monogram.textContent = host ? host[0].toUpperCase() : '✦';
   monogram.setAttribute('aria-hidden', 'true');
-  const sources = [...new Set([/^(https?:|chrome-extension:|file:|data:image\/)/i.test(item.favicon || '') ? item.favicon : '', fallback, fallback && `https://www.google.com/s2/favicons?domain=${encodeURIComponent(host)}&sz=32`].filter(Boolean))];
+  const sources = [...new Set([/^(https?:|chrome-extension:|file:|data:image\/)/i.test(item.favicon || '') ? item.favicon : '', fallback].filter(Boolean))];
   if (!sources.length) return monogram;
   const image = document.createElement('img');
   image.className = 'tab-favicon'; image.alt = ''; image.draggable = false; image.referrerPolicy = 'no-referrer';
@@ -330,7 +358,7 @@ function positionPopup() {
   popup.style.maxHeight = `${Math.max(80, innerHeight - (anchor.y < 100 ? below : 0) - 8)}px`;
   const width = popup.offsetWidth;
   const height = popup.offsetHeight;
-  const leftAligned = (!popupOwner && anchor.width === 0 && anchor.height === 0) || ['tab-search', 'site-info'].includes(popupOwner?.id) || popupOwner?.classList.contains('tab') || popup.getAttribute('aria-label') === '书签菜单';
+  const leftAligned = (!popupOwner && anchor.width === 0 && anchor.height === 0) || ['tab-search', 'site-info'].includes(popupOwner?.id) || popupOwner?.classList.contains('tab') || ['书签菜单', '标签页'].includes(popup.getAttribute('aria-label'));
   const x = leftAligned ? anchor.x : anchor.x + anchor.width - width;
   const opensAbove = !(anchor.y < 100 || below + height <= innerHeight - 8);
   const y = opensAbove ? anchor.y - height - 4 : below;
@@ -344,6 +372,7 @@ function row(label, glyph, action, shortcut, submenu = false) {
   const node = button(label, glyph, async () => { if (!submenu) await closePopup(); await action(); });
   if (shortcut) { const kbd = document.createElement('kbd'); kbd.textContent = shortcut; node.append(kbd); }
   popup.append(node);
+  return node;
 }
 function rule() { const line = document.createElement('div'); line.className = 'menu-rule'; popup.append(line); }
 function paragraph(text) { const p = document.createElement('p'); p.textContent = text; popup.append(p); }
@@ -547,6 +576,13 @@ function render(state) {
     lastReduceMotion = reduceMotion;
     document.body.classList.toggle('reduce-motion', reduceMotion);
   }
+  const language = state.settings?.general?.language || 'system';
+  const documentLanguage = language === 'system' ? (navigator.language || 'zh-CN') : language;
+  if (documentLanguage !== lastLanguage) {
+    lastLanguage = documentLanguage;
+    document.documentElement.lang = documentLanguage;
+  }
+  if (api.isOverlay) return;
   if (!drag) {
     // Gate strip work on actual tab changes: unrelated state pushes
     // (downloads, history, settings, ...) must not touch layout at all.
@@ -561,122 +597,108 @@ function render(state) {
       lastContentSignature = contentSignature;
     }
     if (stripChanged || contentChanged) {
-    const liveNodes = [];
-    const existing = new Map();
-    for (const node of tabs.children) {
-      if (!node.classList?.contains('tab')) continue;
-      liveNodes.push(node);
-      existing.set(node.dataset.id, node);
-    }
-    const addedIds = new Set();
-    for (const item of state.tabs) {
-      if (!existing.has(item.id)) addedIds.add(item.id);
-    }
-    const canAnimate = !reducedMotion() && liveNodes.length > 0;
-    const nodeById = new Map();
-    for (const item of state.tabs) {
-      let node = existing.get(item.id);
-      const isNew = !node;
-      if (!node) {
-        node = document.createElement('div');
-        node.className = 'tab';
-        node.dataset.id = item.id;
-        node.setAttribute('role', 'tab');
-        node.innerHTML = '<i class="icon globe"></i><span class="tab-label"></span><button class="tab-close" aria-label="关闭标签页"><i class="icon dismiss"></i></button>';
+      const liveNodes = [];
+      const existing = new Map();
+      for (const node of tabs.children) {
+        if (!node.classList?.contains('tab')) continue;
+        liveNodes.push(node);
+        existing.set(node.dataset.id, node);
       }
-      const labelNode = node._tabLabel || (node._tabLabel = node.querySelector('.tab-label'));
-      const closeNode = node._tabClose || (node._tabClose = node.querySelector('.tab-close'));
-      node.classList.toggle('selected', item.id === state.activeTabId);
-      node.classList.toggle('pinned', item.pinned);
-      node.classList.toggle('loading', item.loading);
-      node.classList.toggle('sleeping', item.sleeping === true);
-      node.setAttribute('aria-selected', String(item.id === state.activeTabId));
-      node.tabIndex = item.id === state.activeTabId ? 0 : -1;
-      const title = !item.url || item.title === 'New tab' ? '新标签页' : item.title;
-      labelNode.textContent = title;
-      node.title = title;
-      const favicon = `${item.favicon || ''}|${item.url || ''}`;
-      if (node.dataset.favicon !== favicon) {
-        node.dataset.favicon = favicon;
-        node.firstElementChild.replaceWith(siteIcon(item));
-      }
-      // Pinned tabs never show a speaker/mute button: there is no room for
-      // one at 42px and the icon would cover the favicon.
-      const noisy = !item.pinned && (item.audible || item.muted);
-      let audioBtn = node._tabAudio || (node._tabAudio = node.querySelector('.tab-audio'));
-      if (noisy && !audioBtn) {
-        audioBtn = document.createElement('button');
-        audioBtn.className = 'tab-audio';
-        audioBtn.innerHTML = '<i class="icon audio"></i>';
-        node.insertBefore(audioBtn, closeNode);
-        node._tabAudio = audioBtn;
-      }
-      if (!noisy && audioBtn) { audioBtn.remove(); audioBtn = null; node._tabAudio = null; }
-      if (audioBtn) {
-        audioBtn.classList.toggle('muted', Boolean(item.muted));
-        const tip = item.muted ? '取消静音' : '静音此标签页';
-        audioBtn.setAttribute('aria-label', tip);
-        audioBtn.title = tip;
-      }
-      tabs.append(node);
-      existing.delete(item.id);
-      nodeById.set(item.id, node);
-      if (isNew && canAnimate && !item.pinned) {
-        // Add, phase 1: collapse first so the space can open before the tab.
-        // (New pinned tabs are only 42px: they appear instantly.)
-        node.classList.add('entering');
-        node.style.width = '0px';
-        node.style.flex = '0 0 0px';
-        node.style.minWidth = '0';
-        node.style.paddingLeft = '0px';
-        node.style.paddingRight = '0px';
-        node.style.overflow = 'hidden';
-      }
-    }
-    const closedCount = existing.size;
-    // Close, phase 1: dead tabs vanish immediately; survivors ease shut after.
-    for (const node of existing.values()) node.remove();
-    // Flush the removals before measuring: without this the survivors can
-    // keep their stale inline widths until the next unrelated state push
-    // (the "must click the strip to shrink" bug).
-    if (closedCount > 0) void tabs.offsetWidth;
-    const epoch = ++tabWidthEpoch;
-    const needsAnimation = canAnimate && (closedCount > 0 || addedIds.size > 0);
-    if (!needsAnimation) {
-      for (const node of nodeById.values()) { node.classList.remove('entering'); releaseTabWidth(node); }
-      snapTabWidths();
-    } else if (addedIds.size > 0) {
-      // Add, phase 2: open the space and reveal the tab in the same frame.
-      // The 130ms fade overlaps the 180ms expansion, so the tab is visible
-      // at once instead of after a dead 200ms wait.
-      void tabs.offsetWidth;
-      requestAnimationFrame(() => requestAnimationFrame(() => {
-        if (epoch !== tabWidthEpoch) return;
-        applyTabTargets(nodeById);
-        queueDividerAlignment();
-        keepSelectedVisible();
-        for (const id of addedIds) {
-          const node = nodeById.get(id);
-          if (node && node.isConnected) node.classList.remove('entering');
+      const addedIds = new Set();
+      if (stripChanged) {
+        for (const item of state.tabs) {
+          if (!existing.has(item.id)) addedIds.add(item.id);
         }
-      }));
-    } else {
-      // Close-only: ease straight from the last paint into snapped widths
-      // (no flash of a gap), then fix the scroll once layout has settled.
-      // Leftover entering flags from an aborted add must not stick.
-      for (const node of nodeById.values()) node.classList.remove('entering');
-      applyTabTargets(nodeById);
-      requestAnimationFrame(() => requestAnimationFrame(() => {
-        if (epoch !== tabWidthEpoch) return;
+      }
+      const canAnimate = stripChanged && !reducedMotion() && liveNodes.length > 0;
+      const nodeById = stripChanged ? new Map() : null;
+      for (const item of state.tabs) {
+        let node = existing.get(item.id);
+        const isNew = !node;
+        if (!node) {
+          node = document.createElement('div');
+          node.className = 'tab';
+          node.dataset.id = item.id;
+          node.setAttribute('role', 'tab');
+          node.innerHTML = '<i class="icon globe"></i><span class="tab-label"></span><button class="tab-close" aria-label="关闭标签页"><i class="icon dismiss"></i></button>';
+        }
+        const isSelected = item.id === state.activeTabId;
+        const title = !item.url || item.title === 'New tab' ? '新标签页' : item.title;
+        const favicon = `${item.favicon || ''}|${item.url || ''}`;
+        const contentSig = `${item.pinned ? 1 : 0}|${item.loading ? 1 : 0}|${item.sleeping ? 1 : 0}|${item.audible ? 1 : 0}|${item.muted ? 1 : 0}|${isSelected ? 1 : 0}|${favicon}|${title}`;
+        if (isNew || node._contentSig !== contentSig) {
+          node._contentSig = contentSig;
+          const labelNode = node._tabLabel || (node._tabLabel = node.querySelector('.tab-label'));
+          const closeNode = node._tabClose || (node._tabClose = node.querySelector('.tab-close'));
+          node.classList.toggle('selected', isSelected);
+          node.classList.toggle('pinned', item.pinned);
+          node.classList.toggle('loading', item.loading);
+          node.classList.toggle('sleeping', item.sleeping === true);
+          node.setAttribute('aria-selected', String(isSelected));
+          node.tabIndex = isSelected ? 0 : -1;
+          if (labelNode.textContent !== title) labelNode.textContent = title;
+          if (node.title !== title) node.title = title;
+          if (node.dataset.favicon !== favicon) {
+            node.dataset.favicon = favicon;
+            node.firstElementChild.replaceWith(siteIcon(item));
+          }
+          // Pinned tabs never show a speaker/mute button: there is no room for
+          // one at 42px and the icon would cover the favicon.
+          const noisy = !item.pinned && (item.audible || item.muted);
+          let audioBtn = node._tabAudio || (node._tabAudio = node.querySelector('.tab-audio'));
+          if (noisy && !audioBtn) {
+            audioBtn = document.createElement('button');
+            audioBtn.className = 'tab-audio';
+            audioBtn.innerHTML = '<i class="icon audio"></i>';
+            node.insertBefore(audioBtn, closeNode);
+            node._tabAudio = audioBtn;
+          }
+          if (!noisy && audioBtn) { audioBtn.remove(); audioBtn = null; node._tabAudio = null; }
+          if (audioBtn) {
+            audioBtn.classList.toggle('muted', Boolean(item.muted));
+            const tip = item.muted ? '取消静音' : '静音此标签页';
+            audioBtn.setAttribute('aria-label', tip);
+            audioBtn.title = tip;
+          }
+        }
+        if (stripChanged || isNew) {
+          tabs.append(node);
+        }
+        existing.delete(item.id);
+        if (nodeById) nodeById.set(item.id, node);
+        if (isNew && canAnimate && !item.pinned) {
+          node.classList.add('entering');
+        }
+      }
+      if (stripChanged) {
+        const closedCount = existing.size;
+        for (const node of existing.values()) node.remove();
+        const epoch = ++tabWidthEpoch;
+        if (!canAnimate || !addedIds.size) {
+          for (const node of nodeById.values()) node.classList.remove('entering');
+          snapTabWidths();
+          keepSelectedVisible();
+        } else {
+          for (const node of nodeById.values()) {
+            if (!addedIds.has(node.dataset.id)) node.classList.remove('entering');
+          }
+          syncDevicePixelStyles();
+          applyTabTargets(nodeById);
+          applyPinnedLayout();
+          keepSelectedVisible();
+          queueDividerAlignment();
+          requestAnimationFrame(() => {
+            if (epoch !== tabWidthEpoch) return;
+            for (const id of addedIds) {
+              const node = nodeById.get(id);
+              if (node && node.isConnected) node.classList.remove('entering');
+            }
+            queueDividerAlignment();
+          });
+        }
+      } else if (activeChanged) {
         keepSelectedVisible();
-      }));
-    }
-    // Overflow: pinned tabs keep 42px and never shrink; only unpinned tabs
-    // shrink, and the whole strip scrolls left together. Keep the active
-    // tab visible after every layout.
-    applyPinnedLayout();
-    keepSelectedVisible();
-    queueDividerAlignment();
+      }
     }
     if (activeChanged) {
       if (!stripChanged && !contentChanged) {
@@ -707,6 +729,41 @@ function render(state) {
     forwardButton.disabled = active?.canGoForward !== true;
     reloadIcon.className = `icon ${active?.loading === true ? 'dismiss' : 'reload'}`;
   }
+  const isRemoteLoading = Boolean(active && !active.localPage && active.loading);
+  const progress = isRemoteLoading ? Math.max(0.08, Math.min(1, Number(active.loadProgress) || 0.08)) : 0;
+  const progressSignature = `${isRemoteLoading ? 1 : 0}|${progress.toFixed(2)}`;
+  if (progressSignature !== lastProgressSignature) {
+    lastProgressSignature = progressSignature;
+    if (loadProgress) {
+      if (isRemoteLoading) {
+        if (!wasRemoteLoading) {
+          loadProgress.classList.add('resetting');
+          loadProgress.classList.remove('active');
+          void loadProgress.offsetWidth;
+          loadProgress.classList.remove('resetting');
+        }
+        loadProgress.classList.add('active');
+        loadProgress.style.transform = `scaleX(${progress})`;
+      } else if (wasRemoteLoading) {
+        loadProgress.style.transform = 'scaleX(1)';
+        loadProgress.classList.remove('active');
+      } else {
+        loadProgress.classList.remove('active');
+        loadProgress.style.transform = 'scaleX(0)';
+      }
+      wasRemoteLoading = isRemoteLoading;
+    }
+  }
+  const routeId = proxyRouteFor(state.settings?.privacy);
+  if (routeId !== lastRouteSignature) {
+    lastRouteSignature = routeId;
+    if (routesButton && routeBadge) {
+      const meta = PROXY_ROUTES.find((item) => item.id === routeId);
+      routeBadge.textContent = meta ? meta.badge : 'CUSTOM';
+      routesButton.dataset.route = meta ? meta.id : 'custom';
+      routesButton.title = meta ? `连接路由：${meta.label}` : '连接路由：自定义代理';
+    }
+  }
   let favoriteSaved = false;
   for (const item of state.favorites || []) {
     if (item.url === active?.url) {
@@ -721,12 +778,6 @@ function render(state) {
   if (fullscreen !== lastFullscreen) {
     lastFullscreen = fullscreen;
     fullscreenButton.setAttribute('aria-label', fullscreen ? '退出全屏' : '进入全屏');
-  }
-  const language = state.settings?.general?.language || 'system';
-  const documentLanguage = language === 'system' ? (navigator.language || 'zh-CN') : language;
-  if (documentLanguage !== lastLanguage) {
-    lastLanguage = documentLanguage;
-    document.documentElement.lang = documentLanguage;
   }
   // Text scaling applies to content sections only: the viewport protocol
   // reports main-area CSS px, so shell chrome must stay unscaled.
@@ -1184,7 +1235,7 @@ function renderDefaultBrowserCard(content) {
     const item = document.createElement('div'); item.className = 'library-item';
     const label = document.createElement('span');
     const isDefault = Boolean(status && status.http && status.https);
-    label.textContent = status ? (isDefault ? 'Surfex 已是默认浏览器' : 'Surfex 尚未设为默认浏览器') : '无法读取默认浏览器状态';
+    label.textContent = status ? (isDefault ? 'ChatGPT 已是默认浏览器' : 'ChatGPT 尚未设为默认浏览器') : '无法读取默认浏览器状态';
     item.append(icon('globe'), label);
     if (status && !isDefault) item.append(button('设为默认', 'check', async () => { await api.defaultBrowser('set'); refresh(); }, 'download-action'));
     card.append(item);
@@ -1207,16 +1258,15 @@ function renderCookieCard(content) {
       byDomain.get(cookie.domain).push(cookie);
     }
     if (!byDomain.size) { const empty = document.createElement('p'); empty.className = 'empty'; empty.textContent = '没有保存的 Cookie'; card.append(empty); return; }
-    let domainCount = 0;
+    const fragment = document.createDocumentFragment();
     for (const [domain, list] of byDomain) {
-      if (domainCount >= 100) break;
-      domainCount += 1;
       const item = document.createElement('div'); item.className = 'library-item';
       const label = document.createElement('span'); label.textContent = domain;
       const sub = document.createElement('small'); sub.textContent = `${list.length} 个 Cookie`; label.append(sub);
       const clear = button('清除', 'dismiss', async () => { for (const cookie of list) await api.removeCookie(cookie.url, cookie.name); renderLibrary(); }, 'download-action');
-      item.append(icon('shield'), label, clear); card.append(item);
+      item.append(icon('shield'), label, clear); fragment.append(item);
     }
+    card.append(fragment);
   });
 }
 
@@ -1298,7 +1348,7 @@ function renderSettings() {
       });
     }
     if (section === 'downloads') {
-      const location = button(`位置：${currentState.settings.downloads.folder}`, 'folder', () => api.chooseDownloadFolder(), 'library-item setting-action'); card.append(location);
+      const location = button(`位置：${currentState.settings?.downloads?.folder || ''}`, 'folder', () => api.chooseDownloadFolder(), 'library-item setting-action'); card.append(location);
     }
     if (section === 'privacy') {
       const clear = button('删除浏览数据','dismiss',()=>clearDataDialog(clear),'library-item setting-action'); card.append(clear);
@@ -1310,7 +1360,7 @@ function renderSettings() {
       const kind = options === 'textarea' ? 'textarea' : options === 'text' ? 'text' : options ? 'select' : 'switch';
       const control = document.createElement(kind === 'switch' ? 'input' : kind === 'text' ? 'input' : kind);
       control.setAttribute('aria-label', label);
-      const value = currentState.settings[group][key];
+      const value = currentState.settings?.[group]?.[key];
       if (kind === 'select') {
         for (const [optionValue, title] of options) { const option = document.createElement('option'); option.value = optionValue; option.textContent = title; control.append(option); }
         control.value = String(value);
@@ -1364,6 +1414,19 @@ $('#home').onclick = () => act(() => api.navigate(''));
 $('#favorite').onclick = () => act(() => api.toggleFavorite());
 $('#downloads').onclick = () => act(async () => { dlAttention = false; updateDownloadButton(currentState); await recentPopup('downloads'); });
 $('#history').onclick = () => act(() => recentPopup('history'));
+async function routesMenu() {
+  if (!await openPopup(routesButton, '连接路由')) return;
+  const activeRoute = proxyRouteFor(currentState?.settings?.privacy);
+  for (const item of PROXY_ROUTES) {
+    const node = row(item.label, item.id === activeRoute ? 'check' : 'globe', async () => {
+      await api.setRoute(item.id);
+      await closePopup();
+    }, item.sub);
+    node.dataset.route = item.id;
+    node.classList.toggle('is-active', item.id === activeRoute);
+  }
+}
+if (routesButton) routesButton.onclick = () => act(routesMenu);
 $('#profile').onclick = () => act(profileMenu);
 $('#extensions').onclick = () => act(extensionsMenu);
 $('#menu-button').onclick = () => act(appMenu);
@@ -1424,7 +1487,7 @@ $('#tab-search').onclick = () => act(async () => {
   input.onkeydown = event => { if (event.key === 'ArrowDown') { event.preventDefault(); list.querySelector('button')?.focus(); } if (event.key === 'Enter') list.querySelector('button')?.click(); };
   input.oninput = update; update(); input.focus();
 });
-$('#customize').onclick = () => act(async () => { if (await openPopup($('#customize'), '自定义 Surfex')) { row('浅色', 'settings', () => api.updateSetting('appearance','theme','light')); row('深色', 'settings', () => api.updateSetting('appearance','theme','dark')); row('添加快捷方式', 'add', shortcutDialog); } });
+$('#customize').onclick = () => act(async () => { if (await openPopup($('#customize'), '自定义 ChatGPT')) { row('浅色', 'settings', () => api.updateSetting('appearance','theme','light')); row('深色', 'settings', () => api.updateSetting('appearance','theme','dark')); row('添加快捷方式', 'add', shortcutDialog); } });
 $('#google-apps').onclick = () => act(async () => { if (await openPopup($('#google-apps'), 'Google 应用')) for (const [name,url] of [['搜索','https://www.google.com/'],['Gmail','https://mail.google.com/'],['云端硬盘','https://drive.google.com/'],['YouTube','https://www.youtube.com/']]) row(name,'grid',() => api.navigate(url)); });
 document.addEventListener('click', event => {
   const link = event.target.closest('a[href]');
@@ -1499,7 +1562,7 @@ document.addEventListener('keydown', event => {
     act(() => clearDataDialog(null));
     return;
   }
-  const action = key === 'l' ? () => { address.focus(); address.select(); } : key === 't' ? () => event.shiftKey ? api.restoreRecentlyClosed() : api.createTab('') : key === 'w' ? () => api.closeTab(currentState.activeTabId) : key === 'n' ? () => event.shiftKey ? api.createPrivateWindow() : api.createWindow() : key === 'r' ? reloadPage : key === 'h' ? () => api.showPage('history') : key === 'j' ? () => api.showPage('downloads') : key === 'd' ? () => api.toggleFavorite() : key === 'f' ? findDialog : null;
+  const action = key === 'l' ? () => { address.focus(); address.select(); } : key === 't' ? () => event.shiftKey ? api.restoreRecentlyClosed() : api.createTab('') : key === 'w' ? () => api.closeTab(currentState.activeTabId) : key === 'n' ? () => event.shiftKey ? api.createPrivateWindow() : api.createWindow() : key === 'r' ? reloadPage : key === 'h' ? () => api.showPage('history') : key === 'j' ? () => api.showPage('downloads') : key === 'd' ? () => api.toggleFavorite() : key === 'b' && event.shiftKey ? toggleBookmarkBar : key === 'f' ? findDialog : null;
   if (action) { event.preventDefault(); act(action); }
 });
 tabs.addEventListener('click', event => {
@@ -1512,9 +1575,22 @@ tabs.addEventListener('click', event => {
   }
   if (event.target.closest('.tab-close')) act(() => api.closeTab(tab.dataset.id));
 });
+async function tabContextMenu(owner, tabId, anchor = null) {
+  if (!await openPopup(owner, '标签页', anchor)) return;
+  const tab = currentState.tabs.find(item => item.id === tabId);
+  if (!tab) return;
+  row('复制标签页', 'copy', () => api.duplicateTab(tab.id));
+  if (tab.url) row('复制链接', 'external', () => api.copyText(tab.url));
+  row(tab.pinned ? '取消固定' : '固定', 'star', () => api.pinTab(tab.id, !tab.pinned));
+  row(tab.muted ? '取消静音' : '将网站静音', 'audio', () => api.muteTab(tab.id, !tab.muted));
+  if (tab.url && tab.sleeping !== true) row('休眠标签页', 'pause', () => api.sleepTab(tab.id));
+  rule();
+  row('关闭', 'dismiss', () => api.closeTab(tab.id));
+  row('重新打开关闭的标签页', 'history', () => api.restoreRecentlyClosed(), 'Ctrl+Shift+T');
+}
 tabs.addEventListener('contextmenu', event => {
   const node = event.target.closest('.tab'); if (!node) return; event.preventDefault();
-  act(async () => { if (!await openPopup(node, '标签页')) return; const tab = currentState.tabs.find(item => item.id === node.dataset.id); if (!tab) return; row('复制标签页', 'copy', () => api.duplicateTab(tab.id)); if (tab.url) row('复制链接', 'external', () => api.copyText(tab.url)); row(tab.pinned ? '取消固定' : '固定', 'star', () => api.pinTab(tab.id, !tab.pinned)); row(tab.muted ? '取消静音' : '将网站静音', 'audio', () => api.muteTab(tab.id, !tab.muted)); if (tab.url && tab.sleeping !== true) row('休眠标签页', 'pause', () => api.sleepTab(tab.id)); rule(); row('关闭', 'dismiss', () => api.closeTab(tab.id)); row('重新打开关闭的标签页', 'history', () => api.restoreRecentlyClosed(), 'Ctrl+Shift+T'); });
+  act(() => tabContextMenu(node, node.dataset.id));
 });
 tabs.addEventListener('keydown', event => {
   const tab = event.target.closest('.tab'); if (!tab || event.target.closest('button')) return;
@@ -1753,9 +1829,12 @@ if (api.isOverlay) {
       await bookmarkMenu(null,message.payload.bookmarkId,message.payload.anchor);
     } else if (message.payload?.chromePopup) {
       if (message.payload.title === '在页面中查找') await findDialog();
+      else if (message.payload.title === '删除全部浏览数据') await clearDataDialog(null);
       else document.getElementById(message.payload.chromePopup)?.click();
+    } else if (message.payload?.title === '删除全部浏览数据') {
+      await clearDataDialog(null);
     } else if (message.payload?.tabId) {
-      [...tabs.children].find(node => node.dataset.id === message.payload.tabId)?.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true }));
+      await tabContextMenu(null, message.payload.tabId, message.payload?.anchor);
     } else {
       const isContextMenu = message.payload?.contextMenu === true;
       await openPopup(null, isContextMenu ? '' : message.payload?.label || '菜单', null, isContextMenu);
@@ -1768,11 +1847,17 @@ if (api.isOverlay) {
       }
     }
   }));
+  act(async () => { await api.overlayReady?.(); });
+}
+function toggleBookmarkBar() {
+  const mode = currentState?.settings?.appearance?.bookmarkBar || 'new-tab-only';
+  return api.updateSetting('appearance', 'bookmarkBar', mode === 'always' ? 'new-tab-only' : 'always');
 }
 api.onFocusAddress(() => { address.focus(); address.select(); });
 api.onFindShortcut(() => act(findDialog));
 api.onFileShortcut(action => act(() => action === 'open-local' ? api.openLocal('file') : api.savePage()));
 api.onBookmarkShortcut(() => act(() => api.toggleFavorite()));
+api.onBookmarkBarShortcut?.(() => act(toggleBookmarkBar));
 let receivedState = false;
 api.onState(state => { receivedState = true; render(state); });
 act(async () => { const state = await api.getState(); if (!receivedState) render(state); });

@@ -55,10 +55,10 @@ function formatPopupTitle(rawTitle, rawUrl) {
   }
   if (title) return `${lock}${title}`;
   if (host) return `${lock}${host}`;
-  return 'Surfex';
+  return 'ChatGPT';
 }
 
-function buildPopupOptions(features = {}, { iconPath = null, title = 'Surfex' } = {}) {
+function buildPopupOptions(features = {}, { iconPath = null, title = 'ChatGPT' } = {}) {
   const options = {
     width: clampInt(features.width, DEFAULT_POPUP_WIDTH, MIN_POPUP_WIDTH, MAX_POPUP_WIDTH),
     height: clampInt(features.height, DEFAULT_POPUP_HEIGHT, MIN_POPUP_HEIGHT, MAX_POPUP_HEIGHT),
@@ -224,7 +224,7 @@ class PopupManager {
 
   // Standalone utility windows (view source, …): tracked for shutdown, but
   // with no opener cascade since the user owns their lifetime.
-  openUrlPopup(url, { title = 'Surfex', width = DEFAULT_POPUP_WIDTH, height = DEFAULT_POPUP_HEIGHT, session = null } = {}) {
+  openUrlPopup(url, { title = 'ChatGPT', width = DEFAULT_POPUP_WIDTH, height = DEFAULT_POPUP_HEIGHT, session = null } = {}) {
     if (typeof url !== 'string' || !url) return null;
     let window = null;
     try {
@@ -251,7 +251,7 @@ class PopupManager {
   previewDir() {
     const path = require('node:path');
     const base = this.tempDirOverride || require('electron').app.getPath('temp');
-    return path.join(base, 'surfex-preview');
+    return path.join(base, 'chatgpt-preview');
   }
 
   previewPath(filename) {
@@ -261,7 +261,7 @@ class PopupManager {
     return { dir: this.previewDir(), file: path.join(this.previewDir(), `${Date.now()}-${crypto.randomUUID().slice(0, 8)}-${safe}`) };
   }
 
-  openFilePopup(filePath, { title = 'Surfex' } = {}) {
+  openFilePopup(filePath, { title = 'ChatGPT' } = {}) {
     if (typeof filePath !== 'string' || !filePath) return null;
     let window = null;
     try {

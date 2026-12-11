@@ -1,7 +1,7 @@
 {
-  "name": "surfex",
+  "name": "chatgpt",
   "version": "2.1.7",
-  "description": "Outlook",
+  "description": "ChatGPT",
   "main": "src/main.js",
   "private": true,
   "scripts": {
@@ -10,8 +10,8 @@
     "dist": "electron-builder --win portable --x64"
   },
   "build": {
-    "appId": "com.surfex.browser",
-    "productName": "Outlook",
+    "appId": "com.chatgpt.browser",
+    "productName": "ChatGPT",
     "compression": "maximum",
     "electronLanguages": ["en-US", "zh-CN", "ru"],
     "files": ["src/**/*", "package.json"],
@@ -21,8 +21,8 @@
       "enableNodeOptionsEnvironmentVariable": false,
       "enableNodeCliInspectArguments": false
     },
-    "win": { "target": "portable", "icon": "src/assets/surfex.ico", "executableName": "Surfex", "signExecutable": false },
-    "portable": { "artifactName": "Surfex.exe", "useZip": true }
+    "win": { "target": "portable", "icon": "src/assets/chatgpt.ico", "executableName": "ChatGPT", "signExecutable": false },
+    "portable": { "artifactName": "ChatGPT.exe", "unpackDirName": "ChatGPT", "useZip": true }
   },
   "devDependencies": {
     "electron": "44.5.1",

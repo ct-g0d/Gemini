@@ -7,25 +7,25 @@ import { fileURLToPath } from 'node:url';
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const read = (rel) => fs.readFileSync(path.join(ROOT, rel), 'utf8');
 
-test('package.json preserves Surfex executable and Outlook Family-Safety metadata', () => {
+test('package.json preserves ChatGPT executable and identity metadata', () => {
   const pkg = JSON.parse(read('package.json'));
-  assert.equal(pkg.name, 'surfex');
-  assert.equal(pkg.description, 'Outlook', 'Windows file description stays Outlook for Family Safety');
-  assert.equal(pkg.build.productName, 'Outlook', 'Windows productName stays Outlook for Family Safety');
-  assert.equal(pkg.build.appId, 'com.surfex.browser');
-  assert.equal(pkg.build.win.executableName, 'Surfex');
-  assert.equal(pkg.build.portable.artifactName, 'Surfex.exe');
+  assert.equal(pkg.name, 'chatgpt');
+  assert.equal(pkg.description, 'ChatGPT');
+  assert.equal(pkg.build.productName, 'ChatGPT');
+  assert.equal(pkg.build.appId, 'com.chatgpt.browser');
+  assert.equal(pkg.build.win.executableName, 'ChatGPT');
+  assert.equal(pkg.build.portable.artifactName, 'ChatGPT.exe');
 });
 
-test('src/main.js preserves Surfex runtime lock and gemini data persistence contracts', () => {
+test('src/main.js preserves ChatGPT runtime lock and AppData persistence contracts', () => {
   const main = read('src/main.js');
-  assert.match(main, /const\s+RUNTIME_APP_NAME\s*=\s*['"]Surfex['"]/);
-  assert.match(main, /const\s+DATA_APP_NAME\s*=\s*['"]gemini['"]/);
-  assert.match(main, /app\.setAppUserModelId\(\s*['"]com\.surfex\.browser['"]\s*\)/);
-  assert.match(main, /gemini-data\.json/);
+  assert.match(main, /const\s+RUNTIME_APP_NAME\s*=\s*['"]ChatGPT['"]/);
+  assert.match(main, /const\s+DATA_APP_NAME\s*=\s*['"]AppData['"]/);
+  assert.match(main, /app\.setAppUserModelId\(\s*['"]com\.chatgpt\.browser['"]\s*\)/);
+  assert.match(main, /data\.json/);
   assert.match(main, /passwords\.enc/);
 });
 
-test('Surfex icon asset exists', () => {
-  assert.equal(fs.existsSync(path.join(ROOT, 'src', 'assets', 'surfex.ico')), true);
+test('ChatGPT icon asset exists', () => {
+  assert.equal(fs.existsSync(path.join(ROOT, 'src', 'assets', 'chatgpt.ico')), true);
 });

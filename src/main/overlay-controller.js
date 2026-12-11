@@ -52,7 +52,7 @@ function placeOverlay({ anchor = {}, size = {}, viewport = {}, safeInset = SAFE_
 }
 
 function fallbackUrl() {
-  const document = `<!doctype html><html lang="en"><head><meta charset="UTF-8"><title>Surfex overlay unavailable</title><style>html,body{height:100%;margin:0}body{display:grid;place-items:center;background:#111217;color:#f5f5f7;font:15px system-ui,sans-serif}main{max-width:28rem;padding:24px;text-align:center}</style></head><body><main role="alert">${FALLBACK_MESSAGE}</main></body></html>`;
+  const document = `<!doctype html><html lang="en"><head><meta charset="UTF-8"><title>ChatGPT overlay unavailable</title><style>html,body{height:100%;margin:0}body{display:grid;place-items:center;background:#111217;color:#f5f5f7;font:15px system-ui,sans-serif}main{max-width:28rem;padding:24px;text-align:center}</style></head><body><main role="alert">${FALLBACK_MESSAGE}</main></body></html>`;
   return `data:text/html;charset=utf-8,${encodeURIComponent(document)}`;
 }
 
@@ -145,6 +145,7 @@ class OverlayController {
     if (this.view || typeof this.createView !== 'function') return this.view;
     this.view = this.createView({ ownerId: this.ownerId });
     this.view.setVisible?.(false);
+    this.view.webContents?.on?.('dom-ready', () => this.handleReady());
     this.view.webContents?.on?.('did-finish-load', () => this.handleReady());
     this.view.webContents?.on?.('did-fail-load', (...args) => this.handleLoadFailure(...args));
     this.view.webContents?.on?.('render-process-gone', () => { this.loaded = false; this.loadRequested = false; this.loadOnce(); });
@@ -158,12 +159,20 @@ class OverlayController {
   }
 
   handleReady() {
+    const firstReady = !this.loaded;
     this.loaded = true;
     this.fallback = this.fallbackLoadRequested;
+    if (!firstReady) {
+      this.onState(this);
+      return true;
+    }
     this.view?.setVisible?.(false);
     this.view?.webContents?.send?.('overlay:ready');
     this.sendState();
     if (this.open) {
+      if (Array.isArray(this.container?.children) && this.container.children.at(-1) !== this.view) {
+        this.container?.addChildView?.(this.view);
+      }
       this.view?.setVisible?.(true);
       if (this.state?.focus !== false) this.view?.webContents?.focus?.();
     }
@@ -226,6 +235,9 @@ class OverlayController {
         this.container.addChildView(view);
       }
     }
+    if (Array.isArray(this.container.children) && this.container.children.at(-1) !== view) {
+      this.container.addChildView(view);
+    }
     this.open = true;
     this.version += 1;
     this.nonce = crypto.randomUUID();
@@ -252,7 +264,7 @@ class OverlayController {
     this.applyViewBounds(view, this.viewBounds(viewport));
     this.sendState();
     if (this.loaded) {
-      if (reattach) view.setVisible?.(true);
+      view.setVisible?.(true);
       if (this.state.focus && reattach) view.webContents?.focus?.();
     }
     this.onState(this);

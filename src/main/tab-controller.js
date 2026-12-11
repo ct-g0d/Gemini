@@ -35,6 +35,21 @@ function faviconUrlForPage(url) {
   }
 }
 
+function urlsMatchForFailure(validatedUrl, tabUrl) {
+  if (!validatedUrl || !tabUrl) return true;
+  if (String(validatedUrl) === String(tabUrl)) return true;
+  try {
+    const a = new URL(validatedUrl);
+    const b = new URL(tabUrl);
+    const pathA = a.pathname.replace(/\/+$/, '');
+    const pathB = b.pathname.replace(/\/+$/, '');
+    if (a.host === b.host && pathA === pathB && a.search === b.search) return true;
+    return a.origin === b.origin && pathA === pathB;
+  } catch {
+    return false;
+  }
+}
+
 function buildErrorPageHtml({ url, code, description }) {
   const escape = (str) => String(str || '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   return `<!doctype html>
@@ -290,7 +305,7 @@ class TabController {
     ownerId,
     container,
     createView,
-    sessionPartition = 'persist:gemini',
+    sessionPartition = 'persist:main',
     privateMode = false,
     idFactory = () => crypto.randomUUID(),
     normalizeUrl = (value) => value,
@@ -441,6 +456,7 @@ class TabController {
       localUrl: tab.localPage ? tab.localUrl || localPageUrl(tab.localPage, tab.localSection) : '',
       favicon: tab.favicon || '',
       loading: Boolean(tab.loading),
+      loadProgress: Number.isFinite(tab.loadProgress) ? tab.loadProgress : (tab.loading ? 0.08 : 0),
       sleeping: tab.viewState === 'sleeping',
       crashed: Boolean(tab.crashed),
       unresponsive: Boolean(tab.unresponsive),
@@ -554,13 +570,21 @@ class TabController {
     this.notificationMetrics.deferredEvents += 1;
     this.notificationMetrics.priorityEvents.push({ tabId, priority });
     if (this.notificationMetrics.priorityEvents.length > 32) this.notificationMetrics.priorityEvents.shift();
-    if (this.notificationHandle !== null) return;
+    const isDebounced = priority === 'metadata' || priority === 'progress';
+    if (this.notificationHandle !== null) {
+      if (isDebounced || !this.notificationIsDebounced) return;
+      this.notificationCancel?.();
+      this.notificationHandle = null;
+      this.notificationCancel = null;
+    }
+    this.notificationIsDebounced = isDebounced;
     const flush = () => {
       this.notificationHandle = null;
       this.notificationCancel = null;
+      this.notificationIsDebounced = false;
       this.flushNotifications();
     };
-    if (typeof setImmediate === 'function') {
+    if (!isDebounced && typeof setImmediate === 'function') {
       const handle = setImmediate(() => {
         if (this.notificationHandle === handle) flush();
       });
@@ -568,11 +592,13 @@ class TabController {
       this.notificationCancel = () => clearImmediate(handle);
       handle.unref?.();
     } else {
+      const delay = isDebounced ? 32 : 0;
       const handle = setTimeout(() => {
         if (this.notificationHandle === handle) flush();
-      }, 0);
+      }, delay);
       this.notificationHandle = handle;
       this.notificationCancel = () => clearTimeout(handle);
+      handle.unref?.();
     }
   }
 
@@ -580,6 +606,7 @@ class TabController {
     this.notificationCancel?.();
     this.notificationHandle = null;
     this.notificationCancel = null;
+    this.notificationIsDebounced = false;
     this.notificationMetrics.notificationBatches += 1;
     this.notificationMetrics.lastBatchSize = this.pendingTabPatches.size;
     this.pendingTabPatches.clear();
@@ -662,11 +689,13 @@ class TabController {
   setViewport(bounds) {
     this.viewport = { ...this.viewport, ...bounds };
     const tab = this.getActive();
+    this.updateViewBounds();
     if (tab && this.visiblePage === 'browser' && !this.overlayVisible) {
-      this.bringViewToFront(tab);
+      if (!tab.view || !tab.viewAttached || tab.viewState !== 'live') {
+        this.bringViewToFront(tab);
+      }
       safeCall(tab.view, 'setVisible', true);
     }
-    this.updateViewBounds();
     return this.viewport;
   }
 
@@ -714,16 +743,19 @@ class TabController {
     }
     const result = await new Promise((resolve) => {
       let settled = false;
+      let sleepTimer = null;
       const finish = (value) => {
         if (settled) return;
         settled = true;
-        try { if (typeof sleepTimer !== 'undefined') clearTimeout(sleepTimer); } catch {}
+        if (sleepTimer) clearTimeout(sleepTimer);
         webContents.removeListener?.('will-prevent-unload', onPreventUnload);
         webContents.removeListener?.('destroyed', onDestroyed);
         resolve(value);
       };
       const onPreventUnload = () => finish({ destroyed: false, vetoed: true });
       const onDestroyed = () => finish({ destroyed: true, vetoed: false });
+      sleepTimer = setTimeout(() => finish({ destroyed: false, vetoed: false }), 5000);
+      sleepTimer.unref?.();
       webContents.once?.('will-prevent-unload', onPreventUnload);
       webContents.once?.('destroyed', onDestroyed);
       try {
@@ -888,6 +920,7 @@ class TabController {
 
   autoSaveTabState(tab) {
     if (!tab || tab.destroyed || tab.localPage) return null;
+    const prev = tab.savedState;
     const history = this.navigationHistorySnapshot(tab);
     const snapshot = {
       id: tab.id,
@@ -897,11 +930,22 @@ class TabController {
       pinned: Boolean(tab.pinned),
       groupId: tab.groupId || null,
       zoomFactor: tab.zoomFactor || 1,
-      navigationHistory: history || tab.savedState?.navigationHistory || null,
+      navigationHistory: history || prev?.navigationHistory || null,
       savedAt: Date.now(),
     };
+    const unchanged = Boolean(
+      prev
+      && prev.url === snapshot.url
+      && prev.title === snapshot.title
+      && prev.favicon === snapshot.favicon
+      && prev.pinned === snapshot.pinned
+      && prev.groupId === snapshot.groupId
+      && prev.zoomFactor === snapshot.zoomFactor
+      && prev.navigationHistory?.index === snapshot.navigationHistory?.index
+      && prev.navigationHistory?.entries?.length === snapshot.navigationHistory?.entries?.length
+    );
     tab.savedState = snapshot;
-    if (typeof this.onTabStateSaved === 'function') {
+    if (!unchanged && typeof this.onTabStateSaved === 'function') {
       try { this.onTabStateSaved(tab, snapshot); } catch {}
     }
     return snapshot;
@@ -992,10 +1036,11 @@ class TabController {
     }
   }
 
-  attachTabView(tab) {
+  attachTabView(tab, { forceInvalidate = false } = {}) {
     if (!tab || tab.destroyed) return false;
     this.ensureTabView(tab);
     if (!tab.view) return false;
+    const alreadyLive = tab.viewAttached && tab.viewState === 'live';
     if (!tab.viewAttached) {
       // Keep the remote page below the dedicated popup overlay.
       // The shell toolbar remains outside the remote viewport.
@@ -1004,11 +1049,13 @@ class TabController {
     }
     tab.viewState = 'live';
     this.setBackgroundThrottling(tab, false);
-    // A hidden WebContentsView can keep a stale compositor surface after it
-    // becomes visible again. Reapply its bounds on the next layout pass and
-    // request a repaint so switching tabs does not require a window resize.
-    tab.lastViewBounds = null;
-    safeCall(tab.view.webContents, 'invalidate');
+    if (!alreadyLive || forceInvalidate) {
+      // A hidden WebContentsView can keep a stale compositor surface after it
+      // becomes visible again. Reapply its bounds on the next layout pass and
+      // request a repaint so switching tabs does not require a window resize.
+      tab.lastViewBounds = null;
+      safeCall(tab.view.webContents, 'invalidate');
+    }
     return true;
   }
 
@@ -1161,8 +1208,8 @@ class TabController {
     if (!wasActiveBrowser) this.hideAllViews();
     if (tab && !this.overlayVisible) {
       this.bringViewToFront(tab);
-      safeCall(tab.view, 'setVisible', true);
       this.updateViewBounds();
+      safeCall(tab.view, 'setVisible', true);
       if (focus) this.onFocusRemote(tab);
     }
     this.emitState();
@@ -1178,15 +1225,15 @@ class TabController {
       const tab = this.visiblePage === 'browser' ? this.getActive() : null;
       if (tab) {
         this.attachTabView(tab);
-        safeCall(tab.view, 'setVisible', true);
         this.updateViewBounds();
+        safeCall(tab.view, 'setVisible', true);
       }
     } else if (this.visiblePage === 'browser') {
       const tab = this.getActive();
       if (tab) {
         this.bringViewToFront(tab);
-        safeCall(tab.view, 'setVisible', true);
         this.updateViewBounds();
+        safeCall(tab.view, 'setVisible', true);
         this.onFocusRemote(tab);
       }
     }
@@ -1363,9 +1410,11 @@ class TabController {
     tab.loadError = null;
     tab.audible = Boolean(safeCall(webContents, 'isCurrentlyAudible')) || tab.audible;
     if (tab.id === this._activeTabId && this.visiblePage === 'browser' && !this.overlayVisible) {
-      this.bringViewToFront(tab);
-      safeCall(tab.view, 'setVisible', true);
+      if (!tab.view || !tab.viewAttached || tab.viewState !== 'live') {
+        this.bringViewToFront(tab);
+      }
       this.updateViewBounds();
+      safeCall(tab.view, 'setVisible', true);
     }
     const patch = {
       url: tab.url,
@@ -1418,12 +1467,15 @@ class TabController {
     });
     bind('will-navigate', (event, url) => {
       if (tab.destroyed) return;
-      if (isFileUrl(url) && !isFileUrl(webContents.getURL())) { event.preventDefault(); return; }
+      if (event?.isSameDocument || event?.isMainFrame === false) return;
+      const target = typeof url === 'string' && url ? url : (event?.url || '');
+      if (!target || /^(?:about|blob|data|javascript):/i.test(target)) return;
+      if (isFileUrl(target) && !isFileUrl(webContents.getURL()) && !tab.errorPage) { event.preventDefault(); return; }
       try {
-        this.normalizeUrl(url);
+        if (!(tab.errorPage && isFileUrl(target))) this.normalizeUrl(target);
       } catch (error) {
         event.preventDefault();
-        this.onBlockedNavigation({ tab, url, error });
+        this.onBlockedNavigation({ tab, url: target, error });
       }
     });
     bind('did-start-navigation', (_event, url, isInPlace, isMainFrame = true) => {
@@ -1433,7 +1485,11 @@ class TabController {
       if (url && typeof url === 'string') {
         tab.url = url;
         tab.loading = true;
-        this.deferNotify({ tabId: tab.id, patch: { url: tab.url, loading: true }, priority: 'navigation' });
+        if (!isInPlace) {
+          tab.loadProgress = 0.08;
+          tab.pageFaviconResolved = false;
+        }
+        this.deferNotify({ tabId: tab.id, patch: { url: tab.url, loading: true, loadProgress: tab.loadProgress }, priority: 'navigation' });
       }
     });
     bind('did-redirect-navigation', (_event, url, isInPlace, isMainFrame = true) => {
@@ -1446,24 +1502,33 @@ class TabController {
     bind('did-start-loading', () => {
       if (tab.destroyed || tab.localPage || tab.errorPage) return;
       tab.loading = true;
+      tab.loadProgress = Math.max(tab.loadProgress || 0, 0.08);
       tab.crashed = false;
       tab.failed = false;
       tab.loadError = null;
-      this.deferNotify({ tabId: tab.id, patch: { loading: true, crashed: false, failed: false, loadError: null }, priority: 'loading' });
+      this.deferNotify({ tabId: tab.id, patch: { loading: true, loadProgress: tab.loadProgress, crashed: false, failed: false, loadError: null }, priority: 'loading' });
+    });
+    bind('did-change-load-progress', (_event, progress) => {
+      if (tab.destroyed || tab.localPage || tab.errorPage) return;
+      const clamped = Number.isFinite(Number(progress)) ? Math.max(0, Math.min(1, Number(progress))) : null;
+      if (clamped === null || (Math.abs((tab.loadProgress || 0) - clamped) < 0.03 && clamped < 1)) return;
+      tab.loadProgress = clamped;
+      this.deferNotify({ tabId: tab.id, patch: { loadProgress: clamped }, priority: 'progress' });
     });
     bind('did-stop-loading', () => {
       if (tab.destroyed || tab.localPage || tab.errorPage) return;
       tab.loading = false;
+      tab.loadProgress = 1;
       if (tab.failed || tab.crashed) {
         this.deferNotify({
           tabId: tab.id,
-          patch: { loading: false, crashed: tab.crashed, failed: tab.failed, loadError: tab.loadError },
+          patch: { loading: false, loadProgress: 1, crashed: tab.crashed, failed: tab.failed, loadError: tab.loadError },
           priority: 'loading',
         });
       } else {
         this.syncTabNavigation(tab, undefined, { defer: true, priority: 'loading' });
         try {
-          if (tab.view && !tab.localPage) {
+          if (tab.view && !tab.localPage && !tab.pageFaviconResolved) {
             tab.view.webContents?.executeJavaScript?.(`(() => {
               const el = document.querySelector('link[rel~="icon"], link[rel="shortcut icon"], link[rel="apple-touch-icon"]');
               return el ? el.href : '';
@@ -1471,8 +1536,9 @@ class TabController {
               if (tab.destroyed || this.tabs.get(tab.id) !== tab) return;
               if (extracted && typeof extracted === 'string' && extracted !== tab.favicon) {
                 tab.favicon = extracted;
+                tab.pageFaviconResolved = true;
                 this.deferNotify({ tabId: tab.id, patch: { favicon: tab.favicon }, priority: 'metadata' });
-      this.autoSaveTabState(tab);
+                this.autoSaveTabState(tab);
               }
             })?.catch?.(() => {});
           }
@@ -1511,7 +1577,10 @@ class TabController {
     bind('page-favicon-updated', (_event, favicons) => {
       if (tab.destroyed || tab.localPage || tab.errorPage) return;
       const favicon = Array.isArray(favicons) ? favicons[0] || '' : '';
-      if (favicon) tab.favicon = favicon;
+      if (favicon) {
+        tab.favicon = favicon;
+        tab.pageFaviconResolved = true;
+      }
       this.deferNotify({ tabId: tab.id, patch: { favicon: tab.favicon }, priority: 'metadata' });
     });
     bind('media-started-playing', () => {
@@ -1575,7 +1644,7 @@ class TabController {
 
       if (this._activeTabId === tab.id && !tab.destroyed) {
         const now = Date.now();
-        if (!tab.lastCrashAt || now - tab.lastCrashAt > 8000) {
+        if ((tab.crashCount || 0) < 2 && (!tab.lastCrashAt || now - tab.lastCrashAt > 8000)) {
           tab.lastCrashAt = now;
           tab.crashCount = (tab.crashCount || 0) + 1;
           setTimeout(() => {
@@ -1588,9 +1657,10 @@ class TabController {
     });
     bind('did-fail-load', (_event, errorCode, errorDescription, validatedURL, isMainFrame = true) => {
       if (tab.localPage || tab.destroyed || isMainFrame === false || Number(errorCode) === -3) return;
-      if (validatedURL && tab.url && String(validatedURL) !== String(tab.url)) return;
+      if (validatedURL && tab.url && !urlsMatchForFailure(validatedURL, tab.url)) return;
       if (tab.failed && tab.loadError) return;
       tab.loading = false;
+      tab.loadProgress = 1;
       tab.crashed = false;
       tab.unresponsive = false;
       tab.mediaPlaying = false;
@@ -1609,7 +1679,7 @@ class TabController {
         const errorHtml = buildErrorPageHtml({ url: targetUrl, code: tab.loadError.code, description: tab.loadError.description });
         Promise.resolve(safeCall(webContents, 'loadURL', `data:text/html;charset=utf-8,${encodeURIComponent(errorHtml)}`)).catch(() => {});
       } catch {}
-      this.deferNotify({ tabId: tab.id, patch: { loading: false, crashed: false, unresponsive: false, failed: true, loadError: tab.loadError, title: tab.title }, priority: 'critical' });
+      this.deferNotify({ tabId: tab.id, patch: { loading: false, loadProgress: 1, crashed: false, unresponsive: false, failed: true, loadError: tab.loadError, title: tab.title }, priority: 'critical' });
     });
     bind('before-input-event', (event, input = {}) => {
       if (!this.isActiveWebContents(webContents)) return;
@@ -1828,16 +1898,27 @@ class TabController {
     tab.localSection = null;
     tab.localUrl = '';
     tab.localPageReturn = null;
+    const prevUrl = tab.url;
     tab.url = url;
-    tab.title = 'New tab';
     try {
-      if (!tab.favicon || (tab.url && new URL(url).origin !== new URL(tab.url).origin)) {
+      const host = new URL(url).hostname.replace(/^www\./i, '');
+      tab.title = host || url;
+    } catch {
+      tab.title = url || 'New tab';
+    }
+    try {
+      if (!tab.favicon || (prevUrl && new URL(url).origin !== new URL(prevUrl).origin)) {
         tab.favicon = faviconUrlForPage(url);
       }
     } catch {
       tab.favicon = faviconUrlForPage(url);
     }
     tab.loading = true;
+    tab.loadProgress = 0.08;
+    tab.pageFaviconResolved = false;
+    tab.sleeping = false;
+    tab.sleepSnapshot = null;
+    if (tab.viewState === 'sleeping') tab.viewState = 'live';
     tab.crashed = false;
     tab.failed = false;
     tab.loadError = null;
@@ -2056,6 +2137,7 @@ class TabController {
     const webContents = tab?.view?.webContents;
     this.clearFindForTab(tab);
     tab.crashed = false;
+    tab.crashCount = 0;
     tab.failed = false;
     tab.loadError = null;
     const retryUrl = tab.errorPage ? tab.url : '';
@@ -2064,9 +2146,18 @@ class TabController {
       if (retryUrl) Promise.resolve(webContents.loadURL(retryUrl)).catch(() => {});
       else webContents.reload();
       // Reload can recreate Chromium's compositor surface without changing
-      // the tab bounds. Re-showing the active view reapplies bounds and
-      // invalidates that surface while preserving the current focus target.
-      if (this.visiblePage === 'browser' && !this.overlayVisible) this.showActiveBrowser({ focus: false });
+      // the tab bounds. Invalidate at most once when already live and attached,
+      // otherwise let showActiveBrowser -> attachTabView invalidate on attach.
+      const alreadyLive = Boolean(tab.viewAttached && tab.viewState === 'live');
+      if (this.visiblePage === 'browser' && !this.overlayVisible) {
+        if (alreadyLive) {
+          tab.lastViewBounds = null;
+          safeCall(webContents, 'invalidate');
+        }
+        this.showActiveBrowser({ focus: false });
+      } else {
+        tab.lastViewBounds = null;
+      }
       return true;
     } catch {
       return false;
@@ -2556,8 +2647,8 @@ class TabController {
     }
     if (this._activeTabId && this.visiblePage === 'browser' && !this.overlayVisible) {
       const active = this.getActive();
-      safeCall(active?.view, 'setVisible', true);
       this.updateViewBounds();
+      safeCall(active?.view, 'setVisible', true);
     } else if (this._activeTabId) this.onFocusShell();
     return true;
   }
@@ -2657,8 +2748,8 @@ class TabController {
     this.hideAllViews();
     if (this.visiblePage === 'browser' && !this.overlayVisible) {
       this.attachTabView(tab);
-      safeCall(tab.view, 'setVisible', true);
       this.updateViewBounds();
+      safeCall(tab.view, 'setVisible', true);
     } else this.onFocusShell();
     return true;
   }

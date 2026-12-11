@@ -23,7 +23,11 @@ if (process.isMainFrame) {
   },true);
   document.addEventListener('focusin', async event => {
     if (!event.isTrusted || !(event.target instanceof HTMLInputElement)) return;
-    const {username,password} = fields(event.target.form || document);
+    const type = event.target.type;
+    if (!['password', 'text', 'email', 'tel'].includes(type)) return;
+    const container = event.target.form || document;
+    if (type !== 'password' && !container.querySelector('input[type="password"]')) return;
+    const {username,password} = fields(container);
     if (!password || password.value || ![username,password].includes(event.target)) return;
     const requestedUsername = username?.value || '';
     const saved = await ipcRenderer.invoke('passwords:fill',requestedUsername).catch(() => null);

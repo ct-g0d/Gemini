@@ -920,6 +920,7 @@ class Store {
     this.idFactory = idFactory || (() => crypto.randomUUID());
     this.data = defaultSchema(this.now);
     this.saveTimer = null;
+    this.writeGeneration = 0;
     this.lastLoad = null;
     this.lastFlush = null;
     this.recoveryNotice = null;
@@ -929,8 +930,12 @@ class Store {
     this.historyIndexTimeZone = null;
     this.historyIndexSource = null;
     this.bookmarkRevision = 0;
+    this.historyRevision = 0;
+    this.settingsRevision = 0;
+    this.permissionsRevision = 0;
     this.bookmarkListCache = null;
     this.downloadIndex = new Map();
+    this.lastSessionRestoreSerialized = null;
   }
 
   rebuildDownloadIndex() {
@@ -944,10 +949,17 @@ class Store {
     this.bookmarkListCache = null;
   }
 
+  bumpAllRevisions() {
+    this.historyRevision += 1;
+    this.settingsRevision += 1;
+    this.permissionsRevision += 1;
+  }
+
   load() {
     if (!this.fs.existsSync(this.filePath)) {
       this.data = defaultSchema(this.now);
       this.invalidateBookmarkList();
+      this.bumpAllRevisions();
       this.rebuildDownloadIndex();
       this.lastHistoryPruneDay = null;
       this.rebuildHistoryIndex();
@@ -962,6 +974,7 @@ class Store {
       this.fs.renameSync(this.filePath, corruptPath);
       this.data = defaultSchema(this.now);
       this.invalidateBookmarkList();
+      this.bumpAllRevisions();
       this.rebuildDownloadIndex();
       this.lastHistoryPruneDay = null;
       this.rebuildHistoryIndex();
@@ -971,7 +984,7 @@ class Store {
         corrupt: true,
         corruptPath,
         backupPath: null,
-        notice: { code: 'STORE_RECOVERED', message: 'Surfex recovered an unreadable data file; a fresh store is in use.' },
+        notice: { code: 'STORE_RECOVERED', message: 'ChatGPT recovered an unreadable data file; a fresh store is in use.' },
         errorCode: error.code || 'INVALID_JSON',
       };
       return this.lastLoad;
@@ -1017,34 +1030,87 @@ class Store {
     }
   }
 
+  async writeAtomicPathAsync(targetPath, text, generation) {
+    const fsp = this.fs.promises;
+    const temporaryPath = `${targetPath}.${process.pid}.${Date.now()}.${crypto.randomUUID()}.tmp`;
+    await fsp.mkdir(this.path.dirname(targetPath), { recursive: true });
+    let handle = null;
+    let committed = false;
+    try {
+      handle = await fsp.open(temporaryPath, 'wx', 0o600);
+      await handle.writeFile(text, 'utf8');
+      await handle.sync?.();
+      await handle.close();
+      handle = null;
+      if (generation !== this.writeGeneration) return false;
+      await fsp.rename(temporaryPath, targetPath);
+      committed = true;
+      return true;
+    } finally {
+      if (handle !== null) {
+        try { await handle.close(); } catch { /* Preserve the original write failure. */ }
+      }
+      if (!committed) {
+        try { await fsp.unlink(temporaryPath); } catch { /* The temp file may not have been created. */ }
+      }
+    }
+  }
+
+  recordFlushSuccess() {
+    this.lastFlush = { ok: true, at: nowIso(this.now) };
+    this.recoveryNotice = null;
+    return true;
+  }
+
+  recordFlushError(error) {
+    this.lastFlush = { ok: false, at: nowIso(this.now), code: error?.code || 'STORE_WRITE_FAILED' };
+    this.recoveryNotice = {
+      code: 'STORE_WRITE_FAILED',
+      message: 'ChatGPT could not save local data. The previous data file was preserved; retry after storage is available.',
+      at: this.lastFlush.at,
+    };
+    if (this.lastLoad) this.lastLoad.notice = this.recoveryNotice;
+    return this.recoveryNotice.message;
+  }
+
   flush() {
     if (this.saveTimer) {
       clearTimeout(this.saveTimer);
       this.saveTimer = null;
     }
     this.assertCanPersist({ privateMode: false });
+    this.writeGeneration += 1;
     try {
-      this.writeAtomicPath(this.filePath, JSON.stringify(this.data, null, 2));
-      this.lastFlush = { ok: true, at: nowIso(this.now) };
-      this.recoveryNotice = null;
-      return true;
+      this.writeAtomicPath(this.filePath, JSON.stringify(this.data));
+      return this.recordFlushSuccess();
     } catch (error) {
-      this.lastFlush = { ok: false, at: nowIso(this.now), code: error?.code || 'STORE_WRITE_FAILED' };
-      this.recoveryNotice = {
-        code: 'STORE_WRITE_FAILED',
-        message: 'Surfex could not save local data. The previous data file was preserved; retry after storage is available.',
-        at: this.lastFlush.at,
-      };
-      if (this.lastLoad) this.lastLoad.notice = this.recoveryNotice;
-      throw new StoreError('STORE_WRITE_FAILED', this.recoveryNotice.message);
+      throw new StoreError('STORE_WRITE_FAILED', this.recordFlushError(error));
     }
   }
 
-  scheduleSave(delayMs = 100) {
+  async flushAsync(generation = ++this.writeGeneration) {
+    this.assertCanPersist({ privateMode: false });
+    const serialized = JSON.stringify(this.data);
+    try {
+      const committed = await this.writeAtomicPathAsync(this.filePath, serialized, generation);
+      if (committed && generation === this.writeGeneration) this.recordFlushSuccess();
+      return committed;
+    } catch (error) {
+      if (generation === this.writeGeneration) this.recordFlushError(error);
+      throw new StoreError('STORE_WRITE_FAILED', this.recoveryNotice?.message || 'ChatGPT could not save local data.');
+    }
+  }
+
+  scheduleSave(delayMs = 600) {
     if (this.saveTimer) clearTimeout(this.saveTimer);
     this.saveTimer = setTimeout(() => {
       this.saveTimer = null;
-      try { this.flush(); } catch { /* The recovery notice is exposed to the next state render. */ }
+      if (this.fs.promises?.open && this.fs.promises?.rename) {
+        const generation = ++this.writeGeneration;
+        this.flushAsync(generation).catch(() => { /* The recovery notice is exposed to the next state render. */ });
+      } else {
+        try { this.flush(); } catch { /* The recovery notice is exposed to the next state render. */ }
+      }
     }, Math.max(0, delayMs));
     this.saveTimer.unref?.();
   }
@@ -1054,6 +1120,8 @@ class Store {
     if (!data || data.schemaVersion !== SCHEMA_VERSION) throw new StoreError('INVALID_SCHEMA', 'Only schema version 2 can be persisted');
     this.data = sanitizeV2(data, { now: this.now, idFactory: this.idFactory });
     this.invalidateBookmarkList();
+    this.lastSessionRestoreSerialized = null;
+    this.bumpAllRevisions();
     this.rebuildDownloadIndex();
     this.lastHistoryPruneDay = null;
     this.rebuildHistoryIndex();
@@ -1071,7 +1139,11 @@ class Store {
   setSessionRestore(snapshot, { privateMode = false } = {}) {
     this.assertCanPersist({ privateMode });
     const normalized = normalizeSessionRestore(snapshot);
-    this.data.sessionRestore = normalized ? { ...normalized, cleanExit: false } : null;
+    const next = normalized ? { ...normalized, cleanExit: false } : null;
+    const nextSerialized = JSON.stringify(next);
+    if (this.lastSessionRestoreSerialized === nextSerialized) return this.getSessionRestore();
+    this.lastSessionRestoreSerialized = nextSerialized;
+    this.data.sessionRestore = next;
     this.scheduleSave();
     return this.getSessionRestore();
   }
@@ -1079,6 +1151,7 @@ class Store {
   markSessionUnclean() {
     if (!this.data.sessionRestore || this.data.sessionRestore.cleanExit === false) return false;
     this.data.sessionRestore.cleanExit = false;
+    this.lastSessionRestoreSerialized = null;
     this.scheduleSave(0);
     return true;
   }
@@ -1086,6 +1159,7 @@ class Store {
   markCleanExit() {
     if (!this.data.sessionRestore || this.data.sessionRestore.cleanExit === true) return false;
     this.data.sessionRestore.cleanExit = true;
+    this.lastSessionRestoreSerialized = null;
     this.scheduleSave();
     return true;
   }
@@ -1102,6 +1176,7 @@ class Store {
     if (privateMode && PRIVATE_ONLY_SETTINGS_SECTIONS.has(section)) this.assertCanPersist({ privateMode });
     const normalized = validateSettingValue(section, key, value);
     this.data.settings[section][key] = normalized;
+    this.settingsRevision += 1;
     if (section === 'privacy' && key === 'historyRetentionDays') this.pruneHistory({ force: true });
     this.scheduleSave();
     return this.getSettings();
@@ -1111,6 +1186,7 @@ class Store {
     if (!Object.hasOwn(SETTING_DEFINITIONS, section)) throw new StoreError('UNKNOWN_SETTING_SECTION', `Unknown settings section: ${section}`);
     if (privateMode && PRIVATE_ONLY_SETTINGS_SECTIONS.has(section)) this.assertCanPersist({ privateMode });
     this.data.settings[section] = clone(DEFAULT_SETTINGS[section]);
+    this.settingsRevision += 1;
     if (section === 'privacy') this.pruneHistory({ force: true });
     this.scheduleSave();
     return this.getSettings();
@@ -1123,6 +1199,7 @@ class Store {
 
   rebuildHistoryIndex({ timeZone = undefined, force = true } = {}) {
     if (!force && this.historyIndexTimeZone === timeZone && this.historyIndexSource === this.data.history) return this.historyIndex;
+    if (force) this.historyRevision += 1;
     this.historyIndex = new Map();
     this.historyTermsById = new Map();
     this.historyIndexTimeZone = timeZone;
@@ -1312,6 +1389,7 @@ class Store {
         this.removeHistoryIndexEntry(removed);
       }
     }
+    this.historyRevision += 1;
     this.scheduleSave();
     return true;
   }
@@ -1809,6 +1887,7 @@ class Store {
     if (!this.data.permissions[origin]) this.data.permissions[origin] = {};
     this.data.permissions[origin][capability] = decision;
     this.data.permissions[origin].updatedAt = nowIso(this.now);
+    this.permissionsRevision += 1;
     this.scheduleSave();
     return true;
   }
@@ -1817,6 +1896,7 @@ class Store {
     this.assertCanPersist({ privateMode });
     if (!Object.hasOwn(this.data.permissions, origin)) return false;
     delete this.data.permissions[origin];
+    this.permissionsRevision += 1;
     this.scheduleSave();
     return true;
   }
