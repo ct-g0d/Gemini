@@ -2663,14 +2663,18 @@ class TabController {
     return {
       windowId: this.ownerId,
       activeTabId: this._activeTabId,
-      tabs: [...this.tabs.values()].filter((tab) => isBrowserUrl(tab.url)).map((tab) => ({
-        id: tab.id,
-        url: tab.url,
-        title: tab.title || tab.url,
-        favicon: tab.favicon || '',
-        pinned: Boolean(tab.pinned),
-        groupId: tab.groupId || null,
-      })),
+      tabs: [...this.tabs.values()].filter((tab) => isBrowserUrl(tab.url)).map((tab) => {
+        const transient = tab.crashed || tab.errorPage || tab.failed || tab.title === 'Page crashed' || tab.title === 'Page frozen' || tab.title === '无法访问此网站' || String(tab.title || '').endsWith(' (Frozen)');
+        const safeTitle = transient ? (tab.savedState?.title || tab.url) : (tab.title || tab.url);
+        return {
+          id: tab.id,
+          url: tab.url,
+          title: safeTitle,
+          favicon: tab.favicon || '',
+          pinned: Boolean(tab.pinned),
+          groupId: tab.groupId || null,
+        };
+      }),
       groups: [...this.groups.values()].map((group) => ({ ...group })),
     };
   }
