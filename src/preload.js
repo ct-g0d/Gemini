@@ -12,6 +12,7 @@ const send = (channel, ...args) => ipcRenderer.send(channel, ...args);
 
 const bridge = {
   isOverlay: process.argv.includes('--gemini-overlay'),
+  startsInStealth: process.argv.includes('--gemini-stealth-start'),
   getPathForFile: (file) => {
     try {
       if (webUtils && typeof webUtils.getPathForFile === 'function') return webUtils.getPathForFile(file);

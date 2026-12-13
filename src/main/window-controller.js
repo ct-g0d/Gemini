@@ -111,6 +111,7 @@ class WindowController {
     deferLocalViews = false,
     stateProvider = () => ({}),
     stealthEnabled = false,
+    startInStealthCover = false,
     stealthCoverUrl = STEALTH_COVER_URL,
     onHideToTray = null,
     isQuitting = () => false,
@@ -310,6 +311,9 @@ class WindowController {
       this.permissionManager?.clearOwner?.(this.id);
     });
     if (this.stealthEnabled) {
+      if (startInStealthCover) {
+        this.enterStealthCover('startup', { animate: false });
+      }
       this.stealthFocusGuardTimer = setInterval(() => {
         if (this.closed || this.stealthCover || this.isQuitting() || !this.hasBeenFocused) return;
         const visible = typeof browserWindow.isVisible === 'function' ? browserWindow.isVisible() : true;

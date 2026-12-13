@@ -208,6 +208,7 @@ class AppController {
       stateProvider: (owner) => this.stateFor(owner),
       deferLocalViews: true,
       stealthEnabled: this.stealthEnabled,
+      startInStealthCover: this.stealthEnabled && !privateMode,
       stealthCoverUrl: this.stealthCoverUrl,
       onHideToTray: this.trayEnabled ? (owner, reason) => this.hideWindowToTray(owner, reason) : null,
       isQuitting: () => Boolean(this.quitting),

@@ -690,7 +690,7 @@ class TabController {
     this.viewport = { ...this.viewport, ...bounds };
     const tab = this.getActive();
     this.updateViewBounds();
-    if (tab && this.visiblePage === 'browser' && !this.overlayVisible) {
+    if (tab && this.visiblePage === 'browser' && !this.overlayVisible && !this.viewsSuppressed) {
       if (!tab.view || !tab.viewAttached || tab.viewState !== 'live') {
         this.bringViewToFront(tab);
       }
@@ -1212,7 +1212,7 @@ class TabController {
     const wasActiveBrowser = Boolean(tab && this.visiblePage === 'browser' && !this.overlayVisible && tab.viewAttached);
     this.visiblePage = 'browser';
     if (!wasActiveBrowser) this.hideAllViews();
-    if (tab && !this.overlayVisible) {
+    if (tab && !this.overlayVisible && !this.viewsSuppressed) {
       this.bringViewToFront(tab);
       this.updateViewBounds();
       safeCall(tab.view, 'setVisible', true);
@@ -1224,6 +1224,10 @@ class TabController {
 
   setOverlayVisible(visible) {
     this.overlayVisible = Boolean(visible);
+    if (this.viewsSuppressed) {
+      this.emitState();
+      return true;
+    }
     if (this.overlayVisible) {
       // Keep the active remote page mounted underneath the overlay. Removing
       // it exposes the shell's blank background and makes context menus and
@@ -1415,7 +1419,7 @@ class TabController {
     tab.failed = false;
     tab.loadError = null;
     tab.audible = Boolean(safeCall(webContents, 'isCurrentlyAudible')) || tab.audible;
-    if (tab.id === this._activeTabId && this.visiblePage === 'browser' && !this.overlayVisible) {
+    if (tab.id === this._activeTabId && this.visiblePage === 'browser' && !this.overlayVisible && !this.viewsSuppressed) {
       if (!tab.view || !tab.viewAttached || tab.viewState !== 'live') {
         this.bringViewToFront(tab);
       }
@@ -2651,11 +2655,11 @@ class TabController {
       if (tab.viewAttached) safeCall(this.container, 'addChildView', tab.view, 0);
       else safeCall(tab.view, 'setVisible', false);
     }
-    if (this._activeTabId && this.visiblePage === 'browser' && !this.overlayVisible) {
+    if (this._activeTabId && this.visiblePage === 'browser' && !this.overlayVisible && !this.viewsSuppressed) {
       const active = this.getActive();
       this.updateViewBounds();
       safeCall(active?.view, 'setVisible', true);
-    } else if (this._activeTabId) this.onFocusShell();
+    } else if (this._activeTabId && !this.viewsSuppressed) this.onFocusShell();
     return true;
   }
 
@@ -2752,11 +2756,11 @@ class TabController {
     }
     this.visiblePage = pageForTab(tab);
     this.hideAllViews();
-    if (this.visiblePage === 'browser' && !this.overlayVisible) {
+    if (this.visiblePage === 'browser' && !this.overlayVisible && !this.viewsSuppressed) {
       this.attachTabView(tab);
       this.updateViewBounds();
       safeCall(tab.view, 'setVisible', true);
-    } else this.onFocusShell();
+    } else if (!this.viewsSuppressed) this.onFocusShell();
     return true;
   }
 
