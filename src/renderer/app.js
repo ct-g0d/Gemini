@@ -582,12 +582,13 @@ function render(state) {
       clearTimeout(stealthTransitionTimer);
       stealthTransitionTimer = null;
     }
-    if (entering && !reducedMotion()) {
+    if ((entering || exiting) && !reducedMotion()) {
+      document.body.classList.remove('stealth-transition');
       document.body.classList.add('stealth-transition');
       stealthTransitionTimer = setTimeout(() => {
         stealthTransitionTimer = null;
         document.body.classList.remove('stealth-transition');
-      }, 210);
+      }, 115);
     } else {
       document.body.classList.remove('stealth-transition');
     }

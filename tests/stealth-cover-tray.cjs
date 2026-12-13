@@ -193,8 +193,12 @@ function runUnitTests() {
     height: 800 - STEALTH_BAR_HEIGHT,
   });
   assert.ok(
-    controller.stealthCoverView.webContents.jsCalls.some((code) => code.includes('__gpt_stealth_blur_veil__')),
-    'short terse blur transition veil injected on browser -> GPT switch'
+    controller.stealthCoverView.webContents.jsCalls.some((code) => code.includes('__gpt_stealth_blur_veil__') && code.includes('duration: 95')),
+    'snappy 95ms blur release runs on browser -> GPT switch'
+  );
+  assert.ok(
+    activeTab.view.webContents.jsCalls.some((code) => code.includes('__gpt_stealth_blur_veil__') && code.includes('opacity:1')),
+    'parked browser tab is pre-armed with frame-0 blur veil for the return switch'
   );
 
   // Background tab attach must be suppressed while stealth cover is active
@@ -215,6 +219,14 @@ function runUnitTests() {
   assert.equal(controller.stealthCover, false, 'Ctrl+Alt unlocks back to full browser');
   assert.equal(controller.stealthCoverView.visible, false, 'cover view parked hidden (still warm)');
   assert.equal(activeTab.view.visible, true, 'browser tab restored immediately');
+  assert.ok(
+    activeTab.view.webContents.jsCalls.some((code) => code.includes('__gpt_stealth_blur_veil__') && code.includes('duration: 95')),
+    'snappy 95ms blur release runs simultaneously on GPT -> browser switch'
+  );
+  assert.ok(
+    controller.stealthCoverView.webContents.jsCalls.at(-1).includes('opacity:1'),
+    'parked ChatGPT cover view is pre-armed with frame-0 blur veil for next switch'
+  );
 
   // Toggle BACK into ChatGPT cover from inside a browser tab via Ctrl+Alt (with terse blur)
   const blurCallsBefore = controller.stealthCoverView.webContents.jsCalls.length;
