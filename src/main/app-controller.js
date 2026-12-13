@@ -83,6 +83,7 @@ class AppController {
     this.recentlyClosedWindows = [];
     this.recentlyClosedWindowLimit = 10;
     this.quitting = false;
+    this.sessionSavedForQuit = false;
     this.stealthEnabled = Boolean(stealthEnabled);
     this.stealthCoverUrl = stealthCoverUrl;
     this.trayEnabled = Boolean(trayEnabled);
@@ -101,14 +102,16 @@ class AppController {
     }
   }
 
-  saveSession() {
+  saveSession({ force = false } = {}) {
     if (typeof this.store?.setSessionRestore !== 'function') return null;
+    if (this.sessionSavedForQuit && !force) return null;
     const windows = [];
     for (const controller of this.windows.values()) {
       if (controller.mode !== 'normal' || controller.privateMode || controller.closed) continue;
       const snapshot = controller.tabs?.getRestoreSnapshot?.();
-      if (snapshot) windows.push(snapshot);
+      if (snapshot?.tabs?.length) windows.push(snapshot);
     }
+    if (!windows.length && (this.quitting || force)) return null;
     return this.store.setSessionRestore({ windows });
   }
 
@@ -625,7 +628,7 @@ class AppController {
     }
     if (action === 'help') return controller.showPage('settings');
     if (action === 'quit') {
-      this.quitting = true;
+      this.beginQuit();
       this.app?.quit?.();
       return true;
     }
@@ -1245,17 +1248,21 @@ class AppController {
     return existing;
   }
 
-  flush() {
-    if (!this.quitting) {
-      for (const controller of this.windows.values()) {
-        if (controller.mode === 'normal' && !controller.privateMode && !controller.closed) {
-          this.saveSession();
-          break;
-        }
-      }
+  beginQuit() {
+    if (!this.sessionSavedForQuit) {
+      const hasOpenNormalWindow = [...this.windows.values()].some(
+        (controller) => controller.mode === 'normal' && !controller.privateMode && !controller.closed,
+      );
+      if (hasOpenNormalWindow) this.saveSession({ force: true });
+      this.store.markCleanExit?.();
+      this.sessionSavedForQuit = true;
     }
-    this.store.flush();
     this.quitting = true;
+    this.store.flush();
+  }
+
+  flush() {
+    this.beginQuit();
   }
 
   closeAll() {

@@ -347,6 +347,7 @@ function normalSessionSnapshot(appController) {
 }
 
 function persistNormalSession(appController) {
+  if (appController.sessionSavedForQuit) return null;
   if (typeof appController.store?.setSessionRestore !== 'function') return null;
   return appController.store.setSessionRestore(normalSessionSnapshot(appController));
 }

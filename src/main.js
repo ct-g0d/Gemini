@@ -39,7 +39,7 @@ function ensureAppTray() {
       {
         label: 'Quit ChatGPT',
         click: () => {
-          if (appController) appController.quitting = true;
+          appController?.beginQuit?.();
           app.quit();
         },
       },
