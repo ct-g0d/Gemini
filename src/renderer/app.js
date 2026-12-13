@@ -80,10 +80,14 @@ let lastVideoFullscreen = null;
 let lastWindowInactive = null;
 let lastMaximized = null;
 let lastStealthCover = null;
+let lastStealthDark = undefined;
+if (api.nativeTitleBar && !api.isOverlay) {
+  document.body.classList.add('native-titlebar');
+}
 if (api.startsInStealth && !api.isOverlay) {
   lastStealthCover = true;
   document.body.classList.add('stealth-cover');
-  if (stealthBar) stealthBar.hidden = true;
+  if (stealthBar) stealthBar.hidden = false;
 }
 let lastSurfaceVisibility = '';
 let lastShowBookmarkBar = null;
@@ -594,11 +598,17 @@ function render(state) {
     const exiting = !stealthCover && lastStealthCover === true;
     lastStealthCover = stealthCover;
     document.body.classList.toggle('stealth-cover', stealthCover);
-    if (stealthBar) stealthBar.hidden = true;
+    if (stealthBar) stealthBar.hidden = !stealthCover;
     if (exiting) {
       lastViewportReport = null;
       requestAnimationFrame(() => reportViewport());
     }
+  }
+  const stealthDark = typeof state.stealthDark === 'boolean' ? state.stealthDark : null;
+  if (stealthDark !== lastStealthDark) {
+    lastStealthDark = stealthDark;
+    document.body.classList.toggle('stealth-dark', stealthDark === true);
+    document.body.classList.toggle('stealth-light', stealthDark === false);
   }
   const active = state.current;
   const videoFullscreen = state.htmlFullscreen === true;

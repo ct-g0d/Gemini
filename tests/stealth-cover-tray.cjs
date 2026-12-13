@@ -12,6 +12,8 @@ const { restoreNormalSession } = require('../src/main/ipc.js');
 const {
   WindowController,
   STEALTH_BAR_HEIGHT,
+  BROWSER_TITLEBAR_HEIGHT,
+  titleBarOverlayOptions,
   isStealthUnlockInput,
 } = require('../src/main/window-controller.js');
 
@@ -101,6 +103,8 @@ function makeFakeBrowserWindow() {
   win.showCalls = 0;
   win.closeCalls = 0;
   win.minimizeCalls = 0;
+  win.titleBarOverlays = [];
+  win.setTitleBarOverlay = (opts) => { win.titleBarOverlays.push({ ...opts }); };
   win.getContentSize = () => [1200, 800];
   win.getBounds = () => ({ x: 0, y: 0, width: 1200, height: 800 });
   win.isFocused = () => win._focused;
@@ -191,13 +195,26 @@ async function runUnitTests() {
   assert.ok(controller.stealthCoverView, 'stealth cover view created');
   assert.equal(controller.stealthCoverView.visible, true, 'stealth cover view visible');
   assert.equal(controller.stealthCoverView.webContents.url, 'https://chatgpt.com/');
-  assert.equal(STEALTH_BAR_HEIGHT, 0, 'no separate top bar row in GPT stealth cover');
+  assert.equal(STEALTH_BAR_HEIGHT, 32, 'GPT stealth cover has a 32px top bar');
+  assert.equal(BROWSER_TITLEBAR_HEIGHT, 41, 'browser titlebar overlay height matches 41px tabstrip');
   assert.deepEqual(controller.stealthCoverView.bounds, {
     x: 0,
-    y: 0,
+    y: 32,
     width: 1200,
-    height: 800,
+    height: 768,
   });
+  assert.deepEqual(win.titleBarOverlays.at(-1), {
+    color: '#ffffff',
+    symbolColor: '#1f1f1f',
+    height: 32,
+  }, 'native Windows titleBarOverlay switches to 32px light bar in stealth cover');
+  controller.setStealthDark(true);
+  assert.deepEqual(win.titleBarOverlays.at(-1), {
+    color: '#212121',
+    symbolColor: '#ececec',
+    height: 32,
+  }, 'stealth dark theme syncs native Windows titleBarOverlay to dark');
+  controller.setStealthDark(false);
   assert.equal(
     controller.stealthCoverView.webContents.jsCalls.some((code) => code.includes('__gpt_stealth_blur_veil__')),
     false,
@@ -227,6 +244,11 @@ async function runUnitTests() {
   assert.equal(controller.stealthCover, false, 'Ctrl+Alt unlocks back to full browser');
   assert.equal(controller.stealthCoverView.visible, false, 'cover view parked hidden (still warm)');
   assert.equal(activeTab.view.visible, true, 'browser tab restored immediately');
+  assert.deepEqual(win.titleBarOverlays.at(-1), {
+    color: '#dee1e6',
+    symbolColor: '#1f1f1f',
+    height: 41,
+  }, 'native Windows titleBarOverlay switches to 41px browser tabstrip on unlock');
   assert.equal(
     activeTab.view.webContents.jsCalls.some((code) => code.includes('__gpt_stealth_blur_veil__')),
     false,
@@ -436,23 +458,30 @@ const { AppController } = require(${JSON.stringify(path.join(repoRoot, 'src/main
 const { SessionManager } = require(${JSON.stringify(path.join(repoRoot, 'src/main/session-manager.js'))});
 const { Store } = require(${JSON.stringify(path.join(repoRoot, 'src/main/store.js'))});
 const { registerIpc } = require(${JSON.stringify(path.join(repoRoot, 'src/main/ipc.js'))});
+const { titleBarOverlayOptions } = require(${JSON.stringify(path.join(repoRoot, 'src/main/window-controller.js'))});
 
 app.setPath('userData', ${JSON.stringify(path.join(tempDir, 'ud'))});
 app.whenReady().then(async () => {
   const store = new Store({ filePath: path.join(app.getPath('userData'), 'data.json') });
   store.load();
   const sessionManager = new SessionManager({ sessionModule: session });
+  const useNativeTitleBar = process.platform === 'win32';
   const createBrowserWindow = () => new BrowserWindow({
     x: -32000,
     y: -32000,
     width: 1100,
     height: 760,
-    frame: false,
+    ...(useNativeTitleBar
+      ? {
+          titleBarStyle: 'hidden',
+          titleBarOverlay: titleBarOverlayOptions({ stealthCover: true, dark: false, active: true }),
+        }
+      : { frame: false }),
     show: false,
     skipTaskbar: true,
     webPreferences: {
       preload: ${JSON.stringify(path.join(repoRoot, 'src/preload.js'))},
-      additionalArguments: ['--gemini-stealth-start'],
+      additionalArguments: useNativeTitleBar ? ['--gemini-stealth-start', '--gemini-native-titlebar'] : ['--gemini-stealth-start'],
       nodeIntegration: false,
       contextIsolation: true,
       sandbox: true,
@@ -488,59 +517,73 @@ app.whenReady().then(async () => {
   winCtrl.createTab(${JSON.stringify(`${baseUrl}/work`)}, true);
   await new Promise((r) => setTimeout(r, 700));
 
-  // Verify app starts directly in ChatGPT stealth cover on launch with full-window cover and integrated 3 icons
-  const startupUi = await winCtrl.browserWindow.webContents.executeJavaScript(\`(() => ({
-    stealthClass: document.body.classList.contains('stealth-cover'),
-    headerDisplay: getComputedStyle(document.querySelector('header')).display,
-    barDisplay: getComputedStyle(document.querySelector('#stealth-bar')).display,
-  }))()\`);
-  assert.equal(startupUi.stealthClass, true, 'starts in stealth-cover on app launch');
-  assert.equal(startupUi.headerDisplay, 'none', 'browser chrome hidden on app launch');
-  assert.equal(startupUi.barDisplay, 'none', 'no separate stealth bar row on app launch');
-  assert.equal(winCtrl.stealthCoverView.getBounds().y, 0, 'ChatGPT cover fills full window starting at y=0');
-  const startupCoverInfo = await winCtrl.stealthCoverView.webContents.executeJavaScript(\`(() => {
-    const host = document.getElementById('__chatgpt_win_controls__');
-    const sr = host && host.shadowRoot;
-    const min = sr && sr.querySelector('.win-btn.minimize');
-    const max = sr && sr.querySelector('.win-btn.maximize');
-    const close = sr && sr.querySelector('.win-btn.close');
-    const closeRect = close ? close.getBoundingClientRect() : null;
+  // Verify app starts directly in ChatGPT stealth cover on launch with 32px top bar and Windows native controls
+  const startupUi = await winCtrl.browserWindow.webContents.executeJavaScript(\`(() => {
+    const bar = document.querySelector('#stealth-bar');
+    const barRect = bar.getBoundingClientRect();
+    const controls = bar.querySelector('.window-controls');
     return {
-      title: document.title,
-      hasAllControls: Boolean(min && max && close),
-      topRight: Boolean(closeRect && closeRect.top >= 0 && closeRect.top <= 16 && closeRect.right >= window.innerWidth - 16),
+      stealthClass: document.body.classList.contains('stealth-cover'),
+      nativeClass: document.body.classList.contains('native-titlebar'),
+      headerDisplay: getComputedStyle(document.querySelector('header')).display,
+      barDisplay: getComputedStyle(bar).display,
+      barHidden: bar.hidden,
+      barHeight: Math.round(barRect.height),
+      barTitle: bar.querySelector('.stealth-title')?.textContent?.trim(),
+      customBtnDisplay: getComputedStyle(document.querySelector('#stealth-close')).display,
+      controlsWidth: Math.round(controls.getBoundingClientRect().width),
     };
   })()\`);
+  assert.equal(startupUi.stealthClass, true, 'starts in stealth-cover on app launch');
+  assert.equal(startupUi.headerDisplay, 'none', 'browser chrome hidden on app launch');
+  assert.equal(startupUi.barHidden, false, 'stealth top bar visible on app launch');
+  assert.equal(startupUi.barDisplay, 'flex', 'stealth top bar rendered as flex row');
+  assert.equal(startupUi.barHeight, 32, 'stealth top bar is 32px tall');
+  assert.equal(startupUi.barTitle, 'ChatGPT', 'stealth top bar displays ChatGPT title');
+  if (useNativeTitleBar) {
+    assert.equal(startupUi.nativeClass, true, 'native-titlebar class enabled on Windows');
+    assert.equal(startupUi.customBtnDisplay, 'none', 'custom SVG caption buttons hidden when native Windows controls are active');
+    assert.ok(startupUi.controlsWidth >= 130, 'native Windows caption button region reserved');
+  }
+  assert.equal(winCtrl.stealthCoverView.getBounds().y, 32, 'ChatGPT cover starts below 32px top bar');
+  const startupCoverInfo = await winCtrl.stealthCoverView.webContents.executeJavaScript(\`(() => ({
+    title: document.title,
+    hasInjectedControls: Boolean(document.getElementById('__chatgpt_win_controls__')),
+  }))()\`);
   assert.equal(startupCoverInfo.title, 'ChatGPT', 'ChatGPT cover loaded immediately on launch');
-  assert.equal(startupCoverInfo.hasAllControls, true, '3 window control icons integrated into ChatGPT page');
-  assert.equal(startupCoverInfo.topRight, true, 'integrated icons sit top-right inside ChatGPT page');
+  assert.equal(startupCoverInfo.hasInjectedControls, false, 'no fake injected DOM controls inside ChatGPT page');
 
-  // Unlock with Ctrl+Alt to inspect normal browser UI + Windows caption buttons
+  // Verify stealth page dark theme syncs to stealth top bar
+  await winCtrl.stealthCoverView.webContents.executeJavaScript(\`document.documentElement.classList.add('dark')\`);
+  await new Promise((r) => setTimeout(r, 150));
+  assert.equal(winCtrl.stealthDark, true, 'stealth cover dark class synced to WindowController');
+  const darkBarBg = await winCtrl.browserWindow.webContents.executeJavaScript(\`getComputedStyle(document.querySelector('#stealth-bar')).backgroundColor\`);
+  assert.equal(darkBarBg, 'rgb(33, 33, 33)', 'stealth top bar matches dark ChatGPT background (#212121)');
+
+  // Unlock with Ctrl+Alt to inspect normal browser UI + Windows native caption overlay reservation
   winCtrl.exitStealthCover('shortcut');
   await new Promise((r) => setTimeout(r, 250));
 
-  // Verify Windows-style window controls on the top right (no macOS traffic lights)
   const normalUi = await winCtrl.browserWindow.webContents.executeJavaScript(\`(() => {
     const trafficCount = document.querySelectorAll('.traffic').length;
-    const minBtn = document.querySelector('#minimize-window');
-    const maxBtn = document.querySelector('#fullscreen-window');
-    const closeBtn = document.querySelector('#close-window');
-    const closeRect = closeBtn.getBoundingClientRect();
-    const minRect = minBtn.getBoundingClientRect();
-    const closeIconOpacity = getComputedStyle(closeBtn.querySelector('.icon')).opacity;
+    const controls = document.querySelector('.titlebar .window-controls');
+    const controlsRect = controls.getBoundingClientRect();
+    const closeDisplay = getComputedStyle(document.querySelector('#close-window')).display;
     const stealthHidden = document.querySelector('#stealth-bar').hidden;
     return {
       trafficCount,
-      hasAllWinBtns: Boolean(minBtn && maxBtn && closeBtn),
-      rightAligned: closeRect.right >= window.innerWidth - 2 && minRect.left > window.innerWidth / 2,
-      closeIconOpacity,
+      controlsWidth: Math.round(controlsRect.width),
+      rightAligned: controlsRect.right >= window.innerWidth - 2 && controlsRect.left > window.innerWidth / 2,
+      closeDisplay,
       stealthHidden,
     };
   })()\`);
   assert.equal(normalUi.trafficCount, 0, 'macOS traffic-light buttons removed');
-  assert.equal(normalUi.hasAllWinBtns, true, 'Windows caption buttons present');
-  assert.equal(normalUi.rightAligned, true, 'Windows caption buttons are on top right');
-  assert.equal(normalUi.closeIconOpacity, '1');
+  assert.equal(normalUi.rightAligned, true, 'caption control area sits top right');
+  assert.ok(normalUi.controlsWidth >= 130, 'caption control area reserves width for native Windows buttons');
+  if (useNativeTitleBar) {
+    assert.equal(normalUi.closeDisplay, 'none', 'browser tabstrip uses Windows native caption buttons instead of custom SVGs');
+  }
   assert.equal(normalUi.stealthHidden, true);
 
   // Verify sign-in cookie exists on persist:main
@@ -555,19 +598,21 @@ app.whenReady().then(async () => {
     bodyHasClass: document.body.classList.contains('stealth-cover'),
     headerDisplay: getComputedStyle(document.querySelector('header')).display,
     barDisplay: getComputedStyle(document.querySelector('#stealth-bar')).display,
+    barHidden: document.querySelector('#stealth-bar').hidden,
   }))()\`);
   assert.equal(stealthUi.bodyHasClass, true, 'stealth-cover class active');
   assert.equal(stealthUi.headerDisplay, 'none', 'all browser chrome hidden in stealth cover');
-  assert.equal(stealthUi.barDisplay, 'none', 'no separate top bar row in stealth cover');
-  assert.equal(winCtrl.stealthCoverView.getBounds().y, 0, 'stealth cover view covers y=0..height');
+  assert.equal(stealthUi.barHidden, false, 'stealth top bar visible in stealth cover');
+  assert.equal(stealthUi.barDisplay, 'flex', 'stealth top bar displayed as flex row');
+  assert.equal(winCtrl.stealthCoverView.getBounds().y, 32, 'stealth cover view starts below 32px top bar');
 
-  // Clicking integrated minimize icon inside ChatGPT page hides window to tray
-  await winCtrl.stealthCoverView.webContents.executeJavaScript(\`document.getElementById('__chatgpt_win_controls__').shadowRoot.querySelector('.win-btn.minimize').click()\`);
+  // Minimize hides window to tray and restoreFromTray brings it back cleanly
+  winCtrl.minimize();
   await new Promise((r) => setTimeout(r, 80));
-  assert.equal(winCtrl.hiddenToTray, true, 'integrated minimize icon hides window to tray');
+  assert.equal(winCtrl.hiddenToTray, true, 'minimize hides window to tray');
   controller.restoreFromTray();
   await new Promise((r) => setTimeout(r, 150));
-  assert.equal(winCtrl.hiddenToTray, false, 'restoreFromTray brings window back after integrated minimize');
+  assert.equal(winCtrl.hiddenToTray, false, 'restoreFromTray brings window back after minimize');
   assert.equal(winCtrl.browserWindow.getOpacity(), 1, 'opacity restores cleanly to 1');
 
   // Verify cover view loaded GPT page and shares the exact same session cookies
@@ -649,5 +694,5 @@ app.whenReady().then(async () => {
 (async () => {
   await runUnitTests();
   await runLiveElectronCheck();
-  console.log('PASS: ChatGPT 0ms stealth cover, integrated webpage window icons, Ctrl+Alt/Ctrl+Win toggle, tray restore masking, and sign-in cookie preservation.');
+  console.log('PASS: ChatGPT 32px top bar, Windows native titleBarOverlay (- □ ×), 0ms stealth toggle, tray restore masking, and sign-in cookie preservation.');
 })();
