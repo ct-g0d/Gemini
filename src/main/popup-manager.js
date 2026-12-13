@@ -98,10 +98,12 @@ function defaultCreateWindow(options) {
 }
 
 class PopupManager {
-  constructor({ createWindow = null, iconPath = null, tempDir = null } = {}) {
+  constructor({ createWindow = null, iconPath = null, tempDir = null, remotePreloadPath = null, onPopupCreated = null } = {}) {
     this.createWindow = typeof createWindow === 'function' ? createWindow : defaultCreateWindow;
     this.iconPath = iconPath;
     this.tempDirOverride = tempDir;
+    this.remotePreloadPath = typeof remotePreloadPath === 'string' && remotePreloadPath ? remotePreloadPath : null;
+    this.onPopupCreated = typeof onPopupCreated === 'function' ? onPopupCreated : null;
     this.popups = new Map();
     this.byOpener = new Map();
     this.trackedOpeners = new WeakSet();
@@ -173,13 +175,13 @@ class PopupManager {
     return {
       action: 'allow',
       createWindow: (electronOptions = {}) => {
-        const window = this.spawnPopup(electronOptions, chrome, { webContents, openerWcId });
+        const window = this.spawnPopup(electronOptions, chrome, { webContents, openerWcId, initialUrl: details?.url || '' });
         return window.webContents;
       },
     };
   }
 
-  spawnPopup(electronOptions = {}, chrome = {}, { webContents = null, openerWcId = null } = {}) {
+  spawnPopup(electronOptions = {}, chrome = {}, { webContents = null, openerWcId = null, initialUrl = '' } = {}) {
     const mergedWebPreferences = {
       ...((electronOptions && electronOptions.webPreferences) || {}),
       nodeIntegration: false,
@@ -187,10 +189,14 @@ class PopupManager {
       sandbox: true,
       webSecurity: true,
     };
-    // Popups never host shell bridges.
+    // Popups never host shell bridges; attach only the remote page preload when configured.
     delete mergedWebPreferences.preload;
+    if (this.remotePreloadPath) mergedWebPreferences.preload = this.remotePreloadPath;
     const window = this.createWindow({ ...electronOptions, ...chrome, webPreferences: mergedWebPreferences });
     const popupWc = window?.webContents || null;
+    if (popupWc) {
+      try { this.onPopupCreated?.(popupWc, { url: initialUrl, opener: webContents }); } catch {}
+    }
     const popupWcId = Number.isInteger(popupWc?.id) ? popupWc.id : null;
     if (popupWcId !== null) {
       this.popups.set(popupWcId, { window, openerWcId });
