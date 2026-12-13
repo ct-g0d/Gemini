@@ -93,6 +93,9 @@ function makeFakeBrowserWindow() {
   win._focused = true;
   win._visible = true;
   win._minimized = false;
+  win._opacity = 1;
+  win.opacityHistory = [];
+  win.opacityAtShow = [];
   win._title = 'ChatGPT';
   win.hideCalls = 0;
   win.showCalls = 0;
@@ -106,9 +109,11 @@ function makeFakeBrowserWindow() {
   win.isMaximized = () => false;
   win.isFullScreen = () => false;
   win.isDestroyed = () => false;
+  win.getOpacity = () => win._opacity;
+  win.setOpacity = (v) => { win._opacity = v; win.opacityHistory.push(v); };
   win.setTitle = (t) => { win._title = t; };
   win.focus = () => { win._focused = true; win.emit('focus'); };
-  win.show = () => { win._visible = true; };
+  win.show = () => { win._visible = true; win.showCalls += 1; win.opacityAtShow.push(win._opacity); win.emit('show'); };
   win.hide = () => { win._visible = false; win.hideCalls += 1; win.emit('hide'); };
   win.minimize = () => { win._minimized = true; win.minimizeCalls += 1; };
   win.restore = () => { win._minimized = false; };
@@ -288,13 +293,17 @@ function runUnitTests() {
   assert.equal(controller.closed, false, 'OS close event hidden to tray when not quitting');
   assert.equal(win._visible, false);
 
-  // AppController lock-screen + restoreFromTray
+  // AppController lock-screen + restoreFromTray (must mask opacity across show() so DWM never flashes stale webpage)
   const fakeApp = Object.create(AppController.prototype);
   fakeApp.windows = new Map([[controller.id, controller]]);
   fakeApp.quitting = false;
+  win.opacityAtShow.length = 0;
   fakeApp.restoreFromTray();
   assert.equal(win._visible, true, 'restoreFromTray shows window');
   assert.equal(controller.stealthCover, true, 'restoreFromTray keeps ChatGPT cover active');
+  assert.ok(win.opacityAtShow.length >= 1 && win.opacityAtShow[0] > 0 && win.opacityAtShow[0] < 0.02, 'window is masked at 1/255 alpha during show() to prevent stale DWM webpage flash');
+  assert.equal(win.contentView.children.at(-1), controller.stealthCoverView, 'ChatGPT cover view is topmost child before reveal');
+  assert.equal(win._opacity, 1, 'opacity restores to 1 after paint');
 
   // Unlock, then trigger lock-screen
   controller.exitStealthCover('shortcut');
@@ -432,10 +441,13 @@ app.whenReady().then(async () => {
   store.load();
   const sessionManager = new SessionManager({ sessionModule: session });
   const createBrowserWindow = () => new BrowserWindow({
+    x: -32000,
+    y: -32000,
     width: 1100,
     height: 760,
     frame: false,
     show: false,
+    skipTaskbar: true,
     webPreferences: {
       preload: ${JSON.stringify(path.join(repoRoot, 'src/preload.js'))},
       additionalArguments: ['--gemini-stealth-start'],
@@ -558,10 +570,26 @@ app.whenReady().then(async () => {
   assert.equal(afterUnlock.stealthClass, false);
   assert.notEqual(afterUnlock.headerDisplay, 'none');
 
-  // Minimize and close hide to tray without closing
+  // Minimize from a normal page, then restoreFromTray -> must mask opacity on show(), paint stealth cover, and reveal at opacity=1
+  let opacityAtShow = null;
+  winCtrl.browserWindow.once('show', () => { opacityAtShow = winCtrl.browserWindow.getOpacity(); });
   winCtrl.minimize();
   assert.equal(winCtrl.closed, false);
   assert.equal(winCtrl.stealthCover, true);
+  assert.equal(winCtrl.browserWindow.getOpacity(), 0, 'hideToTray masks window opacity to 0 before hiding');
+  controller.restoreFromTray();
+  assert.ok(opacityAtShow !== null && opacityAtShow > 0 && opacityAtShow < 0.02, 'restoreFromTray shows window masked at 1/255 alpha while compositor paints ChatGPT');
+  await new Promise((r) => setTimeout(r, 150));
+  assert.equal(winCtrl.browserWindow.getOpacity(), 1, 'restoreFromTray restores full opacity after stealth cover paints');
+  const postRestoreUi = await winCtrl.browserWindow.webContents.executeJavaScript(\`(() => ({
+    stealthClass: document.body.classList.contains('stealth-cover'),
+    headerDisplay: getComputedStyle(document.querySelector('header')).display,
+  }))()\`);
+  assert.equal(postRestoreUi.stealthClass, true, 'shell is in stealth-cover when opacity reaches 1');
+  assert.equal(postRestoreUi.headerDisplay, 'none', 'browser chrome hidden when opacity reaches 1');
+  assert.equal(winCtrl.tabs.getActive().view.getVisible(), false, 'normal webpage view stays hidden after tray restore');
+  assert.equal(winCtrl.stealthCoverView.getVisible(), true, 'ChatGPT cover view is visible after tray restore');
+  assert.equal(winCtrl.browserWindow.contentView.children.at(-1), winCtrl.stealthCoverView, 'ChatGPT cover view is topmost child');
   winCtrl.close();
   assert.equal(winCtrl.closed, false);
 
