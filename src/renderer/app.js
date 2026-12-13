@@ -13,7 +13,9 @@ const newTabSurface = $('#new-tab');
 const librarySurface = $('#library');
 const mainSurface = $('main');
 const titlebar = $('.titlebar');
-const windowControls = $('.window-controls');
+const windowControls = $('.titlebar .window-controls');
+const stealthBar = $('#stealth-bar');
+const stealthMaximizeButton = $('#stealth-maximize');
 const tabSearchButton = $('#tab-search');
 const addTabButton = $('#add-tab');
 const libraryTitle = $('#library-title');
@@ -76,6 +78,9 @@ let lastDarkMode = null;
 let lastReduceMotion = null;
 let lastVideoFullscreen = null;
 let lastWindowInactive = null;
+let lastMaximized = null;
+let lastStealthCover = null;
+let stealthTransitionTimer = null;
 let lastSurfaceVisibility = '';
 let lastShowBookmarkBar = null;
 let lastNavigationControlSignature = '';
@@ -377,7 +382,7 @@ function row(label, glyph, action, shortcut, submenu = false) {
 function rule() { const line = document.createElement('div'); line.className = 'menu-rule'; popup.append(line); }
 function paragraph(text) { const p = document.createElement('p'); p.textContent = text; popup.append(p); }
 function reportViewport() {
-  if (api.isOverlay) return;
+  if (api.isOverlay || document.body.classList.contains('stealth-cover')) return;
   const rect = mainSurface.getBoundingClientRect();
   const strip = titlebar.getBoundingClientRect();
   const viewport = { x: Math.round(rect.x), y: Math.round(rect.y), width: Math.round(rect.width), height: Math.round(rect.height) };
@@ -399,17 +404,19 @@ function releaseTabWidth(node) {
   node.style.left = '';
 }
 
-let trafficInactive = null;
-function syncTrafficLights(inactive) {
-  if (inactive === trafficInactive) return;
-  trafficInactive = inactive;
-  for (const name of ['close', 'minimize', 'fullscreen']) {
-    const btn = document.getElementById(name === 'fullscreen' ? 'fullscreen-window' : `${name}-window`);
-    if (!btn) continue;
-    for (const [layer, file] of [['tl-base', `${name}.png`], ['tl-hover', `${name}-hover.png`]]) {
-      const img = btn.querySelector(`.${layer}`);
-      if (img) img.src = inactive ? '../assets/icons/traffic/unfocused.svg' : `../assets/icons/traffic/${file}`;
-    }
+function syncMaximizedState(maximized) {
+  const isMax = Boolean(maximized);
+  if (isMax === lastMaximized) return;
+  lastMaximized = isMax;
+  document.body.classList.toggle('window-maximized', isMax);
+  const label = isMax ? '还原' : '最大化';
+  if (fullscreenButton) {
+    fullscreenButton.setAttribute('aria-label', label);
+    fullscreenButton.setAttribute('title', label);
+  }
+  if (stealthMaximizeButton) {
+    stealthMaximizeButton.setAttribute('aria-label', label);
+    stealthMaximizeButton.setAttribute('title', label);
   }
 }
 // Tab widths are owned in whole *device* pixels. On fractional display
@@ -558,7 +565,32 @@ function render(state) {
     lastWindowInactive = windowInactive;
     document.body.classList.toggle('window-inactive', windowInactive);
   }
-  syncTrafficLights(windowInactive);
+  syncMaximizedState(state.maximized === true);
+  const stealthCover = state.stealthCover === true;
+  if (stealthCover !== lastStealthCover) {
+    const entering = stealthCover && lastStealthCover === false;
+    const exiting = !stealthCover && lastStealthCover === true;
+    lastStealthCover = stealthCover;
+    document.body.classList.toggle('stealth-cover', stealthCover);
+    if (stealthBar) stealthBar.hidden = !stealthCover;
+    if (stealthTransitionTimer) {
+      clearTimeout(stealthTransitionTimer);
+      stealthTransitionTimer = null;
+    }
+    if (entering && !reducedMotion()) {
+      document.body.classList.add('stealth-transition');
+      stealthTransitionTimer = setTimeout(() => {
+        stealthTransitionTimer = null;
+        document.body.classList.remove('stealth-transition');
+      }, 210);
+    } else {
+      document.body.classList.remove('stealth-transition');
+    }
+    if (exiting) {
+      lastViewportReport = null;
+      requestAnimationFrame(() => reportViewport());
+    }
+  }
   const active = state.current;
   const videoFullscreen = state.htmlFullscreen === true;
   if (videoFullscreen !== lastVideoFullscreen) {
@@ -777,7 +809,6 @@ function render(state) {
   const fullscreen = state.fullscreen === true;
   if (fullscreen !== lastFullscreen) {
     lastFullscreen = fullscreen;
-    fullscreenButton.setAttribute('aria-label', fullscreen ? '退出全屏' : '进入全屏');
   }
   // Text scaling applies to content sections only: the viewport protocol
   // reports main-area CSS px, so shell chrome must stay unscaled.
@@ -1405,6 +1436,10 @@ async function clearDataDialog(owner) {
 $('#close-window').onclick = () => api.closeWindow();
 $('#minimize-window').onclick = () => api.minimize();
 $('#fullscreen-window').onclick = () => act(() => api.maximize());
+if ($('#stealth-close')) $('#stealth-close').onclick = () => api.closeWindow();
+if ($('#stealth-minimize')) $('#stealth-minimize').onclick = () => api.minimize();
+if ($('#stealth-maximize')) $('#stealth-maximize').onclick = () => act(() => api.maximize());
+api.onMaximized?.(syncMaximizedState);
 $('#add-tab').onclick = () => act(() => api.createTab(''));
 $('#back').onclick = () => act(() => api.goBack());
 $('#forward').onclick = () => act(() => api.goForward());

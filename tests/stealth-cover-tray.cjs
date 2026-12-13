@@ -1,0 +1,451 @@
+const assert = require('node:assert/strict');
+const { EventEmitter } = require('node:events');
+const fs = require('node:fs');
+const http = require('node:http');
+const os = require('node:os');
+const path = require('node:path');
+const { execFileSync, spawn } = require('node:child_process');
+
+const { AppController } = require('../src/main/app-controller.js');
+const {
+  WindowController,
+  STEALTH_BAR_HEIGHT,
+  isStealthUnlockInput,
+} = require('../src/main/window-controller.js');
+
+class MockWebContents extends EventEmitter {
+  constructor(url = 'about:blank') {
+    super();
+    this.url = url;
+    this.title = 'Example';
+    this.destroyed = false;
+    this.focused = 0;
+    this.jsCalls = [];
+    this.loadedUrls = [];
+    this.windowOpenHandler = null;
+    this.navigationHistory = {
+      getAllEntries: () => [{ url: this.url, title: this.title }],
+      getActiveIndex: () => 0,
+      canGoBack: () => false,
+      canGoForward: () => false,
+    };
+  }
+  getURL() { return this.url; }
+  getTitle() { return this.title; }
+  isDestroyed() { return this.destroyed; }
+  isCrashed() { return false; }
+  isCurrentlyAudible() { return false; }
+  setBackgroundThrottling() {}
+  setAudioMuted() {}
+  setZoomFactor() {}
+  setWindowOpenHandler(fn) { this.windowOpenHandler = fn; }
+  stop() {}
+  invalidate() {}
+  close() {}
+  destroy() { this.destroyed = true; }
+  executeJavaScript(code) {
+    this.jsCalls.push(code);
+    return Promise.resolve(true);
+  }
+  loadURL(url) {
+    this.url = url;
+    this.loadedUrls.push(url);
+    return Promise.resolve();
+  }
+  send() {}
+  focus() { this.focused += 1; }
+}
+
+class MockView {
+  constructor(url = 'about:blank') {
+    this.webContents = new MockWebContents(url);
+    this.bounds = null;
+    this.visible = false;
+  }
+  setBounds(bounds) { this.bounds = bounds; }
+  getBounds() { return this.bounds; }
+  setVisible(v) { this.visible = Boolean(v); }
+  getVisible() { return this.visible; }
+}
+
+function makeFakeBrowserWindow() {
+  const wc = new EventEmitter();
+  wc.send = () => {};
+  wc.isDestroyed = () => false;
+  wc.focus = () => {};
+  wc.setZoomFactor = () => {};
+  const win = new EventEmitter();
+  win.id = 1;
+  win.webContents = wc;
+  win.contentView = {
+    children: [],
+    addChildView(v, idx) {
+      this.children = this.children.filter((c) => c !== v);
+      if (Number.isInteger(idx) && idx >= 0 && idx <= this.children.length) this.children.splice(idx, 0, v);
+      else this.children.push(v);
+    },
+    removeChildView(v) {
+      this.children = this.children.filter((c) => c !== v);
+    },
+  };
+  win._focused = true;
+  win._visible = true;
+  win._minimized = false;
+  win._title = 'ChatGPT';
+  win.hideCalls = 0;
+  win.showCalls = 0;
+  win.closeCalls = 0;
+  win.minimizeCalls = 0;
+  win.getContentSize = () => [1200, 800];
+  win.getBounds = () => ({ x: 0, y: 0, width: 1200, height: 800 });
+  win.isFocused = () => win._focused;
+  win.isVisible = () => win._visible;
+  win.isMinimized = () => win._minimized;
+  win.isMaximized = () => false;
+  win.isFullScreen = () => false;
+  win.isDestroyed = () => false;
+  win.setTitle = (t) => { win._title = t; };
+  win.focus = () => { win._focused = true; win.emit('focus'); };
+  win.show = () => { win._visible = true; };
+  win.hide = () => { win._visible = false; win.hideCalls += 1; win.emit('hide'); };
+  win.minimize = () => { win._minimized = true; win.minimizeCalls += 1; };
+  win.restore = () => { win._minimized = false; };
+  win.loadFile = () => Promise.resolve();
+  win.close = () => {
+    let prevented = false;
+    win.emit('close', { preventDefault: () => { prevented = true; } });
+    if (prevented) return;
+    win.closeCalls += 1;
+    win.emit('closed');
+  };
+  return win;
+}
+
+function runUnitTests() {
+  // 1. Unlock shortcut recognition (Ctrl+Alt and Ctrl+Win/Meta, both orders)
+  assert.equal(isStealthUnlockInput({ type: 'keyDown', control: true, key: 'Alt', code: 'AltLeft' }), true);
+  assert.equal(isStealthUnlockInput({ type: 'keyDown', alt: true, key: 'Control', code: 'ControlLeft' }), true);
+  assert.equal(isStealthUnlockInput({ type: 'keyDown', control: true, key: 'Meta', code: 'MetaLeft' }), true);
+  assert.equal(isStealthUnlockInput({ type: 'keyDown', meta: true, key: 'Control', code: 'ControlLeft' }), true);
+  assert.equal(isStealthUnlockInput({ type: 'keyDown', control: true, key: 'Alt', isAutoRepeat: true }), false);
+  assert.equal(isStealthUnlockInput({ type: 'keyUp', control: true, key: 'Alt' }), false);
+  assert.equal(isStealthUnlockInput({ type: 'keyDown', control: true, key: 'c' }), false);
+  assert.equal(isStealthUnlockInput({ type: 'keyDown', alt: true, key: 'Tab' }), false);
+
+  // 2. Blur -> stealth cover with blur effect, stays locked on refocus, unlocks on Ctrl+Alt / Ctrl+Win
+  let quitting = false;
+  const trayHides = [];
+  const win = makeFakeBrowserWindow();
+  const controller = new WindowController({
+    id: 'w1',
+    browserWindow: win,
+    viewFactory: () => new MockView(),
+    normalizeUrl: (u) => u,
+    stealthEnabled: true,
+    stealthCoverUrl: 'https://chatgpt.com/',
+    onHideToTray: (_owner, reason) => {
+      trayHides.push(reason);
+      win.hide();
+    },
+    isQuitting: () => quitting,
+  });
+
+  controller.createTab('https://example.com', true);
+  const activeTab = controller.tabs.getActive();
+  assert.equal(controller.stealthCover, false);
+  assert.equal(activeTab.view.visible, true);
+
+  // Simulate blur (lost focus)
+  win._focused = false;
+  win.emit('blur');
+  assert.equal(controller.stealthCover, true, 'blur activates ChatGPT stealth cover');
+  assert.equal(activeTab.view.visible, false, 'active browser tab is hidden under stealth cover');
+  assert.ok(controller.stealthCoverView, 'stealth cover view created');
+  assert.equal(controller.stealthCoverView.visible, true, 'stealth cover view visible');
+  assert.equal(controller.stealthCoverView.webContents.url, 'https://chatgpt.com/');
+  assert.deepEqual(controller.stealthCoverView.bounds, {
+    x: 0,
+    y: STEALTH_BAR_HEIGHT,
+    width: 1200,
+    height: 800 - STEALTH_BAR_HEIGHT,
+  });
+  assert.ok(
+    controller.stealthCoverView.webContents.jsCalls.some((code) => code.includes('__gpt_stealth_blur_veil__')),
+    'short terse blur transition veil injected on browser -> GPT switch'
+  );
+
+  // Background tab attach must be suppressed while stealth cover is active
+  assert.equal(controller.tabs.attachTabView(activeTab), false, 'background tab cannot pop over stealth cover');
+
+  // Focusing the window back must keep ChatGPT cover active until shortcut
+  win.focus();
+  assert.equal(controller.stealthCover, true, 'refocusing stays in ChatGPT cover');
+
+  // Unlock via Ctrl+Alt inside the ChatGPT cover webContents
+  let prevented = false;
+  controller.stealthCoverView.webContents.emit(
+    'before-input-event',
+    { preventDefault: () => { prevented = true; } },
+    { type: 'keyDown', control: true, key: 'Alt', code: 'AltLeft' }
+  );
+  assert.equal(prevented, true);
+  assert.equal(controller.stealthCover, false, 'Ctrl+Alt unlocks back to full browser');
+  assert.equal(controller.stealthCoverView.visible, false, 'cover view parked hidden (still warm)');
+  assert.equal(activeTab.view.visible, true, 'browser tab restored immediately');
+
+  // 3. Minimize (-) and Close (x) both minimize to tray AND engage ChatGPT stealth cover
+  controller.minimize();
+  assert.equal(controller.stealthCover, true, 'minimize button engages stealth cover');
+  assert.equal(win._visible, false, 'minimize button hides window to tray');
+  assert.equal(trayHides[trayHides.length - 1], 'minimize');
+
+  // Restore from tray -> stays in ChatGPT cover
+  win.show();
+  win.focus();
+  assert.equal(controller.stealthCover, true, 'restored from tray stays in ChatGPT cover');
+
+  // Unlock with Ctrl+Win on shell webContents
+  win.webContents.emit(
+    'before-input-event',
+    { preventDefault: () => {} },
+    { type: 'keyDown', control: true, key: 'Meta', code: 'MetaLeft' }
+  );
+  assert.equal(controller.stealthCover, false, 'Ctrl+Win unlocks back to full browser');
+
+  // Click close (x) -> minimizes to tray instead of closing
+  controller.close();
+  assert.equal(controller.closed, false, 'close button hides to tray instead of destroying window');
+  assert.equal(controller.stealthCover, true, 'close button engages stealth cover');
+  assert.equal(win._visible, false, 'close button hides window to tray');
+  assert.equal(trayHides[trayHides.length - 1], 'close');
+
+  // OS close event while not quitting -> prevented and hidden to tray
+  win.show();
+  win.close();
+  assert.equal(controller.closed, false, 'OS close event hidden to tray when not quitting');
+  assert.equal(win._visible, false);
+
+  // AppController lock-screen + restoreFromTray
+  const fakeApp = Object.create(AppController.prototype);
+  fakeApp.windows = new Map([[controller.id, controller]]);
+  fakeApp.quitting = false;
+  fakeApp.restoreFromTray();
+  assert.equal(win._visible, true, 'restoreFromTray shows window');
+  assert.equal(controller.stealthCover, true, 'restoreFromTray keeps ChatGPT cover active');
+
+  // Unlock, then trigger lock-screen
+  controller.exitStealthCover('shortcut');
+  assert.equal(controller.stealthCover, false);
+  assert.equal(fakeApp.enterStealthCoverAll('lock-screen'), 1);
+  assert.equal(controller.stealthCover, true, 'screen lock activates ChatGPT cover');
+
+  // Real quit path closes cleanly
+  quitting = true;
+  controller.close();
+  assert.equal(controller.closed, true, 'quitting closes window cleanly');
+}
+
+function killChildProcess(child) {
+  if (!child || child.exitCode !== null || child.signalCode !== null) return;
+  try {
+    if (process.platform === 'win32' && child.pid) {
+      execFileSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true });
+    } else {
+      child.kill();
+    }
+  } catch {}
+}
+
+async function runLiveElectronCheck() {
+  const server = http.createServer((req, res) => {
+    if (req.url === '/gpt') {
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+      res.end('<!doctype html><html><head><title>ChatGPT</title></head><body><h1>ChatGPT Cover</h1></body></html>');
+      return;
+    }
+    res.writeHead(200, {
+      'Content-Type': 'text/html; charset=utf-8',
+      'Set-Cookie': 'auth_token=keep_me_signed_in; Path=/; SameSite=Lax',
+    });
+    res.end('<!doctype html><html><head><title>Work Tab</title></head><body><h1>Work Tab</h1></body></html>');
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address();
+  const baseUrl = `http://127.0.0.1:${port}`;
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'chatgpt-stealth-live-'));
+  const electronExe = require('electron');
+  const scriptPath = path.join(tempDir, 'probe.cjs');
+  const repoRoot = path.resolve(__dirname, '..');
+
+  // Small Electron main probe that runs the real renderer + WindowController + SessionManager
+  fs.writeFileSync(scriptPath, `
+const assert = require('node:assert/strict');
+const path = require('node:path');
+const { app, BrowserWindow, WebContentsView, session, ipcMain } = require('electron');
+const { AppController } = require(${JSON.stringify(path.join(repoRoot, 'src/main/app-controller.js'))});
+const { SessionManager } = require(${JSON.stringify(path.join(repoRoot, 'src/main/session-manager.js'))});
+const { Store } = require(${JSON.stringify(path.join(repoRoot, 'src/main/store.js'))});
+const { registerIpc } = require(${JSON.stringify(path.join(repoRoot, 'src/main/ipc.js'))});
+
+app.setPath('userData', ${JSON.stringify(path.join(tempDir, 'ud'))});
+app.whenReady().then(async () => {
+  const store = new Store({ filePath: path.join(app.getPath('userData'), 'data.json') });
+  store.load();
+  const sessionManager = new SessionManager({ sessionModule: session });
+  const createBrowserWindow = () => new BrowserWindow({
+    width: 1100,
+    height: 760,
+    frame: false,
+    show: false,
+    webPreferences: {
+      preload: ${JSON.stringify(path.join(repoRoot, 'src/preload.js'))},
+      nodeIntegration: false,
+      contextIsolation: true,
+      sandbox: true,
+      webSecurity: true,
+    },
+  });
+  const createRemoteView = ({ sessionPartition }) => new WebContentsView({
+    webPreferences: {
+      preload: ${JSON.stringify(path.join(repoRoot, 'src/password-preload.js'))},
+      nodeIntegration: false,
+      contextIsolation: true,
+      sandbox: true,
+      webSecurity: true,
+      partition: sessionPartition,
+    },
+  });
+  const controller = new AppController({
+    app,
+    store,
+    sessionManager,
+    createBrowserWindow,
+    createRemoteView,
+    normalizeUrl: (u) => u,
+    stealthEnabled: true,
+    stealthCoverUrl: ${JSON.stringify(`${baseUrl}/gpt`)},
+    trayEnabled: true,
+  });
+  registerIpc({ ipcMain, appController: controller });
+  const winCtrl = controller.createWindow({ mode: 'normal', ensureInitialTab: false });
+  await new Promise((r) => winCtrl.browserWindow.webContents.once('did-finish-load', r));
+  winCtrl.createTab(${JSON.stringify(`${baseUrl}/work`)}, true);
+  await new Promise((r) => setTimeout(r, 700));
+
+  // Verify Windows-style window controls on the top right (no macOS traffic lights)
+  const normalUi = await winCtrl.browserWindow.webContents.executeJavaScript(\`(() => {
+    const trafficCount = document.querySelectorAll('.traffic').length;
+    const minBtn = document.querySelector('#minimize-window');
+    const maxBtn = document.querySelector('#fullscreen-window');
+    const closeBtn = document.querySelector('#close-window');
+    const closeRect = closeBtn.getBoundingClientRect();
+    const minRect = minBtn.getBoundingClientRect();
+    const closeIconOpacity = getComputedStyle(closeBtn.querySelector('.icon')).opacity;
+    const stealthHidden = document.querySelector('#stealth-bar').hidden;
+    return {
+      trafficCount,
+      hasAllWinBtns: Boolean(minBtn && maxBtn && closeBtn),
+      rightAligned: closeRect.right >= window.innerWidth - 2 && minRect.left > window.innerWidth / 2,
+      closeIconOpacity,
+      stealthHidden,
+    };
+  })()\`);
+  assert.equal(normalUi.trafficCount, 0, 'macOS traffic-light buttons removed');
+  assert.equal(normalUi.hasAllWinBtns, true, 'Windows caption buttons present');
+  assert.equal(normalUi.rightAligned, true, 'Windows caption buttons are on top right');
+  assert.equal(normalUi.closeIconOpacity, '1');
+  assert.equal(normalUi.stealthHidden, true);
+
+  // Verify sign-in cookie exists on persist:main
+  const cookiesBefore = await sessionManager.getNormalSession().cookies.get({ url: ${JSON.stringify(baseUrl)} });
+  assert.ok(cookiesBefore.some((c) => c.name === 'auth_token' && c.value === 'keep_me_signed_in'), 'session cookie set');
+
+  // Trigger stealth cover (browser -> GPT)
+  winCtrl.enterStealthCover('blur', { animate: true });
+  await new Promise((r) => setTimeout(r, 700));
+
+  const stealthUi = await winCtrl.browserWindow.webContents.executeJavaScript(\`(() => {
+    const bodyHasClass = document.body.classList.contains('stealth-cover');
+    const headerDisplay = getComputedStyle(document.querySelector('header')).display;
+    const bar = document.querySelector('#stealth-bar');
+    const barRect = bar.getBoundingClientRect();
+    const closeRect = document.querySelector('#stealth-close').getBoundingClientRect();
+    return {
+      bodyHasClass,
+      headerDisplay,
+      barHidden: bar.hidden,
+      barHeight: Math.round(barRect.height),
+      closeRightAligned: closeRect.right >= window.innerWidth - 2,
+    };
+  })()\`);
+  assert.equal(stealthUi.bodyHasClass, true, 'stealth-cover class active');
+  assert.equal(stealthUi.headerDisplay, 'none', 'all browser chrome hidden in stealth cover');
+  assert.equal(stealthUi.barHidden, false, 'stealth top bar visible');
+  assert.equal(stealthUi.barHeight, 32, 'stealth top bar is 32px');
+  assert.equal(stealthUi.closeRightAligned, true, 'stealth - square x on top right');
+
+  // Verify cover view loaded GPT page and shares the exact same session cookies
+  const coverTitle = await winCtrl.stealthCoverView.webContents.executeJavaScript('document.title');
+  assert.equal(coverTitle, 'ChatGPT');
+  const cookiesDuring = await sessionManager.getNormalSession().cookies.get({ url: ${JSON.stringify(baseUrl)} });
+  assert.ok(cookiesDuring.some((c) => c.name === 'auth_token' && c.value === 'keep_me_signed_in'), 'cookies preserved in stealth cover');
+
+  // Unlock via Ctrl+Alt -> browser UI returns, cookies untouched
+  winCtrl.exitStealthCover('shortcut');
+  await new Promise((r) => setTimeout(r, 200));
+  const afterUnlock = await winCtrl.browserWindow.webContents.executeJavaScript(\`(() => ({
+    stealthClass: document.body.classList.contains('stealth-cover'),
+    headerDisplay: getComputedStyle(document.querySelector('header')).display,
+  }))()\`);
+  assert.equal(afterUnlock.stealthClass, false);
+  assert.notEqual(afterUnlock.headerDisplay, 'none');
+
+  // Minimize and close hide to tray without closing
+  winCtrl.minimize();
+  assert.equal(winCtrl.closed, false);
+  assert.equal(winCtrl.stealthCover, true);
+  winCtrl.close();
+  assert.equal(winCtrl.closed, false);
+
+  const cookiesAfter = await sessionManager.getNormalSession().cookies.get({ url: ${JSON.stringify(baseUrl)} });
+  assert.ok(cookiesAfter.some((c) => c.name === 'auth_token' && c.value === 'keep_me_signed_in'), 'cookies preserved after tray cycles');
+
+  controller.quitting = true;
+  console.log('LIVE_STEALTH_OK');
+  app.quit();
+}).catch((err) => {
+  console.error(err);
+  process.exit(1);
+});
+`);
+
+  let stdout = '';
+  let stderr = '';
+  const childEnv = { ...process.env, GEMINI_HEADLESS: '1', GEMINI_STEALTH_TEST: '1' };
+  delete childEnv.ELECTRON_RUN_AS_NODE;
+  const child = spawn(electronExe, [scriptPath], {
+    env: childEnv,
+    windowsHide: true,
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  child.stdout.on('data', (d) => { stdout += d.toString(); });
+  child.stderr.on('data', (d) => { stderr += d.toString(); });
+
+  const code = await new Promise((resolve) => {
+    const timer = setTimeout(() => { killChildProcess(child); resolve(124); }, 25000);
+    child.once('exit', (exitCode) => { clearTimeout(timer); resolve(exitCode); });
+  });
+
+  server.closeAllConnections?.();
+  await new Promise((resolve) => server.close(resolve));
+  try { fs.rmSync(tempDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); } catch {}
+
+  assert.equal(code, 0, `Live Electron stealth probe failed (code=${code}): ${stderr || stdout}`);
+  assert.match(stdout, /LIVE_STEALTH_OK/);
+}
+
+(async () => {
+  runUnitTests();
+  await runLiveElectronCheck();
+  console.log('PASS: ChatGPT stealth cover, terse blur transition, Ctrl+Alt/Ctrl+Win unlock, Windows caption buttons, minimize/close-to-tray, and sign-in cookie preservation.');
+})();

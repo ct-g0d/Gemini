@@ -1037,7 +1037,7 @@ class TabController {
   }
 
   attachTabView(tab, { forceInvalidate = false } = {}) {
-    if (!tab || tab.destroyed) return false;
+    if (!tab || tab.destroyed || this.viewsSuppressed) return false;
     this.ensureTabView(tab);
     if (!tab.view) return false;
     const alreadyLive = tab.viewAttached && tab.viewState === 'live';
@@ -1084,7 +1084,7 @@ class TabController {
 
   updateViewBounds() {
     const tab = this.getActive();
-    if (!tab || this.visiblePage !== 'browser') return;
+    if (!tab || this.visiblePage !== 'browser' || this.viewsSuppressed) return;
     const x = Math.max(0, Math.round(this.viewport.x));
     const y = Math.max(0, Math.round(this.viewport.y));
     const width = Math.max(1, Math.round(this.viewport.width));
@@ -1102,6 +1102,12 @@ class TabController {
 
   hideAllViews() {
     for (const tab of this.tabs.values()) if (tab.viewAttached && tab.viewState !== 'parked') this.parkTabView(tab);
+  }
+
+  setViewsSuppressed(suppressed) {
+    this.viewsSuppressed = Boolean(suppressed);
+    if (this.viewsSuppressed) this.hideAllViews();
+    return this.viewsSuppressed;
   }
 
   canGoBackForTab(tab) {
@@ -1179,7 +1185,7 @@ class TabController {
   }
 
   bringViewToFront(tab = this.getActive()) {
-    if (!tab || this.overlayVisible) return false;
+    if (!tab || this.overlayVisible || this.viewsSuppressed) return false;
     for (const candidate of this.tabs.values()) {
       if (candidate !== tab && candidate.viewAttached) this.parkTabView(candidate);
     }

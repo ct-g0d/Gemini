@@ -1,4 +1,4 @@
-const { app, BrowserWindow, WebContentsView, ipcMain, session, shell, screen, safeStorage, dialog, nativeTheme } = require('electron');
+const { app, BrowserWindow, WebContentsView, ipcMain, session, shell, screen, safeStorage, dialog, nativeTheme, Tray, Menu, powerMonitor } = require('electron');
 const path = require('node:path');
 const fs = require('node:fs');
 
@@ -18,6 +18,47 @@ const { ExtensionManager } = require('./main/extension-manager.js');
 let appController = null;
 let normalDownloadManager = null;
 let privateDownloadManager = null;
+let appTray = null;
+
+const isHeadless = process.env.GEMINI_HEADLESS === '1';
+const stealthEnabled = !isHeadless || process.env.GEMINI_STEALTH_TEST === '1';
+const trayEnabled = !isHeadless || process.env.GEMINI_STEALTH_TEST === '1';
+const stealthCoverUrl = process.env.GEMINI_STEALTH_URL || undefined;
+
+function ensureAppTray() {
+  if (isHeadless || !trayEnabled || appTray) return appTray;
+  try {
+    appTray = new Tray(path.join(__dirname, 'assets/chatgpt.ico'));
+    appTray.setToolTip('ChatGPT');
+    appTray.setContextMenu(Menu.buildFromTemplate([
+      {
+        label: 'Open ChatGPT',
+        click: () => appController?.restoreFromTray?.(),
+      },
+      { type: 'separator' },
+      {
+        label: 'Quit ChatGPT',
+        click: () => {
+          if (appController) appController.quitting = true;
+          app.quit();
+        },
+      },
+    ]));
+    appTray.on('click', () => appController?.restoreFromTray?.());
+    appTray.on('double-click', () => appController?.restoreFromTray?.());
+  } catch {
+    appTray = null;
+  }
+  return appTray;
+}
+
+function destroyAppTray() {
+  if (!appTray) return;
+  try {
+    if (!appTray.isDestroyed?.()) appTray.destroy();
+  } catch {}
+  appTray = null;
+}
 
 // Cast/SSDP discovery opens inbound multicast sockets, which is what makes
 // Windows raise the firewall prompt for an unsigned portable app. Nothing in
@@ -193,6 +234,10 @@ function buildControllers() {
     screenModule: screen,
     runtimeProvider: () => runtimeInfo(appController),
     downloadManagers: { normal: normalDownloadManager, private: null },
+    stealthEnabled,
+    stealthCoverUrl,
+    trayEnabled,
+    onTrayHide: () => ensureAppTray(),
   });
   appController.storeNotice = loadResult.notice || null;
   // Popup windows are plain user-level BrowserWindows: no installation and no
@@ -314,7 +359,7 @@ if (!hasSingleInstanceLock) {
       if (targetWindow && targets.length) {
         targets.forEach((target, idx) => targetWindow.createTab(target, idx === 0));
       }
-      appController.activate();
+      appController.restoreFromTray();
     } else {
       secondInstancePending = true;
     }
@@ -324,6 +369,11 @@ if (!hasSingleInstanceLock) {
     app.userAgentFallback = browserUserAgent(app.userAgentFallback, process.versions.chrome);
     app.setAppUserModelId('com.chatgpt.browser');
     const controller = buildControllers();
+    ensureAppTray();
+    if (stealthEnabled && powerMonitor?.on) {
+      powerMonitor.on('lock-screen', () => controller.enterStealthCoverAll?.('lock-screen', { animate: false }));
+      powerMonitor.on('suspend', () => controller.enterStealthCoverAll?.('suspend', { animate: false }));
+    }
     const launchTargets = parseCommandLineTargets(process.argv);
     // Untrusted certificates never fail silently: the user decides per request.
     app.on('certificate-error', (event, webContents, url, error, certificate, callback) => {
@@ -375,14 +425,15 @@ if (!hasSingleInstanceLock) {
     });
     if (secondInstancePending) {
       secondInstancePending = false;
-      controller.activate();
+      controller.restoreFromTray();
     }
-    app.on('activate', () => controller.activate());
+    app.on('activate', () => controller.restoreFromTray());
   });
 }
 
 let quitStorageFlushed = false;
 app.on('before-quit', (event) => {
+  destroyAppTray();
   try {
     appController?.flush();
   } catch {
