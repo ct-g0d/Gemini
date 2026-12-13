@@ -1,4 +1,5 @@
 const { app, BrowserWindow, WebContentsView, ipcMain, session, shell, screen, safeStorage, dialog, nativeTheme, Tray, Menu, powerMonitor } = require('electron');
+const { execFile } = require('node:child_process');
 const path = require('node:path');
 const fs = require('node:fs');
 
@@ -123,6 +124,21 @@ function createBrowserWindow({ privateMode = false } = {}) {
       webSecurity: true,
     },
   });
+  if (process.platform === 'win32') {
+    const relaunchExe = process.env.PORTABLE_EXECUTABLE_FILE || process.execPath;
+    const iconPath = app.isPackaged
+      ? relaunchExe
+      : path.join(__dirname, 'assets/chatgpt.ico');
+    try {
+      window.setAppDetails?.({
+        appId: 'com.chatgpt.browser',
+        relaunchDisplayName: RUNTIME_APP_NAME,
+        relaunchCommand: `"${relaunchExe}"`,
+        appIconPath: iconPath,
+        appIconIndex: 0,
+      });
+    } catch {}
+  }
   return window;
 }
 
@@ -349,6 +365,28 @@ function parseCommandLineTargets(argv = [], cwd = process.cwd()) {
   return targets;
 }
 
+function registerWindowsAppUserModelId() {
+  if (process.platform !== 'win32' || isHeadless) return;
+  const regKey = 'HKCU\\Software\\Classes\\AppUserModelId\\com.chatgpt.browser';
+  const iconUri = app.isPackaged
+    ? `${process.env.PORTABLE_EXECUTABLE_FILE || process.execPath},0`
+    : path.join(__dirname, 'assets/chatgpt.ico');
+  const entries = [
+    ['DisplayName', RUNTIME_APP_NAME],
+    ['IconUri', iconUri],
+  ];
+  for (const [name, value] of entries) {
+    try {
+      execFile(
+        'reg.exe',
+        ['add', regKey, '/v', name, '/t', 'REG_SZ', '/d', value, '/f'],
+        { windowsHide: true },
+        () => {},
+      );
+    } catch {}
+  }
+}
+
 if (!hasSingleInstanceLock) {
   console.log('[ChatGPT] An existing instance owns the development lock; exiting this launcher.');
   app.quit();
@@ -369,6 +407,7 @@ if (!hasSingleInstanceLock) {
   app.whenReady().then(() => {
     app.userAgentFallback = browserUserAgent(app.userAgentFallback, process.versions.chrome);
     app.setAppUserModelId('com.chatgpt.browser');
+    registerWindowsAppUserModelId();
     const controller = buildControllers();
     ensureAppTray();
     if (stealthEnabled && powerMonitor?.on) {
