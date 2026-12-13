@@ -221,7 +221,7 @@ class AppController {
       onVisit: (tab, metadata) => this.recordVisit(controller, tab, metadata),
       onPrivateClose: (owner) => this.requestPrivateWindowClose(owner),
       onNormalClose: (owner) => this.requestNormalWindowClose(owner),
-      onState: (owner) => this.emitState(owner),
+      onState: (owner, options) => this.emitState(owner, options),
       onClosed: (owner) => this.removeWindow(owner, owner.closeSnapshot),
       onTabStateSaved: (tab, snapshot) => this.handleTabStateSaved(controller, tab, snapshot),
       stateProvider: (owner) => this.stateFor(owner),
@@ -894,8 +894,13 @@ class AppController {
     }
   }
 
-  emitState(controller) {
+  emitState(controller, { immediate = false } = {}) {
     if (!controller || controller.closed || !this.windows.has(controller.id)) return;
+    if (immediate) {
+      this.pendingStateControllers.delete(controller);
+      controller.shellWebContents?.send?.('app:state', controller.getState());
+      return;
+    }
     this.pendingStateControllers.add(controller);
     if (this.stateNotificationHandle !== null) return;
     const flush = () => {
@@ -1248,9 +1253,11 @@ class AppController {
     }
     if (!target) return this.activate();
     target.hiddenToTray = false;
+    target.prepareForTrayReveal?.();
     if (target.browserWindow.isMinimized?.()) target.browserWindow.restore?.();
     target.browserWindow.show?.();
     target.browserWindow.focus?.();
+    target.revealAfterPaint?.();
     return target;
   }
 
@@ -1269,9 +1276,13 @@ class AppController {
       }
     }
     if (!existing) return this.createWindow({ mode: 'normal' });
+    const needsStealthReveal = Boolean(existing.stealthEnabled && (existing.hiddenToTray || existing.browserWindow.isMinimized?.() || !existing.browserWindow.isVisible?.()));
+    existing.hiddenToTray = false;
+    if (needsStealthReveal) existing.prepareForTrayReveal?.();
     if (existing.browserWindow.isMinimized?.()) existing.browserWindow.restore?.();
     existing.browserWindow.show?.();
     existing.browserWindow.focus?.();
+    if (needsStealthReveal) existing.revealAfterPaint?.();
     return existing;
   }
 
