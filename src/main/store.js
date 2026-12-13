@@ -50,7 +50,7 @@ function transitionDownloadState(record, next, options = {}) {
 }
 
 const DEFAULT_SETTINGS = Object.freeze({
-  general: Object.freeze({ startup: 'new-tab', homepage: 'gemini-start-page', startupPages: Object.freeze([]), continueWhereLeftOff: false, language: 'system' }),
+  general: Object.freeze({ startup: 'new-tab', homepage: 'gemini-start-page', startupPages: Object.freeze([]), continueWhereLeftOff: true, language: 'system' }),
   appearance: Object.freeze({ theme: 'system', glass: 'automatic', bookmarkBar: 'new-tab-only', accentColor: '#ffffff', neutralColor: '#eef1f4', homeWallpaper: 'replica1-default' }),
   tabs: Object.freeze({ layout: 'horizontal', closeWindowWithLastTab: true, restoreRecentlyClosedLimit: 25 }),
   search: Object.freeze({ engine: 'Google', localSuggestions: true, remoteSuggestions: false }),

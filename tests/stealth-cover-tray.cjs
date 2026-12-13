@@ -7,6 +7,8 @@ const path = require('node:path');
 const { execFileSync, spawn } = require('node:child_process');
 
 const { AppController } = require('../src/main/app-controller.js');
+const { Store } = require('../src/main/store.js');
+const { restoreNormalSession } = require('../src/main/ipc.js');
 const {
   WindowController,
   STEALTH_BAR_HEIGHT,
@@ -292,6 +294,82 @@ function runUnitTests() {
   quitting = true;
   controller.close();
   assert.equal(controller.closed, true, 'quitting closes window cleanly');
+
+  // 4. Tray Quit saves all open tabs + cleanExit and fresh launch restores them under ChatGPT cover
+  const sessionDir = fs.mkdtempSync(path.join(os.tmpdir(), 'chatgpt-session-restore-'));
+  try {
+    const storePath = path.join(sessionDir, 'data.json');
+    const store1 = new Store({ filePath: storePath });
+    store1.load();
+    assert.equal(store1.getSettings().general.continueWhereLeftOff, true, 'tab restore enabled by default');
+
+    const fakeSession = {
+      defaultSession: {},
+      fromPartition: () => ({}),
+      getNormalSession: () => ({}),
+      acquirePrivateSession: () => ({}),
+      normalPartition: 'persist:main',
+      privatePartition: 'private-main',
+    };
+    const app1 = new AppController({
+      app: { quit() {} },
+      store: store1,
+      sessionManager: fakeSession,
+      createBrowserWindow: () => makeFakeBrowserWindow(),
+      createRemoteView: () => new MockView(),
+      normalizeUrl: (u) => u,
+      stealthEnabled: true,
+      trayEnabled: true,
+    });
+    const w1 = app1.createWindow({ mode: 'normal', ensureInitialTab: false });
+    w1.exitStealthCover('shortcut');
+    w1.createTab('https://example.com/first', true);
+    w1.createTab('https://example.com/second', true);
+    w1.hideToTray('close');
+    // Simulate Tray -> Quit ChatGPT (beginQuit before closing windows)
+    app1.beginQuit();
+    w1.close();
+    assert.equal(w1.closed, true, 'window closes on quit');
+
+    // Fresh store & AppController launch
+    const store2 = new Store({ filePath: storePath });
+    store2.load();
+    const saved = store2.getSessionRestore();
+    assert.equal(saved.cleanExit, true, 'clean quit marked cleanExit=true');
+    assert.deepEqual(
+      saved.windows[0].tabs.map((t) => t.url),
+      ['https://example.com/first', 'https://example.com/second'],
+      'all tabs saved across tray quit'
+    );
+
+    const app2 = new AppController({
+      app: { quit() {} },
+      store: store2,
+      sessionManager: fakeSession,
+      createBrowserWindow: () => makeFakeBrowserWindow(),
+      createRemoteView: () => new MockView(),
+      normalizeUrl: (u) => u,
+      stealthEnabled: true,
+      trayEnabled: true,
+    });
+    const w2 = app2.createWindow({ mode: 'normal', ensureInitialTab: false });
+    const restored = restoreNormalSession(app2, w2);
+    assert.equal(restored.restored, true, 'previous tabs restored automatically on reopen');
+    assert.deepEqual(
+      w2.tabs.getState().tabs.map((t) => t.url),
+      ['https://example.com/first', 'https://example.com/second'],
+      'restored tabs match pre-quit tabs'
+    );
+    assert.equal(w2.stealthCover, true, 'reopened app stays in ChatGPT cover while tabs restore underneath');
+    assert.equal(w2.tabs.getActive().view.visible, false, 'restored active tab stays hidden under ChatGPT cover');
+    w2.exitStealthCover('shortcut');
+    assert.equal(w2.tabs.getActive().url, 'https://example.com/second', 'active tab preserved after unlock');
+    assert.equal(w2.tabs.getActive().view.visible, true, 'restored active tab shown on unlock');
+    app2.beginQuit();
+    w2.close();
+  } finally {
+    try { fs.rmSync(sessionDir, { recursive: true, force: true }); } catch {}
+  }
 }
 
 function killChildProcess(child) {
