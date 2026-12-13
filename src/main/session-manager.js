@@ -34,14 +34,42 @@ function browserAcceptLanguages(preferred = []) {
 }
 
 function clientHintHeaders(userAgent = '', platform = process.platform) {
-  const majorMatch = /Chrome\/(\d+)/i.exec(String(userAgent || ''));
-  const major = majorMatch ? majorMatch[1] : String(process.versions?.chrome || '152').split('.')[0];
+  const chromeMatch = /Chrome\/(\d+(?:\.\d+){0,3})/i.exec(String(userAgent || ''));
+  const full = chromeMatch ? chromeMatch[1] : String(process.versions?.chrome || '144.0.0.0');
+  const major = full.split('.')[0];
   const platformName = platform === 'darwin' ? 'macOS' : platform === 'win32' ? 'Windows' : platform === 'linux' ? 'Linux' : 'Windows';
+  const fullVersion = full.split('.').length >= 4 ? full : `${full}.0.0.0`.split('.').slice(0, 4).join('.');
   return {
-    'Sec-CH-UA': `"Not?A_Brand";v="24", "Chromium";v="${major}"`,
+    'Sec-CH-UA': `"Not?A_Brand";v="99", "Google Chrome";v="${major}", "Chromium";v="${major}"`,
+    'Sec-CH-UA-Full-Version-List': `"Not?A_Brand";v="99.0.0.0", "Google Chrome";v="${fullVersion}", "Chromium";v="${fullVersion}"`,
     'Sec-CH-UA-Mobile': '?0',
     'Sec-CH-UA-Platform': `"${platformName}"`,
+    'Sec-CH-UA-Platform-Version': platform === 'win32' ? '"15.0.0"' : '""',
+    'Sec-CH-UA-Arch': '"x86"',
+    'Sec-CH-UA-Bitness': '"64"',
+    'Sec-CH-UA-Model': '""',
   };
+}
+
+// Google refuses to sign in an embedded Chromium when the request looks like stock Chrome,
+// but accepts it when the UA carries the runtime token. Keep the token for Google's auth
+// hosts only; everywhere else stays Chrome.
+const GOOGLE_AUTH_HOST = /(^|\.)(accounts\.google\.[a-z.]+|accounts\.youtube\.com)$/i;
+
+function isGoogleAuthUrl(url = '') {
+  try {
+    return GOOGLE_AUTH_HOST.test(new URL(url).hostname);
+  } catch {
+    return false;
+  }
+}
+
+function electronRuntimeUserAgent(userAgent = '', electronVersion = process.versions?.electron) {
+  const ua = String(userAgent || '').trim();
+  if (!ua || !electronVersion || /\bElectron\//i.test(ua)) return ua;
+  return /Safari\/537\.36/i.test(ua)
+    ? ua.replace(/Safari\/537\.36/i, `Electron/${electronVersion} Safari/537.36`)
+    : `${ua} Electron/${electronVersion}`;
 }
 
 class SessionManager {
@@ -88,19 +116,30 @@ class SessionManager {
     if (typeof targetSession.webRequest?.onBeforeSendHeaders === 'function' && !this.headerGuardedSessions.has(targetSession)) {
       this.headerGuardedSessions.add(targetSession);
       const hints = clientHintHeaders(ua);
+      const authUserAgent = electronRuntimeUserAgent(ua);
       targetSession.webRequest.onBeforeSendHeaders(
         { urls: ['https://*/*', 'http://localhost/*', 'http://127.0.0.1/*', 'http://[::1]/*'] },
         (details, callback) => {
           const requestHeaders = details?.requestHeaders ? { ...details.requestHeaders } : {};
-          const existingKeys = new Set(Object.keys(requestHeaders).map((k) => k.toLowerCase()));
-          let changed = false;
-          for (const [name, value] of Object.entries(hints)) {
-            if (!existingKeys.has(name.toLowerCase())) {
-              requestHeaders[name] = value;
-              changed = true;
+          if (isGoogleAuthUrl(details?.url)) {
+            for (const key of Object.keys(requestHeaders)) {
+              const lower = key.toLowerCase();
+              if (lower.startsWith('sec-ch-ua')) delete requestHeaders[key];
+              else if (lower === 'user-agent') requestHeaders[key] = authUserAgent;
             }
+            if (!Object.keys(requestHeaders).some((key) => key.toLowerCase() === 'user-agent')) {
+              requestHeaders['User-Agent'] = authUserAgent;
+            }
+            return callback({ requestHeaders });
           }
-          callback(changed ? { requestHeaders } : { cancel: false });
+          const hintNames = new Set(Object.keys(hints).map((name) => name.toLowerCase()));
+          for (const existing of Object.keys(requestHeaders)) {
+            if (hintNames.has(existing.toLowerCase())) delete requestHeaders[existing];
+          }
+          for (const [name, value] of Object.entries(hints)) {
+            requestHeaders[name] = value;
+          }
+          callback({ requestHeaders });
         },
       );
     }
