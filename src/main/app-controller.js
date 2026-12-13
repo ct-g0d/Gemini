@@ -201,7 +201,7 @@ class AppController {
       mode,
       sessionPartition,
       privateMode,
-      viewFactory: () => this.createRemoteView({ session: targetSession, sessionPartition, privateMode }),
+      viewFactory: (options = {}) => this.createRemoteView({ session: targetSession, sessionPartition, privateMode, stealthCover: Boolean(options?.stealthCover) }),
       normalizeUrl: this.normalizeUrl,
       newTabUrl: () => privateMode ? '' : this.extensions?.newTabUrl() || '',
       screenModule: this.screenModule,
