@@ -51,10 +51,11 @@ function clientHintHeaders(userAgent = '', platform = process.platform) {
   };
 }
 
-// Google refuses to sign in an embedded Chromium when the request looks like stock Chrome,
-// but accepts it when the UA carries the runtime token. Keep the token for Google's auth
-// hosts only; everywhere else stays Chrome.
+// Google's BotGuard rejects embedded Chromium when requests carry Chrome/Electron hints,
+// and Electron/ triggers WebLiteSignIn / JS errors. Presenting a platform-matched Firefox UA
+// without Sec-CH-UA headers strictly on Google auth hosts passes GlifWebSignIn.
 const GOOGLE_AUTH_HOST = /(^|\.)(accounts\.google\.[a-z.]+|accounts\.youtube\.com)$/i;
+const FIREFOX_AUTH_VERSION = '137.0';
 
 function isGoogleAuthUrl(url = '') {
   if (typeof url !== 'string' || !url.includes('accounts.')) return false;
@@ -65,12 +66,13 @@ function isGoogleAuthUrl(url = '') {
   }
 }
 
-function electronRuntimeUserAgent(userAgent = '', electronVersion = process.versions?.electron) {
-  const ua = String(userAgent || '').trim();
-  if (!ua || !electronVersion || /\bElectron\//i.test(ua)) return ua;
-  return /Safari\/537\.36/i.test(ua)
-    ? ua.replace(/Safari\/537\.36/i, `Electron/${electronVersion} Safari/537.36`)
-    : `${ua} Electron/${electronVersion}`;
+function googleAuthUserAgent(platform = process.platform) {
+  const osToken = platform === 'darwin'
+    ? 'Macintosh; Intel Mac OS X 10.15'
+    : platform === 'linux'
+      ? 'X11; Linux x86_64'
+      : 'Windows NT 10.0; Win64; x64';
+  return `Mozilla/5.0 (${osToken}; rv:${FIREFOX_AUTH_VERSION}) Gecko/20100101 Firefox/${FIREFOX_AUTH_VERSION}`;
 }
 
 class SessionManager {
@@ -119,7 +121,7 @@ class SessionManager {
       const hints = clientHintHeaders(ua);
       const hintEntries = Object.entries(hints);
       const hintNames = new Set(hintEntries.map(([name]) => name.toLowerCase()));
-      const authUserAgent = electronRuntimeUserAgent(ua);
+      const authUserAgent = googleAuthUserAgent();
       targetSession.webRequest.onBeforeSendHeaders(
         { urls: ['https://*/*', 'http://localhost/*', 'http://127.0.0.1/*', 'http://[::1]/*'] },
         (details, callback) => {

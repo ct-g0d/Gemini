@@ -41,7 +41,7 @@ function nowIso(now) {
 }
 
 function httpUrl(value) {
-  if (typeof value !== 'string' || value.length > 8192) return null;
+  if (typeof value !== 'string' || value.length > 32768) return null;
   try {
     const url = new URL(value.trim());
     if (url.protocol !== 'http:' && url.protocol !== 'https:') return null;
@@ -52,7 +52,26 @@ function httpUrl(value) {
 }
 
 function sourceDomain(value) {
-  try { return new URL(value).hostname || ''; } catch { return ''; }
+  if (typeof value !== 'string' || !value) return '';
+  try {
+    const parsed = new URL(value);
+    if (parsed.protocol === 'blob:') {
+      try { return new URL(parsed.pathname).hostname || ''; } catch { return ''; }
+    }
+    return parsed.hostname || '';
+  } catch {
+    return '';
+  }
+}
+
+function persistableDownloadUrl(value) {
+  if (typeof value !== 'string') return '';
+  const trimmed = value.trim();
+  if (/^data:/i.test(trimmed)) {
+    const comma = trimmed.indexOf(',');
+    if (comma !== -1) return `${trimmed.slice(0, Math.min(comma, 255))},`;
+  }
+  return trimmed;
 }
 
 function finiteBytes(value, fallback = 0) {
@@ -330,9 +349,10 @@ class DownloadManager {
       this.pendingRetries.delete(retryKey);
     }
     const timestamp = nowIso(this.now);
+    const rawItemUrl = typeof item.getURL === 'function' ? item.getURL() : '';
     const record = {
       id: this.crypto.randomUUID(),
-      url: url || (typeof item.getURL === 'function' ? item.getURL() : ''),
+      url: url || persistableDownloadUrl(rawItemUrl),
       filename,
       targetPath,
       startedAt: timestamp,

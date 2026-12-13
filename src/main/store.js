@@ -422,24 +422,56 @@ function normalizeHistoryEntry(entry, fallbackTime) {
 }
 
 function downloadDomain(value) {
-  try { return new URL(value).hostname || ''; } catch { return ''; }
+  if (typeof value !== 'string' || !value) return '';
+  try {
+    const parsed = new URL(value);
+    if (parsed.protocol === 'blob:') {
+      try { return new URL(parsed.pathname).hostname || ''; } catch { return ''; }
+    }
+    return parsed.hostname || '';
+  } catch {
+    return '';
+  }
 }
 
 const DOWNLOAD_URL_PROTOCOLS = new Set(['http:', 'https:', 'blob:', 'data:', 'file:']);
+const MAX_DOWNLOAD_HTTP_URL_LENGTH = 32768;
 
 function normalizeDownloadUrl(value) {
-  // Downloads often originate from blob:/data: URLs (generated exports,
-  // canvas saves) or file: URLs. Rejecting them here used to cancel the
-  // download while leaving the reserved empty placeholder on disk, with no
-  // record for the UI to show. Persist the URL as-is; retry stays gated on
-  // http(s) in DownloadManager.
+  // Downloads often originate from blob:/data: URLs (backup codes, generated
+  // exports, canvas saves), long signed http(s) URLs, or file: URLs.
+  // Rejecting them cancels the download in DownloadManager. For data: URLs of
+  // any size, persist only the media-type header ("data:<mediatype>,") so
+  // large exports never fail persistence and sensitive payloads (like 2FA
+  // backup codes) are never stored in plaintext in data.json.
   if (typeof value !== 'string') return null;
   const trimmed = value.trim();
-  if (!trimmed || trimmed.length > 8192) return null;
+  if (!trimmed) return null;
+  if (/^data:/i.test(trimmed)) {
+    const comma = trimmed.indexOf(',');
+    if (comma === -1) return null;
+    const header = trimmed.slice(0, comma);
+    if (/[\u0000-\u001f\u007f]/.test(header)) return null;
+    return `${header.slice(0, 255)},`;
+  }
+  if (trimmed.length > MAX_DOWNLOAD_HTTP_URL_LENGTH) {
+    try {
+      const parsed = new URL(trimmed);
+      if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+        const stripped = `${parsed.origin}${parsed.pathname}`.slice(0, 8192);
+        return normalizeHttpUrl(stripped);
+      }
+    } catch {}
+    return null;
+  }
   try {
     const parsed = new URL(trimmed);
-    if (parsed.protocol === 'http:' || parsed.protocol === 'https:') return normalizeHttpUrl(trimmed);
-    return DOWNLOAD_URL_PROTOCOLS.has(parsed.protocol) ? trimmed : null;
+    if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+      if (trimmed.length <= 8192) return normalizeHttpUrl(trimmed);
+      return parsed.href;
+    }
+    if (!DOWNLOAD_URL_PROTOCOLS.has(parsed.protocol) || trimmed.length > 8192) return null;
+    return trimmed;
   } catch {
     return null;
   }

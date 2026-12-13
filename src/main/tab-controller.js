@@ -102,6 +102,77 @@ function buildErrorPageHtml({ url, code, description }) {
 </html>`;
 }
 
+function buildCrashPageHtml({ url = '', reason = 'crashed', exitCode } = {}) {
+  const escape = (str) => String(str ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+  const detail = exitCode !== undefined && exitCode !== null ? `${reason} (exit ${exitCode})` : reason;
+  const reloadTarget = isBrowserUrl(url) ? url : '';
+  const reloadAction = reloadTarget ? `location.href=${JSON.stringify(reloadTarget)}` : 'location.reload()';
+  return `<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Page crashed</title>
+  <style>
+    :root { color-scheme: light dark; }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: #ffffff;
+      color: #202124;
+      display: flex;
+      justify-content: center;
+      padding: 14vh 24px 0;
+      line-height: 1.6;
+    }
+    @media (prefers-color-scheme: dark) {
+      body { background: #202124; color: #e8eaed; }
+      p, .code { color: #9aa0a6; }
+      .btn-primary { background: #8ab4f8; color: #202124; }
+    }
+    .container { max-width: 560px; width: 100%; }
+    .icon { width: 48px; height: 48px; margin-bottom: 20px; }
+    h1 { font-size: 22px; font-weight: 500; margin-bottom: 12px; }
+    p { font-size: 14px; color: #5f6368; margin-bottom: 14px; }
+    .url { font-weight: 500; color: inherit; word-break: break-all; }
+    .actions { margin-top: 22px; }
+    .btn-primary { background: #1a73e8; color: #ffffff; border: none; border-radius: 6px; padding: 9px 22px; font-size: 14px; font-weight: 500; cursor: pointer; }
+    .btn-primary:hover { opacity: 0.92; }
+    .code { margin-top: 28px; font-size: 12px; color: #5f6368; font-family: monospace; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <svg class="icon" viewBox="0 0 48 48" fill="none">
+      <circle cx="24" cy="24" r="22" stroke="#ea4335" stroke-width="3" fill="none"/>
+      <path d="M24 13v14" stroke="#ea4335" stroke-width="3" stroke-linecap="round"/>
+      <circle cx="24" cy="33" r="2" fill="#ea4335"/>
+    </svg>
+    <h1>Aw, Snap!</h1>
+    <p>Something went wrong while displaying ${reloadTarget ? `<span class="url">${escape(reloadTarget)}</span>` : 'this webpage'}.</p>
+    <div class="actions">
+      <button class="btn-primary" onclick="${escape(reloadAction)}">Reload</button>
+    </div>
+    <div class="code">RENDERER_GONE: ${escape(detail)}</div>
+  </div>
+</body>
+</html>`;
+}
+
+function isValidHistorySnapshot(snapshot) {
+  return Boolean(
+    snapshot
+    && Array.isArray(snapshot.entries)
+    && snapshot.entries.length > 0
+    && Number.isInteger(snapshot.index)
+    && snapshot.index >= 0
+    && snapshot.index < snapshot.entries.length
+  );
+}
+
 function navigationApi(webContents) {
   try {
     return webContents?.navigationHistory || webContents;
@@ -823,13 +894,16 @@ class TabController {
     tab.failed = false;
     tab.errorPage = false;
     let restored = false;
-    try {
-      const history = navigationApi(webContents);
-      if (typeof history?.restore === 'function') {
-        await history.restore({ entries: snapshot.entries, index: snapshot.index });
-        restored = true;
-      }
-    } catch {}
+    if (isValidHistorySnapshot(snapshot)) {
+      try {
+        const history = navigationApi(webContents);
+        if (typeof history?.restore === 'function') {
+          await history.restore({ entries: snapshot.entries, index: snapshot.index });
+          const restoredUrl = safeCall(webContents, 'getURL');
+          if (restoredUrl !== '') restored = true;
+        }
+      } catch {}
+    }
     if (!restored && tab.url) {
       try { await Promise.resolve(webContents.loadURL?.(tab.url)); } catch {}
     }
@@ -864,62 +938,102 @@ class TabController {
     return true;
   }
 
-  async recoverCrashedTab(tab) {
+  renderCrashPage(tab, { reason = 'crashed', exitCode } = {}) {
     if (!tab || tab.destroyed || tab.localPage) return false;
-    const savedState = tab.savedState || {
-      url: tab.url,
-      title: tab.title,
-      favicon: tab.favicon,
-      navigationHistory: null,
-      zoomFactor: tab.zoomFactor || 1,
-    };
+    const targetUrl = tab.url || tab.savedState?.url || '';
     this.teardownDeadTabView(tab);
-    tab.crashed = false;
+    tab.crashed = true;
+    tab.errorPage = true;
+    tab.failed = false;
+    tab.loading = false;
     tab.unresponsive = false;
     tab.unresponsiveSince = null;
-    tab.failed = false;
-    tab.errorPage = false;
-    tab.loadError = null;
-    tab.loading = Boolean(savedState.url || tab.url);
-    tab.url = savedState.url || tab.url;
-    tab.title = savedState.title || tab.title;
-    tab.favicon = savedState.favicon || tab.favicon;
-
+    tab.title = 'Page crashed';
+    tab.loadError = {
+      code: 'RENDERER_GONE',
+      description: `The page renderer stopped unexpectedly (${reason}).`,
+      reason,
+      exitCode,
+    };
     const view = this.ensureTabView(tab);
     if (!view) return false;
-    const webContents = view.webContents;
-
-    let restoredHistory = false;
-    if (savedState.navigationHistory && typeof webContents?.navigationHistory?.restore === 'function') {
-      try {
-        const result = await webContents.navigationHistory.restore(savedState.navigationHistory);
-        if (result !== false) restoredHistory = true;
-      } catch (err) {
-        console.warn(`[tab-controller] Failed to restore navigation history for tab ${tab.id}:`, err);
-      }
-    }
-
-    if (!restoredHistory && tab.url) {
-      try {
-        await Promise.resolve(webContents?.loadURL?.(tab.url));
-      } catch (err) {
-        console.warn(`[tab-controller] Failed to reload crashed tab ${tab.id}:`, err);
-      }
-    }
-
-    if (savedState.zoomFactor && savedState.zoomFactor !== 1) {
-      try { webContents?.setZoomFactor?.(savedState.zoomFactor); } catch {}
-    }
-
+    try {
+      const crashHtml = buildCrashPageHtml({ url: targetUrl, reason, exitCode });
+      Promise.resolve(safeCall(view.webContents, 'loadURL', `data:text/html;charset=utf-8,${encodeURIComponent(crashHtml)}`)).catch(() => {});
+    } catch {}
     if (this._activeTabId === tab.id && this.tabs.get(tab.id) === tab && !tab.destroyed) {
-      this.showActiveBrowser({ focus: true });
+      this.showActiveBrowser({ focus: false });
     }
-    this.notify();
+    this.deferNotify({
+      tabId: tab.id,
+      patch: { loading: false, crashed: true, unresponsive: false, failed: false, loadError: tab.loadError, title: tab.title },
+      priority: 'critical',
+    });
     return true;
   }
 
+  async recoverCrashedTab(tab) {
+    if (!tab || tab.destroyed || tab.localPage || tab.recoverInFlight) return false;
+    tab.recoverInFlight = true;
+    try {
+      const savedState = tab.savedState || {
+        url: tab.url,
+        title: tab.title === 'Page crashed' ? (tab.url || 'New tab') : tab.title,
+        favicon: tab.favicon,
+        navigationHistory: null,
+        zoomFactor: tab.zoomFactor || 1,
+      };
+      this.teardownDeadTabView(tab);
+      tab.crashed = false;
+      tab.unresponsive = false;
+      tab.unresponsiveSince = null;
+      tab.failed = false;
+      tab.errorPage = false;
+      tab.loadError = null;
+      tab.loading = Boolean(savedState.url || tab.url);
+      tab.url = savedState.url || tab.url;
+      tab.title = (savedState.title && savedState.title !== 'Page crashed') ? savedState.title : (tab.url || 'New tab');
+      tab.favicon = savedState.favicon || tab.favicon;
+
+      const view = this.ensureTabView(tab);
+      if (!view) return false;
+      const webContents = view.webContents;
+
+      let restoredHistory = false;
+      if (isValidHistorySnapshot(savedState.navigationHistory) && typeof webContents?.navigationHistory?.restore === 'function') {
+        try {
+          const result = await webContents.navigationHistory.restore(savedState.navigationHistory);
+          const restoredUrl = safeCall(webContents, 'getURL');
+          if (result !== false && restoredUrl !== '') restoredHistory = true;
+        } catch (err) {
+          console.warn(`[tab-controller] Failed to restore navigation history for tab ${tab.id}:`, err);
+        }
+      }
+
+      if (!restoredHistory && tab.url) {
+        try {
+          await Promise.resolve(webContents?.loadURL?.(tab.url));
+        } catch (err) {
+          console.warn(`[tab-controller] Failed to reload crashed tab ${tab.id}:`, err);
+        }
+      }
+
+      if (savedState.zoomFactor && savedState.zoomFactor !== 1) {
+        try { webContents?.setZoomFactor?.(savedState.zoomFactor); } catch {}
+      }
+
+      if (this._activeTabId === tab.id && this.tabs.get(tab.id) === tab && !tab.destroyed) {
+        this.showActiveBrowser({ focus: true });
+      }
+      this.notify();
+      return true;
+    } finally {
+      tab.recoverInFlight = false;
+    }
+  }
+
   autoSaveTabState(tab, { includeHistory = true } = {}) {
-    if (!tab || tab.destroyed || tab.localPage) return null;
+    if (!tab || tab.destroyed || tab.localPage || tab.crashed || tab.errorPage || tab.failed) return null;
     const prev = tab.savedState;
     const history = includeHistory ? this.navigationHistorySnapshot(tab) : (prev?.navigationHistory || null);
     const snapshot = {
@@ -1348,7 +1462,14 @@ class TabController {
     if (view) {
       this.attachTabEvents(tab);
       this.applyZoom(tab);
-      if (url && !localPage) Promise.resolve(safeCall(view.webContents, 'loadURL', url)).catch(() => {});
+      if (url && !localPage) {
+        const loadOptions = typeof options.httpReferrer === 'string' && options.httpReferrer
+          ? { httpReferrer: options.httpReferrer }
+          : undefined;
+        Promise.resolve(loadOptions
+          ? safeCall(view.webContents, 'loadURL', url, loadOptions)
+          : safeCall(view.webContents, 'loadURL', url)).catch(() => {});
+      }
     }
     if (activate || (!this._activeTabId && !deferView)) {
       const previous = this.getActive();
@@ -1377,7 +1498,7 @@ class TabController {
   ensureTabView(tab) {
     if (!tab || tab.destroyed) return null;
     if (tab.view) {
-      if (tab.crashed || safeCall(tab.view?.webContents, 'isCrashed') || safeCall(tab.view?.webContents, 'isDestroyed')) {
+      if ((tab.crashed && !tab.errorPage) || safeCall(tab.view?.webContents, 'isCrashed') || safeCall(tab.view?.webContents, 'isDestroyed')) {
         this.teardownDeadTabView(tab);
       } else {
         return tab.view;
@@ -1537,6 +1658,7 @@ class TabController {
           priority: 'loading',
         });
       } else {
+        tab.crashCount = 0;
         this.syncTabNavigation(tab, undefined, { defer: true, priority: 'loading' });
         try {
           if (tab.view && !tab.localPage && !tab.pageFaviconResolved) {
@@ -1663,6 +1785,8 @@ class TabController {
               this.recoverCrashedTab(tab);
             }
           }, 400);
+        } else {
+          this.renderCrashPage(tab, { reason, exitCode });
         }
       }
     });
@@ -1798,7 +1922,8 @@ class TabController {
         return this.activateTab(id, { focus });
       }).catch(() => false);
     }
-    if (tab.crashed || safeCall(tab.view?.webContents, 'isCrashed') || safeCall(tab.view?.webContents, 'isDestroyed')) {
+    const viewDead = safeCall(tab.view?.webContents, 'isCrashed') || safeCall(tab.view?.webContents, 'isDestroyed');
+    if ((tab.crashed && !tab.errorPage) || viewDead) {
       this._activeTabId = id;
       for (const item of this.tabs.values()) item.selected = item.id === id;
       this._selectionAnchorId = id;
@@ -2172,6 +2297,8 @@ class TabController {
     const tab = this.getActive();
     if (!tab || tab.localPage) return false;
     if (tab.crashed || !tab.view?.webContents || safeCall(tab.view?.webContents, 'isCrashed') || safeCall(tab.view?.webContents, 'isDestroyed')) {
+      tab.crashCount = 0;
+      tab.lastCrashAt = 0;
       return this.recoverCrashedTab(tab);
     }
     const webContents = tab?.view?.webContents;
@@ -2439,13 +2566,14 @@ class TabController {
     if (!Array.isArray(entries)) return null;
     const activeIndex = safeCall(navigationHistory, 'getActiveIndex');
     const safeEntries = entries.filter((entry) => isHttpUrl(entry?.url)).map((entry) => ({ ...entry }));
+    if (!safeEntries.length) return null;
     const activeEntry = Number.isInteger(activeIndex) ? entries[activeIndex] : null;
     const activeSafeIndex = activeEntry
       ? safeEntries.findIndex((entry) => entry.url === activeEntry.url && entry.title === activeEntry.title)
       : -1;
     return {
       entries: safeEntries,
-      index: activeSafeIndex >= 0 ? activeSafeIndex : Math.max(0, safeEntries.length - 1),
+      index: activeSafeIndex >= 0 ? activeSafeIndex : safeEntries.length - 1,
     };
   }
 
