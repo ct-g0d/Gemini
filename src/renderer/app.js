@@ -81,6 +81,11 @@ let lastWindowInactive = null;
 let lastMaximized = null;
 let lastStealthCover = null;
 let stealthTransitionTimer = null;
+if (api.startsInStealth && !api.isOverlay) {
+  lastStealthCover = true;
+  document.body.classList.add('stealth-cover');
+  if (stealthBar) stealthBar.hidden = false;
+}
 let lastSurfaceVisibility = '';
 let lastShowBookmarkBar = null;
 let lastNavigationControlSignature = '';

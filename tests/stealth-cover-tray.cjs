@@ -132,7 +132,26 @@ function runUnitTests() {
   assert.equal(isStealthUnlockInput({ type: 'keyDown', control: true, key: 'c' }), false);
   assert.equal(isStealthUnlockInput({ type: 'keyDown', alt: true, key: 'Tab' }), false);
 
-  // 2. Blur -> stealth cover with blur effect, stays locked on refocus, unlocks on Ctrl+Alt / Ctrl+Win
+  // 2. Fresh startup with startInStealthCover=true starts directly in ChatGPT cover
+  const startupWin = makeFakeBrowserWindow();
+  const startupCtrl = new WindowController({
+    id: 'w-start',
+    browserWindow: startupWin,
+    viewFactory: () => new MockView(),
+    normalizeUrl: (u) => u,
+    stealthEnabled: true,
+    startInStealthCover: true,
+    stealthCoverUrl: 'https://chatgpt.com/',
+  });
+  assert.equal(startupCtrl.stealthCover, true, 'starts directly in ChatGPT stealth cover on launch');
+  assert.equal(startupCtrl.stealthCoverView.visible, true, 'cover view mounted immediately on startup');
+  startupCtrl.createTab('https://example.com', true);
+  assert.equal(startupCtrl.tabs.getActive().view.visible, false, 'restored startup tab stays hidden underneath ChatGPT cover');
+  startupCtrl.exitStealthCover('shortcut');
+  assert.equal(startupCtrl.stealthCover, false, 'unlock reveals restored startup tab');
+  assert.equal(startupCtrl.tabs.getActive().view.visible, true);
+
+  // 3. Blur -> stealth cover with blur effect, stays locked on refocus, unlocks on Ctrl+Alt / Ctrl+Win
   let quitting = false;
   const trayHides = [];
   const win = makeFakeBrowserWindow();
@@ -299,6 +318,7 @@ app.whenReady().then(async () => {
     show: false,
     webPreferences: {
       preload: ${JSON.stringify(path.join(repoRoot, 'src/preload.js'))},
+      additionalArguments: ['--gemini-stealth-start'],
       nodeIntegration: false,
       contextIsolation: true,
       sandbox: true,
@@ -331,6 +351,24 @@ app.whenReady().then(async () => {
   await new Promise((r) => winCtrl.browserWindow.webContents.once('did-finish-load', r));
   winCtrl.createTab(${JSON.stringify(`${baseUrl}/work`)}, true);
   await new Promise((r) => setTimeout(r, 700));
+
+  // Verify app starts directly in ChatGPT stealth cover on launch (no browser chrome shown)
+  const startupUi = await winCtrl.browserWindow.webContents.executeJavaScript(\`(() => ({
+    stealthClass: document.body.classList.contains('stealth-cover'),
+    headerDisplay: getComputedStyle(document.querySelector('header')).display,
+    barHidden: document.querySelector('#stealth-bar').hidden,
+    barHeight: Math.round(document.querySelector('#stealth-bar').getBoundingClientRect().height),
+  }))()\`);
+  assert.equal(startupUi.stealthClass, true, 'starts in stealth-cover on app launch');
+  assert.equal(startupUi.headerDisplay, 'none', 'browser chrome hidden on app launch');
+  assert.equal(startupUi.barHidden, false, 'stealth bar visible on app launch');
+  assert.equal(startupUi.barHeight, 32, 'stealth bar is 32px on launch');
+  const startupCoverTitle = await winCtrl.stealthCoverView.webContents.executeJavaScript('document.title');
+  assert.equal(startupCoverTitle, 'ChatGPT', 'ChatGPT cover loaded immediately on launch');
+
+  // Unlock with Ctrl+Alt to inspect normal browser UI + Windows caption buttons
+  winCtrl.exitStealthCover('shortcut');
+  await new Promise((r) => setTimeout(r, 250));
 
   // Verify Windows-style window controls on the top right (no macOS traffic lights)
   const normalUi = await winCtrl.browserWindow.webContents.executeJavaScript(\`(() => {
