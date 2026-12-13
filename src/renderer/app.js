@@ -92,6 +92,11 @@ let lastNavigationControlSignature = '';
 let lastProgressSignature = '';
 let wasRemoteLoading = false;
 let lastRouteSignature = '';
+let lastFavoriteControlSignature = '';
+let lastBookmarksRevision = null;
+let favoriteUrlSet = new Set();
+let favoriteUrlSetRevision = null;
+let lastDownloadUiSignature = '';
 function tabSignatures(state) {
   let ids = '';
   let pinned = '';
@@ -163,6 +168,9 @@ function updateDownloadButton(state) {
   const btn = ensureDownloadRing();
   if (!btn) return;
   const downloads = Array.isArray(state?.downloads) ? state.downloads : [];
+  if (!downloads.length && dlSeenInit && !dlHadActive && !dlAttention && state?.visiblePage !== 'downloads') {
+    if (lastDownloadUiSignature === 'idle') return;
+  }
   let activeCount = 0;
   const terminalIds = new Set();
   let hasPaused = false;
@@ -210,11 +218,17 @@ function updateDownloadButton(state) {
     dlHadActive = false;
   }
   const progress = determinate && total > 0 ? Math.min(1, Math.max(0, received / total)) : 0;
+  const attentionVisible = dlAttention && activeCount === 0 && !pausedOnly;
+  const dlSig = activeCount === 0 && !pausedOnly && !attentionVisible
+    ? 'idle'
+    : `${activeCount}|${pausedOnly ? 1 : 0}|${attentionVisible ? 1 : 0}|${determinate ? 1 : 0}|${Math.round(progress * 200)}`;
+  if (dlSig === lastDownloadUiSignature) return;
+  lastDownloadUiSignature = dlSig;
   btn.classList.toggle('dl-active', activeCount > 0);
   btn.classList.toggle('dl-paused', pausedOnly);
-  btn.classList.toggle('dl-attention', dlAttention && activeCount === 0 && !pausedOnly);
+  btn.classList.toggle('dl-attention', attentionVisible);
   btn.classList.toggle('dl-indeterminate', activeCount > 0 && !determinate);
-  const bar = btn.querySelector('.dl-bar');
+  const bar = btn._dlBar || (btn._dlBar = btn.querySelector('.dl-bar'));
   if (bar) {
     const circumference = 81.68;
     bar.style.strokeDashoffset = activeCount > 0 && determinate
@@ -545,11 +559,16 @@ function keepSelectedVisible() {
   else if (rightEdge > strip.right) tabs.scrollLeft = deviceSnap(tabs.scrollLeft + (rightEdge - strip.right));
 }
 // CSS layout quantizes fractional widths; align actual edges instead of
-// ideal accumulated widths, including fractional scrolling.
+// ideal accumulated widths, including fractional scrolling. Batch reads
+// before writes so we never interleave forced synchronous reflows per tab.
 function alignTabDividers() {
+  const measurements = [];
   for (const node of tabs.children) {
     if (!node.classList?.contains('tab')) continue;
-    const right = node.getBoundingClientRect().right;
+    measurements.push([node, node.getBoundingClientRect().right]);
+  }
+  for (let index = 0; index < measurements.length; index += 1) {
+    const [node, right] = measurements[index];
     const offset = `${deviceSnap(right) - right}px`;
     if (node.style.getPropertyValue('--tab-divider-offset') !== offset) node.style.setProperty('--tab-divider-offset', offset);
   }
@@ -802,16 +821,22 @@ function render(state) {
       routesButton.title = meta ? `连接路由：${meta.label}` : '连接路由：自定义代理';
     }
   }
-  let favoriteSaved = false;
-  for (const item of state.favorites || []) {
-    if (item.url === active?.url) {
-      favoriteSaved = true;
-      break;
-    }
+  const hasBookmarkRev = Number.isFinite(state.bookmarkRevision);
+  if (!hasBookmarkRev || state.bookmarkRevision !== favoriteUrlSetRevision) {
+    favoriteUrlSet = new Set();
+    for (const item of state.favorites || []) if (item?.url) favoriteUrlSet.add(item.url);
+    favoriteUrlSetRevision = hasBookmarkRev ? state.bookmarkRevision : null;
   }
-  favoriteButton.classList.toggle('saved', favoriteSaved);
-  favoriteButton.disabled = !/^https?:/.test(active?.url || '');
-  siteInfoIcon.className = `icon ${active?.url ? 'tune' : 'search'}`;
+  const favoriteSaved = Boolean(active?.url && favoriteUrlSet.has(active.url));
+  const favoriteDisabled = !/^https?:/.test(active?.url || '');
+  const siteIconKind = active?.url ? 'tune' : 'search';
+  const favoriteControlSignature = `${favoriteSaved ? 1 : 0}|${favoriteDisabled ? 1 : 0}|${siteIconKind}`;
+  if (favoriteControlSignature !== lastFavoriteControlSignature) {
+    lastFavoriteControlSignature = favoriteControlSignature;
+    favoriteButton.classList.toggle('saved', favoriteSaved);
+    favoriteButton.disabled = favoriteDisabled;
+    siteInfoIcon.className = `icon ${siteIconKind}`;
+  }
   const fullscreen = state.fullscreen === true;
   if (fullscreen !== lastFullscreen) {
     lastFullscreen = fullscreen;
@@ -863,6 +888,8 @@ function render(state) {
 }
 function renderBookmarks(state) {
   const bar = bookmarkBar;
+  const hasRevision = Number.isFinite(state?.bookmarkRevision);
+  if (hasRevision && state.bookmarkRevision === lastBookmarksRevision && bar.dataset.signature) return;
   const bookmarks = [];
   const signatureRows = [];
   for (const item of state.bookmarks || []) {
@@ -871,6 +898,7 @@ function renderBookmarks(state) {
     signatureRows.push([item.id, item.type, item.title, item.url, item.favicon, item.index]);
   }
   const signature = JSON.stringify(signatureRows);
+  if (hasRevision) lastBookmarksRevision = state.bookmarkRevision;
   if (bar.dataset.signature === signature) return;
   bar.dataset.signature = signature;
   bar.replaceChildren();

@@ -20,6 +20,7 @@ test('package.json preserves ChatGPT executable and identity metadata', () => {
   assert.equal(pkg.build.portable.artifactName, 'ChatGPT.exe');
   assert.equal(fs.existsSync(path.join(ROOT, 'scripts', 'after-sign.cjs')), true);
   assert.equal(fs.existsSync(path.join(ROOT, 'scripts', 'build-dist.mjs')), true);
+  assert.equal(fs.existsSync(path.join(ROOT, 'scripts', 'portable-cached.nsi')), true);
 });
 
 test('src/main.js preserves ChatGPT runtime lock and AppData persistence contracts', () => {

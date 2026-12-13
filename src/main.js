@@ -65,7 +65,7 @@ function destroyAppTray() {
 // Windows raise the firewall prompt for an unsigned portable app. Nothing in
 // ChatGPT uses Cast, so the whole subsystem stays off. Must run before ready.
 app.commandLine.appendSwitch('disable-features', 'MediaRouter');
-app.commandLine.appendSwitch('enable-features', 'SpareRendererForSitePerProcess');
+app.commandLine.appendSwitch('enable-features', 'SpareRendererForSitePerProcess,BackForwardCache,ParallelDownloading');
 
 // GPU raster/zero-copy are left to Chromium's per-GPU defaults: forcing them
 // on Windows causes flicker, stale frames and GPU process crashes on some drivers.
@@ -180,7 +180,7 @@ function buildControllers() {
   const loadResult = store.load();
   preferDarkSurface = () => {
     try {
-      const theme = store.getSettings?.()?.appearance?.theme || 'system';
+      const theme = (store.getSettingsRaw?.() || store.getSettings?.())?.appearance?.theme || 'system';
       return theme === 'dark' || (theme === 'system' && Boolean(nativeTheme?.shouldUseDarkColors));
     } catch {
       return Boolean(nativeTheme?.shouldUseDarkColors);
@@ -204,7 +204,7 @@ function buildControllers() {
     acceptLanguagesProvider: () => browserAcceptLanguages(app.getPreferredSystemLanguages?.()),
     proxySettingsProvider: () => {
       try {
-        return store.getSettings?.()?.privacy || {};
+        return (store.getSettingsRaw?.() || store.getSettings?.())?.privacy || {};
       } catch {
         return {};
       }
@@ -407,7 +407,8 @@ if (!hasSingleInstanceLock) {
   app.whenReady().then(() => {
     app.userAgentFallback = browserUserAgent(app.userAgentFallback, process.versions.chrome);
     app.setAppUserModelId('com.chatgpt.browser');
-    registerWindowsAppUserModelId();
+    const aumidTimer = setTimeout(() => registerWindowsAppUserModelId(), 3000);
+    aumidTimer.unref?.();
     const controller = buildControllers();
     ensureAppTray();
     if (stealthEnabled && powerMonitor?.on) {

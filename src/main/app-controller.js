@@ -84,6 +84,7 @@ class AppController {
     this.recentlyClosedWindowLimit = 10;
     this.quitting = false;
     this.sessionSavedForQuit = false;
+    this.sessionSaveTimer = null;
     this.stealthEnabled = Boolean(stealthEnabled);
     this.stealthCoverUrl = stealthCoverUrl;
     this.trayEnabled = Boolean(trayEnabled);
@@ -98,11 +99,26 @@ class AppController {
 
   handleTabStateSaved(controller, tab, snapshot) {
     if (!controller.privateMode) {
-      this.saveSession();
+      if (tab === null && snapshot === null) this.saveSession({ force: true });
+      else this.scheduleSessionSave();
     }
   }
 
+  scheduleSessionSave(delayMs = 1500) {
+    if (this.sessionSavedForQuit || typeof this.store?.setSessionRestore !== 'function') return;
+    if (this.sessionSaveTimer) return;
+    this.sessionSaveTimer = setTimeout(() => {
+      this.sessionSaveTimer = null;
+      this.saveSession();
+    }, Math.max(0, delayMs));
+    this.sessionSaveTimer.unref?.();
+  }
+
   saveSession({ force = false } = {}) {
+    if (this.sessionSaveTimer) {
+      clearTimeout(this.sessionSaveTimer);
+      this.sessionSaveTimer = null;
+    }
     if (typeof this.store?.setSessionRestore !== 'function') return null;
     if (this.sessionSavedForQuit && !force) return null;
     const windows = [];
@@ -149,7 +165,7 @@ class AppController {
     const windowId = this.idFactory();
     const browserWindow = this.createBrowserWindow({ mode, privateMode });
     const sessionPartition = privateMode ? this.sessionManager.privatePartition : this.sessionManager.normalPartition;
-    const settings = this.store.getSettings?.() || {};
+    const settings = this.store.getSettingsRaw?.() || this.store.getSettings?.() || {};
     const overlayController = new OverlayController({
       ownerId: windowId,
       container: browserWindow.contentView,
@@ -174,7 +190,7 @@ class AppController {
       },
       onVisibilityChange: () => {},
       getSurfaceState: () => controller?.getSurfaceState?.() || null,
-      getLocale: () => this.store.getSettings?.()?.general?.language || 'system',
+      getLocale: () => (this.store.getSettingsRaw?.() || this.store.getSettings?.())?.general?.language || 'system',
       onState: () => {
         if (controller) this.emitState(controller);
       },
@@ -228,7 +244,12 @@ class AppController {
     browserWindow.on?.('enter-full-screen', () => this.emitState(controller));
     browserWindow.on?.('leave-full-screen', () => this.emitState(controller));
     browserWindow.webContents.once?.('did-finish-load', () => {
-      controller.overlay?.warmUp?.();
+      // Defer background overlay renderer prewarm until after initial paint and page load settle.
+      // overlay.show() still loads on demand immediately if triggered earlier.
+      const overlayWarmTimer = setTimeout(() => {
+        if (!controller.closed) controller.overlay?.warmUp?.();
+      }, 2500);
+      overlayWarmTimer.unref?.();
       if (ensureInitialTab && !controller.tabs.getActive()) controller.createTab('', true);
       if (this.stealthEnabled && !privateMode) controller.scheduleStealthPrewarm?.();
       this.emitState(controller);
@@ -855,6 +876,7 @@ class AppController {
     return {
       favorites: controller.privateMode ? [] : favorites,
       bookmarks,
+      bookmarkRevision,
       history,
       recentlyClosedWindows: controller.privateMode ? [] : this.getRecentlyClosedWindows(),
       downloads,
@@ -984,12 +1006,17 @@ class AppController {
     const controller = this.createWindow({ mode: 'normal', ensureInitialTab: false });
     if (!controller || controller.closed) return false;
     const tabController = controller.tabs;
-    for (const tab of snapshot.tabs || []) tabController.createTab(tab.url, false, {
+    const snapshotTabs = snapshot.tabs || [];
+    const activeTabId = snapshot.activeTabId && snapshotTabs.some((tab) => tab.id === snapshot.activeTabId)
+      ? snapshot.activeTabId
+      : snapshotTabs[0]?.id || null;
+    for (const tab of snapshotTabs) tabController.createTab(tab.url, false, {
       id: tab.id,
       title: tab.title,
       favicon: tab.favicon,
       pinned: tab.pinned,
       groupId: tab.groupId,
+      lazy: tab.id !== activeTabId,
     });
     for (const group of snapshot.groups || []) {
       const tabIds = (snapshot.tabs || []).filter((tab) => tab.groupId === group.id && !tab.pinned).map((tab) => tab.id).filter((tabId) => tabController.has(tabId));
@@ -1274,6 +1301,8 @@ class AppController {
     this.stateNotificationHandle = null;
     this.stateNotificationCancel = null;
     this.pendingStateControllers.clear();
+    if (this.sessionSaveTimer) clearTimeout(this.sessionSaveTimer);
+    this.sessionSaveTimer = null;
     if (this.historyMaintenanceTimer) clearInterval(this.historyMaintenanceTimer);
     this.historyMaintenanceTimer = null;
     if (this.tabSleepTimer) clearInterval(this.tabSleepTimer);
