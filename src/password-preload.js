@@ -1,4 +1,52 @@
-const { ipcRenderer } = require('electron');
+const { ipcRenderer, contextBridge } = require('electron');
+
+// Present a Chrome-consistent userAgentData to pages (Google sign-in checks it against Sec-CH-UA).
+try {
+  const chrome = process.versions.chrome || '144.0.0.0';
+  const parts = chrome.split('.');
+  while (parts.length < 4) parts.push('0');
+  const full = parts.slice(0, 4).join('.');
+  const major = full.split('.')[0];
+  const brands = [
+    { brand: 'Not?A_Brand', version: '99' },
+    { brand: 'Google Chrome', version: major },
+    { brand: 'Chromium', version: major },
+  ];
+  const fullVersionList = [
+    { brand: 'Not?A_Brand', version: '99.0.0.0' },
+    { brand: 'Google Chrome', version: full },
+    { brand: 'Chromium', version: full },
+  ];
+  contextBridge.executeInMainWorld({
+    func: (brandsArg, fullListArg, fullVersion) => {
+      try {
+        const data = {
+          brands: brandsArg,
+          mobile: false,
+          platform: 'Windows',
+          getHighEntropyValues: async (hints) => {
+            const out = { brands: brandsArg, mobile: false, platform: 'Windows' };
+            const asked = Array.isArray(hints) ? hints : [];
+            if (asked.includes('platformVersion')) out.platformVersion = '15.0.0';
+            if (asked.includes('architecture')) out.architecture = 'x86';
+            if (asked.includes('bitness')) out.bitness = '64';
+            if (asked.includes('model')) out.model = '';
+            if (asked.includes('uaFullVersion')) out.uaFullVersion = fullVersion;
+            if (asked.includes('fullVersionList')) out.fullVersionList = fullListArg;
+            if (asked.includes('wow64')) out.wow64 = false;
+            return out;
+          },
+          toJSON: () => ({ brands: brandsArg, mobile: false, platform: 'Windows' }),
+        };
+        Object.defineProperty(Navigator.prototype, 'userAgentData', {
+          get: () => data,
+          configurable: true,
+        });
+      } catch {}
+    },
+    args: [brands, fullVersionList, full],
+  });
+} catch {}
 
 if (process.isMainFrame) {
   function fields(container) {
