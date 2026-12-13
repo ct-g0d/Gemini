@@ -122,11 +122,13 @@ function makeFakeBrowserWindow() {
 }
 
 function runUnitTests() {
-  // 1. Unlock shortcut recognition (Ctrl+Alt and Ctrl+Win/Meta, both orders)
+  // 1. Toggle shortcut recognition (Ctrl+Alt, Ctrl+Win/Meta, and Ctrl+Fn if emitted)
   assert.equal(isStealthUnlockInput({ type: 'keyDown', control: true, key: 'Alt', code: 'AltLeft' }), true);
   assert.equal(isStealthUnlockInput({ type: 'keyDown', alt: true, key: 'Control', code: 'ControlLeft' }), true);
   assert.equal(isStealthUnlockInput({ type: 'keyDown', control: true, key: 'Meta', code: 'MetaLeft' }), true);
   assert.equal(isStealthUnlockInput({ type: 'keyDown', meta: true, key: 'Control', code: 'ControlLeft' }), true);
+  assert.equal(isStealthUnlockInput({ type: 'keyDown', control: true, key: 'Fn', code: 'Fn' }), true);
+  assert.equal(isStealthUnlockInput({ type: 'keyDown', control: true, key: 'AltGraph' }), false);
   assert.equal(isStealthUnlockInput({ type: 'keyDown', control: true, key: 'Alt', isAutoRepeat: true }), false);
   assert.equal(isStealthUnlockInput({ type: 'keyUp', control: true, key: 'Alt' }), false);
   assert.equal(isStealthUnlockInput({ type: 'keyDown', control: true, key: 'c' }), false);
@@ -211,6 +213,34 @@ function runUnitTests() {
   assert.equal(controller.stealthCover, false, 'Ctrl+Alt unlocks back to full browser');
   assert.equal(controller.stealthCoverView.visible, false, 'cover view parked hidden (still warm)');
   assert.equal(activeTab.view.visible, true, 'browser tab restored immediately');
+
+  // Toggle BACK into ChatGPT cover from inside a browser tab via Ctrl+Alt (with terse blur)
+  const blurCallsBefore = controller.stealthCoverView.webContents.jsCalls.length;
+  let tabPrevented = false;
+  activeTab.view.webContents.emit(
+    'before-input-event',
+    { preventDefault: () => { tabPrevented = true; } },
+    { type: 'keyDown', control: true, key: 'Alt', code: 'AltLeft' }
+  );
+  assert.equal(tabPrevented, true, 'Ctrl+Alt inside browser tab handled');
+  assert.equal(controller.stealthCover, true, 'Ctrl+Alt inside browser tab flips straight back to ChatGPT cover');
+  assert.equal(activeTab.view.visible, false, 'browser tab hidden again under cover');
+  assert.equal(controller.stealthCoverView.webContents.jsCalls.length, blurCallsBefore + 1, 'terse blur effect runs on manual toggle to GPT');
+
+  // Toggle back to browser via Ctrl+Win on cover view, then back to GPT via Ctrl+Win on shell
+  controller.stealthCoverView.webContents.emit(
+    'before-input-event',
+    { preventDefault: () => {} },
+    { type: 'keyDown', control: true, key: 'Meta', code: 'MetaLeft' }
+  );
+  assert.equal(controller.stealthCover, false, 'Ctrl+Win exits cover');
+  win.webContents.emit(
+    'before-input-event',
+    { preventDefault: () => {} },
+    { type: 'keyDown', control: true, key: 'Meta', code: 'MetaLeft' }
+  );
+  assert.equal(controller.stealthCover, true, 'Ctrl+Win on browser shell toggles back to GPT');
+  controller.exitStealthCover('shortcut');
 
   // 3. Minimize (-) and Close (x) both minimize to tray AND engage ChatGPT stealth cover
   controller.minimize();

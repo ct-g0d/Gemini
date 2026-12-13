@@ -6,20 +6,23 @@ const STEALTH_COVER_URL = 'https://chatgpt.com/';
 const STEALTH_FOCUS_GUARD_INTERVAL_MS = 500;
 const STEALTH_PREWARM_DELAY_MS = 1500;
 
-function isStealthUnlockInput(input = {}) {
+function isStealthToggleInput(input = {}) {
   if (!input || input.type !== 'keyDown' || input.isAutoRepeat) return false;
   const key = String(input.key || '');
   const code = String(input.code || '');
+  if (key === 'AltGraph') return false;
   const ctrl = Boolean(input.control);
   const alt = Boolean(input.alt);
   const meta = Boolean(input.meta);
   const isCtrlKey = key === 'Control' || code === 'ControlLeft' || code === 'ControlRight';
   const isAltKey = key === 'Alt' || code === 'AltLeft' || code === 'AltRight';
   const isMetaKey = key === 'Meta' || code === 'MetaLeft' || code === 'MetaRight';
-  if (ctrl && (isAltKey || isMetaKey)) return true;
+  const isFnKey = key === 'Fn' || code === 'Fn';
+  if (ctrl && (isAltKey || isMetaKey || isFnKey)) return true;
   if ((alt || meta) && isCtrlKey) return true;
   return false;
 }
+const isStealthUnlockInput = isStealthToggleInput;
 
 const STEALTH_BLUR_VEIL_SCRIPT = `(() => {
   try {
@@ -187,11 +190,19 @@ class WindowController {
           this.setViewport(this.viewport);
           this.emitState();
         };
+        const onBeforeInput = (event, input = {}) => {
+          if (this.stealthEnabled && isStealthToggleInput(input)) {
+            event.preventDefault?.();
+            this.toggleStealthCover('shortcut');
+          }
+        };
         view.webContents.on('enter-html-full-screen', onEnterHtmlFullscreen);
         view.webContents.on('leave-html-full-screen', onLeaveHtmlFullscreen);
+        view.webContents.on('before-input-event', onBeforeInput);
         view.__geminiCleanup = () => {
           view.webContents.removeListener?.('enter-html-full-screen', onEnterHtmlFullscreen);
           view.webContents.removeListener?.('leave-html-full-screen', onLeaveHtmlFullscreen);
+          view.webContents.removeListener?.('before-input-event', onBeforeInput);
           view.__geminiCleanup = null;
         };
         return view;
@@ -220,9 +231,9 @@ class WindowController {
     this.tabs = this.tabController;
     browserWindow.webContents?.setZoomFactor?.(1);
     browserWindow.webContents?.on?.('before-input-event', (event, input = {}) => {
-      if (this.stealthCover && isStealthUnlockInput(input)) {
+      if (this.stealthEnabled && isStealthToggleInput(input)) {
         event.preventDefault?.();
-        this.exitStealthCover('shortcut');
+        this.toggleStealthCover('shortcut');
         return;
       }
       if (input.type !== 'keyDown') return;
@@ -481,9 +492,9 @@ class WindowController {
     try { view.setVisible?.(false); } catch {}
     const wc = view.webContents;
     wc?.on?.('before-input-event', (event, input = {}) => {
-      if (this.stealthCover && isStealthUnlockInput(input)) {
+      if (this.stealthEnabled && isStealthToggleInput(input)) {
         event.preventDefault?.();
-        this.exitStealthCover('shortcut');
+        this.toggleStealthCover('shortcut');
       }
     });
     if (typeof wc?.setWindowOpenHandler === 'function') {
@@ -608,6 +619,13 @@ class WindowController {
     }
     this.emitState();
     return true;
+  }
+
+  toggleStealthCover(reason = 'shortcut') {
+    if (!this.stealthEnabled || this.closed) return false;
+    return this.stealthCover
+      ? this.exitStealthCover(reason)
+      : this.enterStealthCover(reason, { animate: true });
   }
 
   hideToTray(reason = 'minimize') {
@@ -875,4 +893,4 @@ class WindowController {
   }
 }
 
-module.exports = { WindowController, STEALTH_BAR_HEIGHT, STEALTH_COVER_URL, isStealthUnlockInput };
+module.exports = { WindowController, STEALTH_BAR_HEIGHT, STEALTH_COVER_URL, isStealthToggleInput, isStealthUnlockInput };
