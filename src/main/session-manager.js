@@ -53,12 +53,12 @@ function clientHintHeaders(userAgent = '', platform = process.platform) {
 
 // Google's BotGuard rejects embedded Chromium when requests carry Chrome/Electron hints,
 // and Electron/ triggers WebLiteSignIn / JS errors. Presenting a platform-matched Firefox UA
-// without Sec-CH-UA headers strictly on Google auth hosts passes GlifWebSignIn.
-const GOOGLE_AUTH_HOST = /(^|\.)(accounts\.google\.[a-z.]+|accounts\.youtube\.com)$/i;
+// natively on the WebContents and across all companion requests from that tab passes GlifWebSignIn.
+const GOOGLE_AUTH_HOST = /(^|\.)(accounts\.google\.[a-z.]+|accounts\.youtube\.com|myaccount\.google\.[a-z.]+|gds\.google\.com)$/i;
 const FIREFOX_AUTH_VERSION = '137.0';
 
 function isGoogleAuthUrl(url = '') {
-  if (typeof url !== 'string' || !url.includes('accounts.')) return false;
+  if (typeof url !== 'string' || (!url.includes('google.') && !url.includes('accounts.youtube.com'))) return false;
   try {
     return GOOGLE_AUTH_HOST.test(new URL(url).hostname);
   } catch {
@@ -107,8 +107,51 @@ class SessionManager {
     this.normalProxyReady = Promise.resolve(true);
     this.privateProxyReady = Promise.resolve(true);
     this.headerGuardedSessions = new WeakSet();
+    this.googleAuthWebContentsIds = new Set();
+    this.trackedWebContents = new WeakSet();
     this.configureSessionHeaders(this.sessionModule.defaultSession);
     this.applyProxyTo(this.sessionModule.defaultSession).catch(() => {});
+  }
+
+  syncWebContentsAuthMode(webContents, url = '') {
+    if (!webContents || webContents.isDestroyed?.()) return false;
+    if (typeof url !== 'string' || !/^https?:\/\//i.test(url)) return false;
+    const wcId = Number.isInteger(webContents.id) ? webContents.id : null;
+    if (isGoogleAuthUrl(url)) {
+      if (wcId !== null) this.googleAuthWebContentsIds.add(wcId);
+      const authUa = googleAuthUserAgent();
+      try {
+        if (typeof webContents.getUserAgent !== 'function' || webContents.getUserAgent() !== authUa) {
+          webContents.setUserAgent?.(authUa);
+        }
+      } catch {}
+      return true;
+    }
+    if (wcId !== null && this.googleAuthWebContentsIds.has(wcId)) {
+      this.googleAuthWebContentsIds.delete(wcId);
+      const normalUa = this.userAgentProvider?.() || browserUserAgent();
+      try { webContents.setUserAgent?.(normalUa); } catch {}
+    }
+    return false;
+  }
+
+  trackWebContents(webContents, initialUrl = '') {
+    if (!webContents || typeof webContents.on !== 'function' || this.trackedWebContents.has(webContents)) return false;
+    this.trackedWebContents.add(webContents);
+    const wcId = Number.isInteger(webContents.id) ? webContents.id : null;
+    if (initialUrl) this.syncWebContentsAuthMode(webContents, initialUrl);
+    const onNav = (event, url, _isInPlace, isMainFrame = true) => {
+      if (event?.isSameDocument || event?.isMainFrame === false || isMainFrame === false) return;
+      const target = typeof url === 'string' && url ? url : (event?.url || '');
+      if (target) this.syncWebContentsAuthMode(webContents, target);
+    };
+    webContents.on('will-navigate', onNav);
+    webContents.on('will-redirect', onNav);
+    webContents.on('did-start-navigation', onNav);
+    webContents.once?.('destroyed', () => {
+      if (wcId !== null) this.googleAuthWebContentsIds.delete(wcId);
+    });
+    return true;
   }
 
   configureSessionHeaders(targetSession) {
@@ -128,7 +171,13 @@ class SessionManager {
         { urls: ['https://*/*', 'http://localhost/*', 'http://127.0.0.1/*', 'http://[::1]/*'] },
         (details, callback) => {
           const requestHeaders = details?.requestHeaders ? { ...details.requestHeaders } : {};
-          if (isGoogleAuthUrl(details?.url)) {
+          const directGoogleAuth = isGoogleAuthUrl(details?.url);
+          if (directGoogleAuth && details?.resourceType === 'mainFrame' && Number.isInteger(details?.webContentsId)) {
+            this.googleAuthWebContentsIds.add(details.webContentsId);
+          }
+          const inGoogleAuth = directGoogleAuth
+            || (Number.isInteger(details?.webContentsId) && this.googleAuthWebContentsIds.has(details.webContentsId));
+          if (inGoogleAuth) {
             let hasUserAgent = false;
             for (const key in requestHeaders) {
               const lower = key.toLowerCase();
@@ -280,4 +329,11 @@ class SessionManager {
   }
 }
 
-module.exports = { SessionManager, browserAcceptLanguages, browserUserAgent, clientHintHeaders };
+module.exports = {
+  SessionManager,
+  browserAcceptLanguages,
+  browserUserAgent,
+  clientHintHeaders,
+  isGoogleAuthUrl,
+  googleAuthUserAgent,
+};

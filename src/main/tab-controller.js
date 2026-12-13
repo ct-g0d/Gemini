@@ -1,5 +1,16 @@
 const crypto = require('node:crypto');
 const { LOCAL_PAGE_URLS, isFileUrl, localPageRouteForUrl } = require('./navigation.js');
+const { isGoogleAuthUrl, googleAuthUserAgent } = require('./session-manager.js');
+
+function prepareNavigationUserAgent(webContents, url) {
+  if (!webContents || typeof url !== 'string' || !isGoogleAuthUrl(url)) return;
+  try {
+    const authUa = googleAuthUserAgent();
+    if (typeof webContents.getUserAgent !== 'function' || webContents.getUserAgent() !== authUa) {
+      webContents.setUserAgent?.(authUa);
+    }
+  } catch {}
+}
 
 const GROUP_COLORS = Object.freeze(['blue', 'purple', 'pink', 'red', 'orange', 'green']);
 const MAX_GROUP_TITLE_LENGTH = 80;
@@ -1463,6 +1474,7 @@ class TabController {
       this.attachTabEvents(tab);
       this.applyZoom(tab);
       if (url && !localPage) {
+        prepareNavigationUserAgent(view.webContents, url);
         const loadOptions = typeof options.httpReferrer === 'string' && options.httpReferrer
           ? { httpReferrer: options.httpReferrer }
           : undefined;
@@ -2090,6 +2102,7 @@ class TabController {
     tab.errorPage = false;
     this.visiblePage = 'browser';
     this.showActiveBrowser();
+    prepareNavigationUserAgent(tab.view?.webContents, url);
     Promise.resolve(safeCall(tab.view?.webContents, 'loadURL', url)).catch(() => {});
     return true;
   }

@@ -66,6 +66,7 @@ function destroyAppTray() {
 // Windows raise the firewall prompt for an unsigned portable app. Nothing in
 // ChatGPT uses Cast, so the whole subsystem stays off. Must run before ready.
 app.commandLine.appendSwitch('disable-features', 'MediaRouter');
+app.commandLine.appendSwitch('disable-blink-features', 'AutomationControlled');
 app.commandLine.appendSwitch('enable-features', 'SpareRendererForSitePerProcess,ParallelDownloading');
 
 // GPU raster/zero-copy are left to Chromium's per-GPU defaults: forcing them
@@ -171,6 +172,9 @@ function createRemoteView({ sessionPartition, privateMode = false, stealthCover 
   });
   view.setBackgroundColor?.(defaultSurfaceBackground({ privateMode }));
   view.setBorderRadius?.(CONTENT_CORNER_RADIUS);
+  if (!stealthCover) {
+    appController?.sessionManager?.trackWebContents?.(view.webContents);
+  }
   return view;
 }
 
@@ -275,7 +279,19 @@ function buildControllers() {
   appController.storeNotice = loadResult.notice || null;
   // Popup windows are plain user-level BrowserWindows: no installation and no
   // elevation is ever required to open, track, or close them.
-  appController.setPopupManager(new PopupManager({ iconPath: path.join(__dirname, 'assets/chatgpt.ico') }));
+  appController.setPopupManager(new PopupManager({
+    iconPath: path.join(__dirname, 'assets/chatgpt.ico'),
+    remotePreloadPath: path.join(__dirname, 'password-preload.js'),
+    onPopupCreated: (popupWc, info) => sessionManager.trackWebContents(popupWc, info?.url || ''),
+  }));
+  app.on('web-contents-created', (_event, wc) => {
+    try {
+      const wcSession = wc?.session;
+      if (wcSession && (wcSession === sessionManager.normalSession || wcSession === sessionManager.privateSession)) {
+        sessionManager.trackWebContents(wc);
+      }
+    } catch {}
+  });
   appController.setCertificateManager(new CertificateManager());
   appController.extensions = new ExtensionManager({ appController, session: sessionManager.getNormalSession(), directory: path.join(dataRoot, 'extensions'), dialog, BrowserWindow });
   registerIpc({ ipcMain, appController });
