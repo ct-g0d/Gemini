@@ -817,7 +817,15 @@ function restoreWindowSnapshot(controller, snapshot) {
   const tabController = controller.tabs;
   for (const group of tabController.getState().groups || []) tabController.deleteGroup(group.id);
   tabController.destroyAll();
-  for (const tab of snapshot.tabs || []) {
+  const snapshotTabs = snapshot.tabs || [];
+  let activeId = snapshotTabs[0]?.id || null;
+  for (const tab of snapshotTabs) {
+    if (tab.id === snapshot.activeTabId) {
+      activeId = snapshot.activeTabId;
+      break;
+    }
+  }
+  for (const tab of snapshotTabs) {
     let url = tab.url;
     if (url.startsWith('chrome-extension:')) { try { tabController.normalizeUrl(url); } catch { url = ''; } }
     tabController.createTab(url, false, {
@@ -825,24 +833,18 @@ function restoreWindowSnapshot(controller, snapshot) {
       title: tab.title,
       favicon: tab.favicon,
       pinned: tab.pinned,
+      lazy: tab.id !== activeId,
     });
   }
   for (const group of snapshot.groups || []) {
     const tabIds = [];
-    for (const tab of snapshot.tabs || []) {
+    for (const tab of snapshotTabs) {
       if (tab.groupId === group.id && tab.pinned !== true && tabController.has(tab.id)) tabIds.push(tab.id);
     }
     if (!tabIds.length || tabController.createGroup({ id: group.id, title: group.title, color: group.color, tabIds }) === false) continue;
     if (group.collapsed) tabController.setGroupCollapsed(group.id, true);
   }
-  if (snapshot.tabs?.length) {
-    let activeId = snapshot.tabs[0].id;
-    for (const tab of snapshot.tabs) {
-      if (tab.id === snapshot.activeTabId) {
-        activeId = snapshot.activeTabId;
-        break;
-      }
-    }
+  if (snapshotTabs.length && activeId) {
     tabController.activateTab(activeId);
   } else {
     tabController.createTab('', true);

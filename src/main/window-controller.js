@@ -313,6 +313,7 @@ class WindowController {
       this.active = true;
       this.hasBeenFocused = true;
       this.hiddenToTray = false;
+      this.syncStealthFocusGuard();
       if (this.stealthCover && this.stealthCoverView && !this.stealthCoverView.webContents?.isDestroyed?.()) {
         try { this.stealthCoverView.webContents.focus?.(); } catch {}
       }
@@ -381,15 +382,7 @@ class WindowController {
       if (startInStealthCover) {
         this.enterStealthCover('startup', { animate: false });
       }
-      this.stealthFocusGuardTimer = setInterval(() => {
-        if (this.closed || this.stealthCover || this.isQuitting() || !this.hasBeenFocused) return;
-        const visible = typeof browserWindow.isVisible === 'function' ? browserWindow.isVisible() : true;
-        const focused = typeof browserWindow.isFocused === 'function' ? browserWindow.isFocused() : true;
-        if (visible && !focused) {
-          this.enterStealthCover('not-on-top', { animate: true });
-        }
-      }, STEALTH_FOCUS_GUARD_INTERVAL_MS);
-      this.stealthFocusGuardTimer.unref?.();
+      this.syncStealthFocusGuard();
     }
   }
 
@@ -512,6 +505,28 @@ class WindowController {
       overlay: this.overlayController?.getState?.() || { open: false },
       tabLayout: this.tabController.tabLayout,
     };
+  }
+
+  syncStealthFocusGuard() {
+    const shouldGuard = this.stealthEnabled && !this.closed && !this.stealthCover && !this.hiddenToTray && !this.isQuitting();
+    if (!shouldGuard) {
+      if (this.stealthFocusGuardTimer) {
+        clearInterval(this.stealthFocusGuardTimer);
+        this.stealthFocusGuardTimer = null;
+      }
+      return;
+    }
+    if (this.stealthFocusGuardTimer) return;
+    const browserWindow = this.browserWindow;
+    this.stealthFocusGuardTimer = setInterval(() => {
+      if (this.closed || this.stealthCover || this.isQuitting() || !this.hasBeenFocused) return;
+      const visible = typeof browserWindow.isVisible === 'function' ? browserWindow.isVisible() : true;
+      const focused = typeof browserWindow.isFocused === 'function' ? browserWindow.isFocused() : true;
+      if (visible && !focused) {
+        this.enterStealthCover('not-on-top', { animate: true });
+      }
+    }, STEALTH_FOCUS_GUARD_INTERVAL_MS);
+    this.stealthFocusGuardTimer.unref?.();
   }
 
   stopStealthTimers() {
@@ -637,6 +652,7 @@ class WindowController {
       ? this.tabController.getActive()
       : null;
     this.stealthCover = true;
+    this.syncStealthFocusGuard();
     try { this.overlayController?.dismiss?.(); } catch {}
     this.tabController.setViewsSuppressed(true);
     if (outgoingTab?.view) {
@@ -668,6 +684,7 @@ class WindowController {
   exitStealthCover(reason = 'shortcut', { animate = true } = {}) {
     if (this.closed || !this.stealthCover) return false;
     this.stealthCover = false;
+    this.syncStealthFocusGuard();
     if (this.stealthCoverView) {
       // Keep the cover view attached (hidden only) so its compositor surface stays warm
       // with the pre-armed blur veil ready on frame 0 for the next switch.
@@ -721,6 +738,7 @@ class WindowController {
       this.enterStealthCover('tray', { animate: false });
     }
     this.hiddenToTray = true;
+    this.syncStealthFocusGuard();
     if (this.onHideToTray) {
       this.onHideToTray(this, reason);
     } else {

@@ -918,10 +918,10 @@ class TabController {
     return true;
   }
 
-  autoSaveTabState(tab) {
+  autoSaveTabState(tab, { includeHistory = true } = {}) {
     if (!tab || tab.destroyed || tab.localPage) return null;
     const prev = tab.savedState;
-    const history = this.navigationHistorySnapshot(tab);
+    const history = includeHistory ? this.navigationHistorySnapshot(tab) : (prev?.navigationHistory || null);
     const snapshot = {
       id: tab.id,
       url: tab.url,
@@ -1265,7 +1265,8 @@ class TabController {
     const localSection = route?.section || null;
     const url = localPage ? (localPage === 'home' ? '' : route.url) : normalizedUrl;
     const id = options.id || this.idFactory();
-    const view = localPage && this.deferLocalViews
+    const deferView = Boolean(options.lazy === true && !activate && !localPage && url);
+    const view = (localPage && this.deferLocalViews) || deferView
       ? null
       : this.createView({ ownerId: this.ownerId, privateMode: this.privateMode, sessionPartition: this.sessionPartition });
     safeCall(view, 'setVisible', false);
@@ -1283,7 +1284,7 @@ class TabController {
       localUrl: localPage ? route.url : '',
       localPageReturn: null,
       favicon: options.favicon || faviconUrlForPage(url),
-      loading: Boolean(url && !localPage),
+      loading: Boolean(url && !localPage && !deferView),
       crashed: false,
       unresponsive: false,
       audible: false,
@@ -1312,7 +1313,7 @@ class TabController {
       homeHistoryBaseIndex: null,
       destroyed: false,
       viewAttached: false,
-      viewState: 'parked',
+      viewState: deferView ? 'deferred' : 'parked',
       backgroundThrottling: Boolean(view),
       savedState: null,
       unresponsiveSince: null,
@@ -1349,7 +1350,7 @@ class TabController {
       this.applyZoom(tab);
       if (url && !localPage) Promise.resolve(safeCall(view.webContents, 'loadURL', url)).catch(() => {});
     }
-    if (activate || !this._activeTabId) {
+    if (activate || (!this._activeTabId && !deferView)) {
       const previous = this.getActive();
       if (previous && previous !== tab && !previous.destroyed) previous.lastActiveAt = isoNow(this.now);
       this._activeTabId = id;
@@ -1582,7 +1583,7 @@ class TabController {
       if (tab.destroyed || tab.localPage || tab.errorPage) return;
       tab.title = title || tab.url || 'New tab';
       this.deferNotify({ tabId: tab.id, patch: { title: tab.title }, priority: 'metadata' });
-      this.autoSaveTabState(tab);
+      this.autoSaveTabState(tab, { includeHistory: false });
     });
     bind('page-favicon-updated', (_event, favicons) => {
       if (tab.destroyed || tab.localPage || tab.errorPage) return;
@@ -1755,6 +1756,35 @@ class TabController {
     if (!tab) return false;
     const previous = this.getActive();
     if (previous && previous !== tab && !previous.destroyed) previous.lastActiveAt = isoNow(this.now);
+    if (tab.viewState === 'deferred') {
+      if (previous && previous !== tab && !previous.destroyed && !previous.localPage && previous.url) {
+        if (!previous.muted && !previous.mediaPlaying && !this.isTabAudible(previous)) {
+          this.setBackgroundThrottling(previous, true);
+        }
+      }
+      this._activeTabId = id;
+      for (const item of this.tabs.values()) {
+        const selected = item.id === id;
+        if (item.selected !== selected) item.selected = selected;
+      }
+      this._selectionAnchorId = id;
+      tab.lastActiveAt = isoNow(this.now);
+      tab.viewState = 'parked';
+      const view = this.ensureTabView(tab);
+      if (view && tab.url) {
+        tab.loading = true;
+        tab.loadProgress = 0.08;
+        this.visiblePage = 'browser';
+        this.showActiveBrowser({ focus });
+        Promise.resolve(safeCall(view.webContents, 'loadURL', tab.url)).catch(() => {});
+      } else {
+        this.visiblePage = 'home';
+        this.hideAllViews();
+        this.onFocusShell();
+        this.notify();
+      }
+      return true;
+    }
     if (tab.viewState === 'sleeping') {
       this._activeTabId = id;
       for (const item of this.tabs.values()) item.selected = item.id === id;

@@ -152,7 +152,8 @@ class StoreError extends Error {
 }
 
 function clone(value) {
-  return JSON.parse(JSON.stringify(value));
+  if (value === null || value === undefined || typeof value !== 'object') return value;
+  return typeof structuredClone === 'function' ? structuredClone(value) : JSON.parse(JSON.stringify(value));
 }
 
 function nowIso(now) {
@@ -929,6 +930,7 @@ class Store {
     this.historyTermsById = new Map();
     this.historyIndexTimeZone = null;
     this.historyIndexSource = null;
+    this.historyIndexDirty = true;
     this.bookmarkRevision = 0;
     this.historyRevision = 0;
     this.settingsRevision = 0;
@@ -962,7 +964,7 @@ class Store {
       this.bumpAllRevisions();
       this.rebuildDownloadIndex();
       this.lastHistoryPruneDay = null;
-      this.rebuildHistoryIndex();
+      this.markHistoryIndexDirty();
       this.lastLoad = { data: this.data, migrated: false, corrupt: false, backupPath: null, notice: null };
       return this.lastLoad;
     }
@@ -977,7 +979,7 @@ class Store {
       this.bumpAllRevisions();
       this.rebuildDownloadIndex();
       this.lastHistoryPruneDay = null;
-      this.rebuildHistoryIndex();
+      this.markHistoryIndexDirty();
       this.lastLoad = {
         data: this.data,
         migrated: false,
@@ -994,7 +996,8 @@ class Store {
     this.invalidateBookmarkList();
     this.rebuildDownloadIndex();
     this.lastHistoryPruneDay = null;
-    this.rebuildHistoryIndex();
+    this.markHistoryIndexDirty();
+    this.historyRevision += 1;
     const prunedHistory = this.pruneHistory({ persist: false, force: true });
     if (prunedHistory) this.scheduleSave();
     let backupPath = null;
@@ -1124,8 +1127,12 @@ class Store {
     this.bumpAllRevisions();
     this.rebuildDownloadIndex();
     this.lastHistoryPruneDay = null;
-    this.rebuildHistoryIndex();
+    this.markHistoryIndexDirty();
     this.pruneHistory({ persist: false, force: true });
+  }
+
+  getSettingsRaw() {
+    return this.data.settings;
   }
 
   getSettings() {
@@ -1197,18 +1204,27 @@ class Store {
     return true;
   }
 
+  markHistoryIndexDirty() {
+    this.historyIndexDirty = true;
+    this.historyIndexSource = null;
+    if (this.historyIndex.size) this.historyIndex.clear();
+    if (this.historyTermsById.size) this.historyTermsById.clear();
+  }
+
   rebuildHistoryIndex({ timeZone = undefined, force = true } = {}) {
-    if (!force && this.historyIndexTimeZone === timeZone && this.historyIndexSource === this.data.history) return this.historyIndex;
+    if (!force && !this.historyIndexDirty && this.historyIndexTimeZone === timeZone && this.historyIndexSource === this.data.history) return this.historyIndex;
     if (force) this.historyRevision += 1;
     this.historyIndex = new Map();
     this.historyTermsById = new Map();
     this.historyIndexTimeZone = timeZone;
     this.historyIndexSource = this.data.history;
+    this.historyIndexDirty = false;
     for (const entry of this.data.history || []) this.indexHistoryEntry(entry, timeZone);
     return this.historyIndex;
   }
 
   indexHistoryEntry(entry, timeZone = this.historyIndexTimeZone) {
+    if (this.historyIndexDirty) return;
     const fields = historySearchFields(entry, timeZone);
     const terms = new Set();
     for (const term of fields.split(/\s+/)) if (term) terms.add(term);
@@ -1263,7 +1279,8 @@ class Store {
       changed = true;
     }
     if (changed) {
-      this.rebuildHistoryIndex();
+      this.historyRevision += 1;
+      this.markHistoryIndexDirty();
       if (persist) this.scheduleSave();
     }
     return before - this.data.history.length;
@@ -1282,7 +1299,8 @@ class Store {
       });
     const changed = before !== this.data.history.length;
     if (changed) {
-      this.rebuildHistoryIndex();
+      this.historyRevision += 1;
+      this.markHistoryIndexDirty();
       this.scheduleSave();
     }
     return changed;
@@ -1294,7 +1312,8 @@ class Store {
     this.data.history = this.data.history.filter((item) => item.id !== id);
     const changed = before !== this.data.history.length;
     if (changed) {
-      this.rebuildHistoryIndex();
+      this.historyRevision += 1;
+      this.markHistoryIndexDirty();
       this.scheduleSave();
     }
     return changed;
@@ -1307,7 +1326,8 @@ class Store {
     this.data.history = this.data.history.filter((item) => item.url !== normalized || item.visitedAt !== visitedAt);
     const changed = before !== this.data.history.length;
     if (changed) {
-      this.rebuildHistoryIndex();
+      this.historyRevision += 1;
+      this.markHistoryIndexDirty();
       this.scheduleSave();
     }
     return changed;

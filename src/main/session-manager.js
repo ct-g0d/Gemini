@@ -57,6 +57,7 @@ function clientHintHeaders(userAgent = '', platform = process.platform) {
 const GOOGLE_AUTH_HOST = /(^|\.)(accounts\.google\.[a-z.]+|accounts\.youtube\.com)$/i;
 
 function isGoogleAuthUrl(url = '') {
+  if (typeof url !== 'string' || !url.includes('accounts.')) return false;
   try {
     return GOOGLE_AUTH_HOST.test(new URL(url).hostname);
   } catch {
@@ -116,28 +117,34 @@ class SessionManager {
     if (typeof targetSession.webRequest?.onBeforeSendHeaders === 'function' && !this.headerGuardedSessions.has(targetSession)) {
       this.headerGuardedSessions.add(targetSession);
       const hints = clientHintHeaders(ua);
+      const hintEntries = Object.entries(hints);
+      const hintNames = new Set(hintEntries.map(([name]) => name.toLowerCase()));
       const authUserAgent = electronRuntimeUserAgent(ua);
       targetSession.webRequest.onBeforeSendHeaders(
         { urls: ['https://*/*', 'http://localhost/*', 'http://127.0.0.1/*', 'http://[::1]/*'] },
         (details, callback) => {
           const requestHeaders = details?.requestHeaders ? { ...details.requestHeaders } : {};
           if (isGoogleAuthUrl(details?.url)) {
-            for (const key of Object.keys(requestHeaders)) {
+            let hasUserAgent = false;
+            for (const key in requestHeaders) {
               const lower = key.toLowerCase();
               if (lower.startsWith('sec-ch-ua')) delete requestHeaders[key];
-              else if (lower === 'user-agent') requestHeaders[key] = authUserAgent;
+              else if (lower === 'user-agent') {
+                requestHeaders[key] = authUserAgent;
+                hasUserAgent = true;
+              }
             }
-            if (!Object.keys(requestHeaders).some((key) => key.toLowerCase() === 'user-agent')) {
+            if (!hasUserAgent) {
               requestHeaders['User-Agent'] = authUserAgent;
             }
             return callback({ requestHeaders });
           }
-          const hintNames = new Set(Object.keys(hints).map((name) => name.toLowerCase()));
-          for (const existing of Object.keys(requestHeaders)) {
+          for (const existing in requestHeaders) {
             if (hintNames.has(existing.toLowerCase())) delete requestHeaders[existing];
           }
-          for (const [name, value] of Object.entries(hints)) {
-            requestHeaders[name] = value;
+          for (let index = 0; index < hintEntries.length; index += 1) {
+            const entry = hintEntries[index];
+            requestHeaders[entry[0]] = entry[1];
           }
           callback({ requestHeaders });
         },
