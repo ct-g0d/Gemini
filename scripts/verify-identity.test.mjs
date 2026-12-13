@@ -10,11 +10,16 @@ const read = (rel) => fs.readFileSync(path.join(ROOT, rel), 'utf8');
 test('package.json preserves ChatGPT executable and identity metadata', () => {
   const pkg = JSON.parse(read('package.json'));
   assert.equal(pkg.name, 'chatgpt');
+  assert.equal(pkg.productName, 'ChatGPT');
   assert.equal(pkg.description, 'ChatGPT');
+  assert.equal(pkg.author, 'OpenAI');
   assert.equal(pkg.build.productName, 'ChatGPT');
   assert.equal(pkg.build.appId, 'com.chatgpt.browser');
+  assert.equal(pkg.build.afterSign, 'scripts/after-sign.cjs');
   assert.equal(pkg.build.win.executableName, 'ChatGPT');
   assert.equal(pkg.build.portable.artifactName, 'ChatGPT.exe');
+  assert.equal(fs.existsSync(path.join(ROOT, 'scripts', 'after-sign.cjs')), true);
+  assert.equal(fs.existsSync(path.join(ROOT, 'scripts', 'build-dist.mjs')), true);
 });
 
 test('src/main.js preserves ChatGPT runtime lock and AppData persistence contracts', () => {
@@ -22,6 +27,8 @@ test('src/main.js preserves ChatGPT runtime lock and AppData persistence contrac
   assert.match(main, /const\s+RUNTIME_APP_NAME\s*=\s*['"]ChatGPT['"]/);
   assert.match(main, /const\s+DATA_APP_NAME\s*=\s*['"]AppData['"]/);
   assert.match(main, /app\.setAppUserModelId\(\s*['"]com\.chatgpt\.browser['"]\s*\)/);
+  assert.match(main, /window\.setAppDetails\?\.\(/);
+  assert.match(main, /AppUserModelId\\\\com\.chatgpt\.browser/);
   assert.match(main, /data\.json/);
   assert.match(main, /passwords\.enc/);
 });

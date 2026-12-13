@@ -1,17 +1,20 @@
 {
   "name": "chatgpt",
+  "productName": "ChatGPT",
   "version": "2.1.7",
   "description": "ChatGPT",
+  "author": "OpenAI",
   "main": "src/main.js",
   "private": true,
   "scripts": {
     "start": "electron .",
     "test": "node --test scripts/verify-identity.test.mjs",
-    "dist": "electron-builder --win portable --x64"
+    "dist": "node scripts/build-dist.mjs"
   },
   "build": {
     "appId": "com.chatgpt.browser",
     "productName": "ChatGPT",
+    "afterSign": "scripts/after-sign.cjs",
     "compression": "maximum",
     "electronLanguages": ["en-US", "zh-CN", "ru"],
     "files": ["src/**/*", "package.json"],
