@@ -104,6 +104,8 @@ class SessionManager {
     this.privateDownloadManager = null;
     this.normalPermissionManager = null;
     this.normalDownloadManager = null;
+    this.normalProxyReady = Promise.resolve(true);
+    this.privateProxyReady = Promise.resolve(true);
     this.headerGuardedSessions = new WeakSet();
     this.configureSessionHeaders(this.sessionModule.defaultSession);
     this.applyProxyTo(this.sessionModule.defaultSession).catch(() => {});
@@ -162,8 +164,22 @@ class SessionManager {
     const downloadManager = this.createDownloadManager({ session: targetSession, privateMode });
     permissionManager?.install?.(targetSession);
     downloadManager?.install?.(targetSession, { privateMode });
-    this.applyProxyTo(targetSession).catch(() => {});
+    const proxyPromise = this.applyProxyTo(targetSession).catch(() => false);
+    if (privateMode) this.privateProxyReady = proxyPromise;
+    else this.normalProxyReady = proxyPromise;
     return { session: targetSession, permissionManager, downloadManager };
+  }
+
+  whenNormalProxyReady(timeoutMs = 1500) {
+    this.getNormalSession();
+    const pending = this.normalProxyReady || Promise.resolve(true);
+    return Promise.race([
+      pending,
+      new Promise((resolve) => {
+        const timer = setTimeout(() => resolve(false), Math.max(50, Number(timeoutMs) || 1500));
+        timer.unref?.();
+      }),
+    ]);
   }
 
   proxyConfig() {

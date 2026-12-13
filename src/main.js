@@ -1,5 +1,5 @@
 const { app, BrowserWindow, WebContentsView, ipcMain, session, shell, screen, safeStorage, dialog, nativeTheme, Tray, Menu, powerMonitor } = require('electron');
-const { execFile } = require('node:child_process');
+const { execFile, spawn } = require('node:child_process');
 const path = require('node:path');
 const fs = require('node:fs');
 
@@ -286,7 +286,7 @@ if (!explicitUserData && !fs.existsSync(userDataRoot)) {
   }
 }
 app.setPath('userData', userDataRoot);
-const hasSingleInstanceLock = app.requestSingleInstanceLock();
+const hasSingleInstanceLock = app.requestSingleInstanceLock({ execPath: process.execPath });
 const dataRoot = path.join(userDataRoot, DATA_APP_NAME);
 const legacyDataRoot = path.join(app.getPath('appData'), Buffer.from('Z2VtaW5p', 'base64').toString());
 
@@ -391,8 +391,25 @@ if (!hasSingleInstanceLock) {
   console.log('[ChatGPT] An existing instance owns the development lock; exiting this launcher.');
   app.quit();
 } else {
-  app.on('second-instance', (_event, commandLine, workingDirectory) => {
+  app.on('second-instance', (_event, commandLine, workingDirectory, additionalData) => {
     const targets = parseCommandLineTargets(commandLine, workingDirectory);
+    const incomingExec = typeof additionalData?.execPath === 'string' ? additionalData.execPath.trim() : '';
+    if (
+      incomingExec
+      && path.resolve(incomingExec).toLowerCase() !== path.resolve(process.execPath).toLowerCase()
+      && fs.existsSync(incomingExec)
+    ) {
+      // A newer packaged build (different runtime stamp) was launched while this older
+      // build was still alive in the tray. Hand off cleanly instead of waking the old build.
+      try { app.releaseSingleInstanceLock(); } catch {}
+      try {
+        const child = spawn(incomingExec, targets, { detached: true, stdio: 'ignore', windowsHide: true });
+        child.unref();
+      } catch {}
+      appController?.prepareQuit?.();
+      app.quit();
+      return;
+    }
     if (appController) {
       const targetWindow = appController.getActiveWindow?.() || [...appController.windows.values()][0];
       if (targetWindow && targets.length) {
@@ -476,11 +493,23 @@ if (!hasSingleInstanceLock) {
       return false;
     };
     const waitForNewTabExtension = launchTargets.length === 0 && controller.extensions.hasEnabledNewTabOverrideSync();
-    const openedImmediately = waitForNewTabExtension ? openInitialTabs(false) : openInitialTabs(true);
-    controller.extensionsReady = controller.extensions.initialize().catch(error => {
-      controller.extensions.records = [];
-      console.error('[ChatGPT] Extensions could not be restored:', error.message);
-    }).then(() => {
+    // Wait for the configured proxy (e.g. DOVE / manual proxy) to apply to the normal session
+    // before firing initial tab navigations, so restored tabs never leak direct and hang blank.
+    const proxyReady = typeof controller.sessionManager?.whenNormalProxyReady === 'function'
+      ? controller.sessionManager.whenNormalProxyReady(1500)
+      : Promise.resolve(true);
+    let openedImmediately = false;
+    proxyReady.then(() => {
+      if (firstWindow.closed) return;
+      openedImmediately = waitForNewTabExtension ? openInitialTabs(false) : openInitialTabs(true);
+    });
+    controller.extensionsReady = Promise.all([
+      proxyReady,
+      controller.extensions.initialize().catch(error => {
+        controller.extensions.records = [];
+        console.error('[ChatGPT] Extensions could not be restored:', error.message);
+      }),
+    ]).then(() => {
       if (!openedImmediately && !firstWindow.closed && !firstWindow.tabs.tabs.size) {
         openInitialTabs(true);
       }

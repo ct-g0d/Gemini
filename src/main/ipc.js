@@ -813,6 +813,26 @@ function broadcastNormalState(appController) {
   }
 }
 
+function sanitizeRestoredTabTitle(title, url) {
+  const raw = typeof title === 'string' ? title.trim() : '';
+  if (raw && raw !== 'Page crashed' && raw !== 'Page frozen' && raw !== '无法访问此网站' && !raw.endsWith(' (Frozen)')) {
+    return raw;
+  }
+  try {
+    const host = new URL(url).hostname.replace(/^www\./i, '');
+    if (host) return host;
+  } catch {}
+  return url || 'New tab';
+}
+
+function sanitizeRestoredTabUrl(url) {
+  if (typeof url !== 'string' || !url) return url;
+  if (/^https:\/\/accounts\.google\.[^/]+\//i.test(url) && url.includes('flowName=WebLiteSignIn')) {
+    return url.replace(/flowName=WebLiteSignIn/g, 'flowName=GlifWebSignIn');
+  }
+  return url;
+}
+
 function restoreWindowSnapshot(controller, snapshot) {
   const tabController = controller.tabs;
   for (const group of tabController.getState().groups || []) tabController.deleteGroup(group.id);
@@ -826,11 +846,11 @@ function restoreWindowSnapshot(controller, snapshot) {
     }
   }
   for (const tab of snapshotTabs) {
-    let url = tab.url;
+    let url = sanitizeRestoredTabUrl(tab.url);
     if (url.startsWith('chrome-extension:')) { try { tabController.normalizeUrl(url); } catch { url = ''; } }
     tabController.createTab(url, false, {
       id: tab.id,
-      title: tab.title,
+      title: sanitizeRestoredTabTitle(tab.title, url),
       favicon: tab.favicon,
       pinned: tab.pinned,
       lazy: tab.id !== activeId,
