@@ -80,11 +80,10 @@ let lastVideoFullscreen = null;
 let lastWindowInactive = null;
 let lastMaximized = null;
 let lastStealthCover = null;
-let stealthTransitionTimer = null;
 if (api.startsInStealth && !api.isOverlay) {
   lastStealthCover = true;
   document.body.classList.add('stealth-cover');
-  if (stealthBar) stealthBar.hidden = false;
+  if (stealthBar) stealthBar.hidden = true;
 }
 let lastSurfaceVisibility = '';
 let lastShowBookmarkBar = null;
@@ -592,25 +591,10 @@ function render(state) {
   syncMaximizedState(state.maximized === true);
   const stealthCover = state.stealthCover === true;
   if (stealthCover !== lastStealthCover) {
-    const entering = stealthCover && lastStealthCover === false;
     const exiting = !stealthCover && lastStealthCover === true;
     lastStealthCover = stealthCover;
     document.body.classList.toggle('stealth-cover', stealthCover);
-    if (stealthBar) stealthBar.hidden = !stealthCover;
-    if (stealthTransitionTimer) {
-      clearTimeout(stealthTransitionTimer);
-      stealthTransitionTimer = null;
-    }
-    if ((entering || exiting) && !reducedMotion()) {
-      document.body.classList.remove('stealth-transition');
-      document.body.classList.add('stealth-transition');
-      stealthTransitionTimer = setTimeout(() => {
-        stealthTransitionTimer = null;
-        document.body.classList.remove('stealth-transition');
-      }, 115);
-    } else {
-      document.body.classList.remove('stealth-transition');
-    }
+    if (stealthBar) stealthBar.hidden = true;
     if (exiting) {
       lastViewportReport = null;
       requestAnimationFrame(() => reportViewport());

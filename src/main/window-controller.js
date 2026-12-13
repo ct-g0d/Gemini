@@ -1,7 +1,7 @@
 const { TabController, primaryModifierPressed, zoomActionForInput } = require('./tab-controller.js');
 
 const REMOTE_VIEWPORT_MIN_Y = 87;
-const STEALTH_BAR_HEIGHT = 32;
+const STEALTH_BAR_HEIGHT = 0;
 const STEALTH_COVER_URL = 'https://chatgpt.com/';
 const STEALTH_FOCUS_GUARD_INTERVAL_MS = 500;
 const STEALTH_PREWARM_DELAY_MS = 1500;
@@ -26,80 +26,6 @@ function isStealthToggleInput(input = {}) {
   return false;
 }
 const isStealthUnlockInput = isStealthToggleInput;
-
-const STEALTH_ARM_BLUR_SCRIPT = `(() => {
-  try {
-    const id = '__gpt_stealth_blur_veil__';
-    let el = document.getElementById(id);
-    if (!el) {
-      el = document.createElement('div');
-      el.id = id;
-      const host = document.documentElement || document.body;
-      if (!host) return false;
-      host.appendChild(el);
-    }
-    if (el.__stealthCleanup) { clearTimeout(el.__stealthCleanup); el.__stealthCleanup = null; }
-    if (el.__stealthAnim) { try { el.__stealthAnim.cancel(); } catch {} el.__stealthAnim = null; }
-    const dark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
-    el.style.cssText = [
-      'position:fixed', 'inset:0', 'z-index:2147483647', 'pointer-events:none',
-      'backdrop-filter:blur(11px)', '-webkit-backdrop-filter:blur(11px)',
-      'background:' + (dark ? 'rgba(33,33,33,0.14)' : 'rgba(255,255,255,0.14)'),
-      'opacity:1', 'will-change:opacity'
-    ].join(';');
-    return true;
-  } catch { return false; }
-})();`;
-
-const STEALTH_RELEASE_BLUR_SCRIPT = `(() => {
-  try {
-    const id = '__gpt_stealth_blur_veil__';
-    let el = document.getElementById(id);
-    if (!el) {
-      el = document.createElement('div');
-      el.id = id;
-      const dark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
-      el.style.cssText = [
-        'position:fixed', 'inset:0', 'z-index:2147483647', 'pointer-events:none',
-        'backdrop-filter:blur(11px)', '-webkit-backdrop-filter:blur(11px)',
-        'background:' + (dark ? 'rgba(33,33,33,0.14)' : 'rgba(255,255,255,0.14)'),
-        'opacity:1', 'will-change:opacity'
-      ].join(';');
-      const host = document.documentElement || document.body;
-      if (!host) return false;
-      host.appendChild(el);
-    }
-    if (el.__stealthCleanup) { clearTimeout(el.__stealthCleanup); el.__stealthCleanup = null; }
-    if (el.__stealthAnim) { try { el.__stealthAnim.cancel(); } catch {} el.__stealthAnim = null; }
-    const remove = () => { try { el.remove(); } catch {} };
-    if (typeof el.animate === 'function') {
-      const anim = el.animate([{ opacity: 1 }, { opacity: 0 }], {
-        duration: 95,
-        easing: 'cubic-bezier(0.16, 1, 0.3, 1)',
-        fill: 'forwards',
-      });
-      el.__stealthAnim = anim;
-      anim.onfinish = remove;
-      anim.oncancel = remove;
-    } else {
-      el.style.transition = 'opacity 95ms cubic-bezier(0.16, 1, 0.3, 1)';
-      el.style.opacity = '0';
-    }
-    el.__stealthCleanup = setTimeout(remove, 140);
-    return true;
-  } catch { return false; }
-})();`;
-
-const STEALTH_CLEAR_BLUR_SCRIPT = `(() => {
-  try {
-    const el = document.getElementById('__gpt_stealth_blur_veil__');
-    if (el) {
-      if (el.__stealthCleanup) clearTimeout(el.__stealthCleanup);
-      if (el.__stealthAnim) { try { el.__stealthAnim.cancel(); } catch {} }
-      el.remove();
-    }
-  } catch {}
-})();`;
 
 function clamp(value, min, max) {
   return Math.min(max, Math.max(min, value));
@@ -192,7 +118,6 @@ class WindowController {
     this.stealthCover = false;
     this.stealthCoverView = null;
     this.stealthCoverAttached = false;
-    this.prearmedBrowserTab = null;
     this.stealthFocusGuardTimer = null;
     this.stealthPrewarmTimer = null;
     this.hasBeenFocused = Boolean(browserWindow.isFocused?.());
@@ -250,21 +175,13 @@ class WindowController {
             this.toggleStealthCover('shortcut');
           }
         };
-        const onDidFinishLoad = () => {
-          if (this.stealthCover && this.tabs.getActive()?.view === view) {
-            this.armStealthBlur(view);
-            this.prearmedBrowserTab = this.tabs.getActive();
-          }
-        };
         view.webContents.on('enter-html-full-screen', onEnterHtmlFullscreen);
         view.webContents.on('leave-html-full-screen', onLeaveHtmlFullscreen);
         view.webContents.on('before-input-event', onBeforeInput);
-        view.webContents.on('did-finish-load', onDidFinishLoad);
         view.__geminiCleanup = () => {
           view.webContents.removeListener?.('enter-html-full-screen', onEnterHtmlFullscreen);
           view.webContents.removeListener?.('leave-html-full-screen', onLeaveHtmlFullscreen);
           view.webContents.removeListener?.('before-input-event', onBeforeInput);
-          view.webContents.removeListener?.('did-finish-load', onDidFinishLoad);
           view.__geminiCleanup = null;
         };
         return view;
@@ -354,8 +271,16 @@ class WindowController {
         this.revealAfterPaint();
       }
     });
-    browserWindow.on?.('maximize', () => { this.maximized = true; this.emitState(); });
-    browserWindow.on?.('unmaximize', () => { this.maximized = false; this.emitState(); });
+    browserWindow.on?.('maximize', () => {
+      this.maximized = true;
+      try { this.stealthCoverView?.webContents?.send?.('stealth:window-maximized', true); } catch {}
+      this.emitState();
+    });
+    browserWindow.on?.('unmaximize', () => {
+      this.maximized = false;
+      try { this.stealthCoverView?.webContents?.send?.('stealth:window-maximized', false); } catch {}
+      this.emitState();
+    });
     browserWindow.on?.('enter-full-screen', () => { this.fullscreen = true; this.emitState(); });
     browserWindow.on?.('leave-full-screen', () => { this.fullscreen = false; this.emitState(); });
     browserWindow.on?.('resize', () => {
@@ -590,10 +515,11 @@ class WindowController {
         this.toggleStealthCover('shortcut');
       }
     });
+    wc?.on?.('dom-ready', () => {
+      try { wc.send?.('stealth:window-maximized', this.maximized); } catch {}
+    });
     wc?.on?.('did-finish-load', () => {
-      if (!this.stealthCover && !this.closed) {
-        this.armStealthBlur(view);
-      }
+      try { wc.send?.('stealth:window-maximized', this.maximized); } catch {}
     });
     if (typeof wc?.setWindowOpenHandler === 'function') {
       wc.setWindowOpenHandler((details) => {
@@ -627,12 +553,11 @@ class WindowController {
 
   stealthCoverBounds() {
     this.shellViewport = this.measureShellViewport();
-    const y = Math.min(STEALTH_BAR_HEIGHT, Math.max(0, this.shellViewport.height - 1));
     return {
       x: 0,
-      y,
+      y: 0,
       width: Math.max(1, this.shellViewport.width),
-      height: Math.max(1, this.shellViewport.height - y),
+      height: Math.max(1, this.shellViewport.height),
     };
   }
 
@@ -643,44 +568,12 @@ class WindowController {
     return bounds;
   }
 
-  runStealthBlurScript(view, script) {
-    const wc = view?.webContents;
-    if (!wc || wc.isDestroyed?.() || typeof wc.executeJavaScript !== 'function') return false;
-    try {
-      const promise = wc.executeJavaScript(script, false);
-      if (promise && typeof promise.catch === 'function') promise.catch(() => {});
-      return true;
-    } catch {
-      return false;
-    }
-  }
-
-  armStealthBlur(view) {
-    return this.runStealthBlurScript(view, STEALTH_ARM_BLUR_SCRIPT);
-  }
-
-  releaseStealthBlur(view) {
-    return this.runStealthBlurScript(view, STEALTH_RELEASE_BLUR_SCRIPT);
-  }
-
-  clearStealthBlur(view) {
-    return this.runStealthBlurScript(view, STEALTH_CLEAR_BLUR_SCRIPT);
-  }
-
-  enterStealthCover(reason = 'manual', { animate = true } = {}) {
+  enterStealthCover(reason = 'manual') {
     if (this.closed) return false;
-    const wasStealth = this.stealthCover;
-    const outgoingTab = !wasStealth && this.tabController.visiblePage === 'browser'
-      ? this.tabController.getActive()
-      : null;
     this.stealthCover = true;
     this.syncStealthFocusGuard();
     try { this.overlayController?.dismiss?.(); } catch {}
     this.tabController.setViewsSuppressed(true);
-    if (outgoingTab?.view) {
-      this.armStealthBlur(outgoingTab.view);
-      this.prearmedBrowserTab = outgoingTab;
-    }
     const view = this.ensureStealthCoverView();
     if (view) {
       const children = this.browserWindow.contentView?.children;
@@ -694,8 +587,6 @@ class WindowController {
       this.updateStealthCoverBounds();
       try { view.setVisible?.(true); } catch {}
       try { view.webContents?.invalidate?.(); } catch {}
-      if (animate && !wasStealth) this.releaseStealthBlur(view);
-      else this.clearStealthBlur(view);
       if (this.browserWindow.isFocused?.()) {
         try { view.webContents?.focus?.(); } catch {}
       }
@@ -705,15 +596,14 @@ class WindowController {
     return true;
   }
 
-  exitStealthCover(reason = 'shortcut', { animate = true } = {}) {
+  exitStealthCover(reason = 'shortcut') {
     if (this.closed || !this.stealthCover) return false;
     this.stealthCover = false;
     this.syncStealthFocusGuard();
     if (this.stealthCoverView) {
       // Keep the cover view attached (hidden only) so its compositor surface stays warm
-      // with the pre-armed blur veil ready on frame 0 for the next switch.
+      // for an instant 0ms switch back.
       try { this.stealthCoverView.setVisible?.(false); } catch {}
-      this.armStealthBlur(this.stealthCoverView);
     }
     this.tabController.setViewsSuppressed(false);
     this.shellViewport = this.measureShellViewport();
@@ -725,27 +615,21 @@ class WindowController {
       height: Math.max(1, this.shellViewport.height - restoredY),
     };
     this.tabController.setViewport(this.viewport);
-    const prevPrearmed = this.prearmedBrowserTab;
-    this.prearmedBrowserTab = null;
     if (this.tabController.visiblePage === 'browser') {
       const active = this.tabController.getActive();
-      if (prevPrearmed && prevPrearmed !== active) this.clearStealthBlur(prevPrearmed.view);
       if (active) {
         this.tabController.bringViewToFront(active);
         this.tabController.updateViewBounds();
         try { active.view?.setVisible?.(true); } catch {}
         try { active.view?.webContents?.invalidate?.(); } catch {}
-        if (animate) this.releaseStealthBlur(active.view);
-        else this.clearStealthBlur(active.view);
         this.focusRemote(active);
       } else {
         this.focusShell();
       }
     } else {
-      if (prevPrearmed) this.clearStealthBlur(prevPrearmed.view);
       this.focusShell();
     }
-    this.emitState();
+    this.emitState({ immediate: true });
     return true;
   }
 
@@ -753,7 +637,7 @@ class WindowController {
     if (!this.stealthEnabled || this.closed) return false;
     return this.stealthCover
       ? this.exitStealthCover(reason)
-      : this.enterStealthCover(reason, { animate: true });
+      : this.enterStealthCover(reason);
   }
 
   hideToTray(reason = 'minimize') {
@@ -764,7 +648,7 @@ class WindowController {
       // pre-hide webpage swapchain frame when the window is later shown.
       try { this.browserWindow.setOpacity?.(0); } catch {}
       if (!this.stealthCover) {
-        this.enterStealthCover('tray', { animate: false });
+        this.enterStealthCover('tray');
       }
     }
     this.hiddenToTray = true;
@@ -786,7 +670,7 @@ class WindowController {
     // webpage swapchain frame while Chromium still composites at full 60Hz.
     try { this.browserWindow.setOpacity?.(STEALTH_MASK_OPACITY); } catch {}
     if (!this.stealthCover) {
-      this.enterStealthCover('tray-restore', { animate: false });
+      this.enterStealthCover('tray-restore');
     } else {
       this.tabController.setViewsSuppressed(true);
       const view = this.ensureStealthCoverView();
@@ -801,7 +685,6 @@ class WindowController {
         }
         this.updateStealthCoverBounds();
         try { view.setVisible?.(true); } catch {}
-        this.clearStealthBlur(view);
         try { view.webContents?.invalidate?.(); } catch {}
       }
       this.emitState({ immediate: true });
@@ -844,19 +727,20 @@ class WindowController {
     this.revealTimer = setTimeout(finish, 90);
     this.revealTimer.unref?.();
 
-    try { this.stealthCoverView?.webContents?.invalidate?.(); } catch {}
-    const wc = this.shellWebContents;
-    if (!wc || wc.isDestroyed?.() || typeof wc.executeJavaScript !== 'function') {
+    const coverWc = this.stealthCoverView?.webContents;
+    try { coverWc?.invalidate?.(); } catch {}
+    // Wait on the full-window cover view (unoccluded top surface) when ready;
+    // fall back to shellWebContents if cover view is unavailable.
+    const targetWc = (coverWc && !coverWc.isDestroyed?.() && typeof coverWc.executeJavaScript === 'function')
+      ? coverWc
+      : this.shellWebContents;
+    if (!targetWc || targetWc.isDestroyed?.() || typeof targetWc.executeJavaScript !== 'function') {
       finish();
       return true;
     }
-    const script = `new Promise((resolve) => {
-      const paint = () => requestAnimationFrame(() => requestAnimationFrame(() => requestAnimationFrame(resolve)));
-      if (document.body && document.body.classList.contains('stealth-cover')) paint();
-      else requestAnimationFrame(paint);
-    })`;
+    const script = 'new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)))';
     try {
-      Promise.resolve(wc.executeJavaScript(script, false)).then(finish, finish);
+      Promise.resolve(targetWc.executeJavaScript(script, false)).then(finish, finish);
     } catch {
       finish();
     }

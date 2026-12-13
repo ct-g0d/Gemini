@@ -142,10 +142,10 @@ function createBrowserWindow({ privateMode = false } = {}) {
   return window;
 }
 
-function createRemoteView({ sessionPartition, privateMode = false }) {
+function createRemoteView({ sessionPartition, privateMode = false, stealthCover = false }) {
   const view = new WebContentsView({
     webPreferences: {
-      preload: path.join(__dirname, 'password-preload.js'),
+      preload: path.join(__dirname, stealthCover ? 'stealth-preload.js' : 'password-preload.js'),
       nodeIntegration: false,
       contextIsolation: true,
       sandbox: true,

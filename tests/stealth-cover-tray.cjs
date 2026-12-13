@@ -128,7 +128,7 @@ function makeFakeBrowserWindow() {
   return win;
 }
 
-function runUnitTests() {
+async function runUnitTests() {
   // 1. Toggle shortcut recognition (Ctrl+Alt, Ctrl+Win/Meta, and Ctrl+Fn if emitted)
   assert.equal(isStealthUnlockInput({ type: 'keyDown', control: true, key: 'Alt', code: 'AltLeft' }), true);
   assert.equal(isStealthUnlockInput({ type: 'keyDown', alt: true, key: 'Control', code: 'ControlLeft' }), true);
@@ -160,7 +160,7 @@ function runUnitTests() {
   assert.equal(startupCtrl.stealthCover, false, 'unlock reveals restored startup tab');
   assert.equal(startupCtrl.tabs.getActive().view.visible, true);
 
-  // 3. Blur -> stealth cover with blur effect, stays locked on refocus, unlocks on Ctrl+Alt / Ctrl+Win
+  // 3. Blur -> instant 0ms stealth cover (no blur veil), stays locked on refocus, unlocks on Ctrl+Alt / Ctrl+Win
   let quitting = false;
   const trayHides = [];
   const win = makeFakeBrowserWindow();
@@ -191,19 +191,22 @@ function runUnitTests() {
   assert.ok(controller.stealthCoverView, 'stealth cover view created');
   assert.equal(controller.stealthCoverView.visible, true, 'stealth cover view visible');
   assert.equal(controller.stealthCoverView.webContents.url, 'https://chatgpt.com/');
+  assert.equal(STEALTH_BAR_HEIGHT, 0, 'no separate top bar row in GPT stealth cover');
   assert.deepEqual(controller.stealthCoverView.bounds, {
     x: 0,
-    y: STEALTH_BAR_HEIGHT,
+    y: 0,
     width: 1200,
-    height: 800 - STEALTH_BAR_HEIGHT,
+    height: 800,
   });
-  assert.ok(
-    controller.stealthCoverView.webContents.jsCalls.some((code) => code.includes('__gpt_stealth_blur_veil__') && code.includes('duration: 95')),
-    'snappy 95ms blur release runs on browser -> GPT switch'
+  assert.equal(
+    controller.stealthCoverView.webContents.jsCalls.some((code) => code.includes('__gpt_stealth_blur_veil__')),
+    false,
+    '0ms browser -> GPT switch does not inject blur veil'
   );
-  assert.ok(
-    activeTab.view.webContents.jsCalls.some((code) => code.includes('__gpt_stealth_blur_veil__') && code.includes('opacity:1')),
-    'parked browser tab is pre-armed with frame-0 blur veil for the return switch'
+  assert.equal(
+    activeTab.view.webContents.jsCalls.some((code) => code.includes('__gpt_stealth_blur_veil__')),
+    false,
+    '0ms switch does not pre-arm blur veil on browser tab'
   );
 
   // Background tab attach must be suppressed while stealth cover is active
@@ -224,16 +227,13 @@ function runUnitTests() {
   assert.equal(controller.stealthCover, false, 'Ctrl+Alt unlocks back to full browser');
   assert.equal(controller.stealthCoverView.visible, false, 'cover view parked hidden (still warm)');
   assert.equal(activeTab.view.visible, true, 'browser tab restored immediately');
-  assert.ok(
-    activeTab.view.webContents.jsCalls.some((code) => code.includes('__gpt_stealth_blur_veil__') && code.includes('duration: 95')),
-    'snappy 95ms blur release runs simultaneously on GPT -> browser switch'
-  );
-  assert.ok(
-    controller.stealthCoverView.webContents.jsCalls.at(-1).includes('opacity:1'),
-    'parked ChatGPT cover view is pre-armed with frame-0 blur veil for next switch'
+  assert.equal(
+    activeTab.view.webContents.jsCalls.some((code) => code.includes('__gpt_stealth_blur_veil__')),
+    false,
+    '0ms GPT -> browser switch does not inject blur veil'
   );
 
-  // Toggle BACK into ChatGPT cover from inside a browser tab via Ctrl+Alt (with terse blur)
+  // Toggle BACK into ChatGPT cover from inside a browser tab via Ctrl+Alt (instant 0ms, no blur)
   const blurCallsBefore = controller.stealthCoverView.webContents.jsCalls.length;
   let tabPrevented = false;
   activeTab.view.webContents.emit(
@@ -244,7 +244,7 @@ function runUnitTests() {
   assert.equal(tabPrevented, true, 'Ctrl+Alt inside browser tab handled');
   assert.equal(controller.stealthCover, true, 'Ctrl+Alt inside browser tab flips straight back to ChatGPT cover');
   assert.equal(activeTab.view.visible, false, 'browser tab hidden again under cover');
-  assert.equal(controller.stealthCoverView.webContents.jsCalls.length, blurCallsBefore + 1, 'terse blur effect runs on manual toggle to GPT');
+  assert.equal(controller.stealthCoverView.webContents.jsCalls.length, blurCallsBefore, 'instant 0ms switch injects no blur animation');
 
   // Toggle back to browser via Ctrl+Win on cover view, then back to GPT via Ctrl+Win on shell
   controller.stealthCoverView.webContents.emit(
@@ -303,6 +303,8 @@ function runUnitTests() {
   assert.equal(controller.stealthCover, true, 'restoreFromTray keeps ChatGPT cover active');
   assert.ok(win.opacityAtShow.length >= 1 && win.opacityAtShow[0] > 0 && win.opacityAtShow[0] < 0.02, 'window is masked at 1/255 alpha during show() to prevent stale DWM webpage flash');
   assert.equal(win.contentView.children.at(-1), controller.stealthCoverView, 'ChatGPT cover view is topmost child before reveal');
+  await Promise.resolve();
+  await Promise.resolve();
   assert.equal(win._opacity, 1, 'opacity restores to 1 after paint');
 
   // Unlock, then trigger lock-screen
@@ -457,9 +459,11 @@ app.whenReady().then(async () => {
       webSecurity: true,
     },
   });
-  const createRemoteView = ({ sessionPartition }) => new WebContentsView({
+  const createRemoteView = ({ sessionPartition, stealthCover = false }) => new WebContentsView({
     webPreferences: {
-      preload: ${JSON.stringify(path.join(repoRoot, 'src/password-preload.js'))},
+      preload: stealthCover
+        ? ${JSON.stringify(path.join(repoRoot, 'src/stealth-preload.js'))}
+        : ${JSON.stringify(path.join(repoRoot, 'src/password-preload.js'))},
       nodeIntegration: false,
       contextIsolation: true,
       sandbox: true,
@@ -484,19 +488,32 @@ app.whenReady().then(async () => {
   winCtrl.createTab(${JSON.stringify(`${baseUrl}/work`)}, true);
   await new Promise((r) => setTimeout(r, 700));
 
-  // Verify app starts directly in ChatGPT stealth cover on launch (no browser chrome shown)
+  // Verify app starts directly in ChatGPT stealth cover on launch with full-window cover and integrated 3 icons
   const startupUi = await winCtrl.browserWindow.webContents.executeJavaScript(\`(() => ({
     stealthClass: document.body.classList.contains('stealth-cover'),
     headerDisplay: getComputedStyle(document.querySelector('header')).display,
-    barHidden: document.querySelector('#stealth-bar').hidden,
-    barHeight: Math.round(document.querySelector('#stealth-bar').getBoundingClientRect().height),
+    barDisplay: getComputedStyle(document.querySelector('#stealth-bar')).display,
   }))()\`);
   assert.equal(startupUi.stealthClass, true, 'starts in stealth-cover on app launch');
   assert.equal(startupUi.headerDisplay, 'none', 'browser chrome hidden on app launch');
-  assert.equal(startupUi.barHidden, false, 'stealth bar visible on app launch');
-  assert.equal(startupUi.barHeight, 32, 'stealth bar is 32px on launch');
-  const startupCoverTitle = await winCtrl.stealthCoverView.webContents.executeJavaScript('document.title');
-  assert.equal(startupCoverTitle, 'ChatGPT', 'ChatGPT cover loaded immediately on launch');
+  assert.equal(startupUi.barDisplay, 'none', 'no separate stealth bar row on app launch');
+  assert.equal(winCtrl.stealthCoverView.getBounds().y, 0, 'ChatGPT cover fills full window starting at y=0');
+  const startupCoverInfo = await winCtrl.stealthCoverView.webContents.executeJavaScript(\`(() => {
+    const host = document.getElementById('__chatgpt_win_controls__');
+    const sr = host && host.shadowRoot;
+    const min = sr && sr.querySelector('.win-btn.minimize');
+    const max = sr && sr.querySelector('.win-btn.maximize');
+    const close = sr && sr.querySelector('.win-btn.close');
+    const closeRect = close ? close.getBoundingClientRect() : null;
+    return {
+      title: document.title,
+      hasAllControls: Boolean(min && max && close),
+      topRight: Boolean(closeRect && closeRect.top >= 0 && closeRect.top <= 16 && closeRect.right >= window.innerWidth - 16),
+    };
+  })()\`);
+  assert.equal(startupCoverInfo.title, 'ChatGPT', 'ChatGPT cover loaded immediately on launch');
+  assert.equal(startupCoverInfo.hasAllControls, true, '3 window control icons integrated into ChatGPT page');
+  assert.equal(startupCoverInfo.topRight, true, 'integrated icons sit top-right inside ChatGPT page');
 
   // Unlock with Ctrl+Alt to inspect normal browser UI + Windows caption buttons
   winCtrl.exitStealthCover('shortcut');
@@ -530,29 +547,28 @@ app.whenReady().then(async () => {
   const cookiesBefore = await sessionManager.getNormalSession().cookies.get({ url: ${JSON.stringify(baseUrl)} });
   assert.ok(cookiesBefore.some((c) => c.name === 'auth_token' && c.value === 'keep_me_signed_in'), 'session cookie set');
 
-  // Trigger stealth cover (browser -> GPT)
-  winCtrl.enterStealthCover('blur', { animate: true });
-  await new Promise((r) => setTimeout(r, 700));
+  // Trigger stealth cover (browser -> GPT, 0ms instant switch)
+  winCtrl.enterStealthCover('blur');
+  await new Promise((r) => setTimeout(r, 250));
 
-  const stealthUi = await winCtrl.browserWindow.webContents.executeJavaScript(\`(() => {
-    const bodyHasClass = document.body.classList.contains('stealth-cover');
-    const headerDisplay = getComputedStyle(document.querySelector('header')).display;
-    const bar = document.querySelector('#stealth-bar');
-    const barRect = bar.getBoundingClientRect();
-    const closeRect = document.querySelector('#stealth-close').getBoundingClientRect();
-    return {
-      bodyHasClass,
-      headerDisplay,
-      barHidden: bar.hidden,
-      barHeight: Math.round(barRect.height),
-      closeRightAligned: closeRect.right >= window.innerWidth - 2,
-    };
-  })()\`);
+  const stealthUi = await winCtrl.browserWindow.webContents.executeJavaScript(\`(() => ({
+    bodyHasClass: document.body.classList.contains('stealth-cover'),
+    headerDisplay: getComputedStyle(document.querySelector('header')).display,
+    barDisplay: getComputedStyle(document.querySelector('#stealth-bar')).display,
+  }))()\`);
   assert.equal(stealthUi.bodyHasClass, true, 'stealth-cover class active');
   assert.equal(stealthUi.headerDisplay, 'none', 'all browser chrome hidden in stealth cover');
-  assert.equal(stealthUi.barHidden, false, 'stealth top bar visible');
-  assert.equal(stealthUi.barHeight, 32, 'stealth top bar is 32px');
-  assert.equal(stealthUi.closeRightAligned, true, 'stealth - square x on top right');
+  assert.equal(stealthUi.barDisplay, 'none', 'no separate top bar row in stealth cover');
+  assert.equal(winCtrl.stealthCoverView.getBounds().y, 0, 'stealth cover view covers y=0..height');
+
+  // Clicking integrated minimize icon inside ChatGPT page hides window to tray
+  await winCtrl.stealthCoverView.webContents.executeJavaScript(\`document.getElementById('__chatgpt_win_controls__').shadowRoot.querySelector('.win-btn.minimize').click()\`);
+  await new Promise((r) => setTimeout(r, 80));
+  assert.equal(winCtrl.hiddenToTray, true, 'integrated minimize icon hides window to tray');
+  controller.restoreFromTray();
+  await new Promise((r) => setTimeout(r, 150));
+  assert.equal(winCtrl.hiddenToTray, false, 'restoreFromTray brings window back after integrated minimize');
+  assert.equal(winCtrl.browserWindow.getOpacity(), 1, 'opacity restores cleanly to 1');
 
   // Verify cover view loaded GPT page and shares the exact same session cookies
   const coverTitle = await winCtrl.stealthCoverView.webContents.executeJavaScript('document.title');
@@ -631,7 +647,7 @@ app.whenReady().then(async () => {
 }
 
 (async () => {
-  runUnitTests();
+  await runUnitTests();
   await runLiveElectronCheck();
-  console.log('PASS: ChatGPT stealth cover, terse blur transition, Ctrl+Alt/Ctrl+Win unlock, Windows caption buttons, minimize/close-to-tray, and sign-in cookie preservation.');
+  console.log('PASS: ChatGPT 0ms stealth cover, integrated webpage window icons, Ctrl+Alt/Ctrl+Win toggle, tray restore masking, and sign-in cookie preservation.');
 })();
