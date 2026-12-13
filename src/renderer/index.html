@@ -9,17 +9,24 @@
   <script src="app.js" defer></script>
 </head>
 <body>
+  <div id="stealth-bar" class="stealth-bar" aria-label="窗口控制" hidden>
+    <div class="window-controls stealth-controls">
+      <button class="win-btn minimize" id="stealth-minimize" aria-label="最小化到托盘" title="最小化到托盘"><svg class="icon win-icon" viewBox="0 0 10 10" aria-hidden="true"><path d="M1 5h8" fill="none" stroke="currentColor" stroke-width="1" shape-rendering="crispEdges"/></svg></button>
+      <button class="win-btn maximize" id="stealth-maximize" aria-label="最大化" title="最大化"><svg class="icon win-icon win-icon-max" viewBox="0 0 10 10" aria-hidden="true"><rect x="1.5" y="1.5" width="7" height="7" fill="none" stroke="currentColor" stroke-width="1" shape-rendering="crispEdges"/></svg><svg class="icon win-icon win-icon-restore" viewBox="0 0 10 10" aria-hidden="true"><path d="M2.5 3.5h5v5h-5z M3.5 3.5V1.5h5v5H7.5" fill="none" stroke="currentColor" stroke-width="1" shape-rendering="crispEdges"/></svg></button>
+      <button class="win-btn close" id="stealth-close" aria-label="最小化到托盘" title="最小化到托盘"><svg class="icon win-icon" viewBox="0 0 10 10" aria-hidden="true"><path d="M1.5 1.5l7 7M8.5 1.5l-7 7" fill="none" stroke="currentColor" stroke-width="1.1"/></svg></button>
+    </div>
+  </div>
   <header>
     <div class="titlebar">
-      <div class="window-controls" aria-label="窗口控制">
-        <button class="traffic close" id="close-window" aria-label="关闭窗口"><img class="tl tl-base" src="../assets/icons/traffic/close.png" alt="" draggable="false"><img class="tl tl-hover" src="../assets/icons/traffic/close-hover.png" alt="" draggable="false"></button>
-        <button class="traffic minimize" id="minimize-window" aria-label="最小化窗口"><img class="tl tl-base" src="../assets/icons/traffic/minimize.png" alt="" draggable="false"><img class="tl tl-hover" src="../assets/icons/traffic/minimize-hover.png" alt="" draggable="false"></button>
-        <button class="traffic fullscreen" id="fullscreen-window" aria-label="进入全屏"><img class="tl tl-base" src="../assets/icons/traffic/fullscreen.png" alt="" draggable="false"><img class="tl tl-hover" src="../assets/icons/traffic/fullscreen-hover.png" alt="" draggable="false"></button>
-      </div>
       <button class="tool tab-search" id="tab-search" aria-label="搜索标签页" title="搜索标签页"><i class="icon down"></i></button>
       <div id="tabs" role="tablist" aria-label="标签页"></div>
       <button class="tool add-tab" id="add-tab" aria-label="添加标签页" title="新建标签页 (Ctrl+T)"><i class="icon add"></i></button>
       <div class="window-drag"></div>
+      <div class="window-controls" aria-label="窗口控制">
+        <button class="win-btn minimize" id="minimize-window" aria-label="最小化到托盘" title="最小化到托盘"><svg class="icon win-icon" viewBox="0 0 10 10" aria-hidden="true"><path d="M1 5h8" fill="none" stroke="currentColor" stroke-width="1" shape-rendering="crispEdges"/></svg></button>
+        <button class="win-btn maximize" id="fullscreen-window" aria-label="最大化" title="最大化"><svg class="icon win-icon win-icon-max" viewBox="0 0 10 10" aria-hidden="true"><rect x="1.5" y="1.5" width="7" height="7" fill="none" stroke="currentColor" stroke-width="1" shape-rendering="crispEdges"/></svg><svg class="icon win-icon win-icon-restore" viewBox="0 0 10 10" aria-hidden="true"><path d="M2.5 3.5h5v5h-5z M3.5 3.5V1.5h5v5H7.5" fill="none" stroke="currentColor" stroke-width="1" shape-rendering="crispEdges"/></svg></button>
+        <button class="win-btn close" id="close-window" aria-label="最小化到托盘" title="最小化到托盘"><svg class="icon win-icon" viewBox="0 0 10 10" aria-hidden="true"><path d="M1.5 1.5l7 7M8.5 1.5l-7 7" fill="none" stroke="currentColor" stroke-width="1.1"/></svg></button>
+      </div>
     </div>
     <div class="toolbar" aria-label="浏览器工具栏">
       <button class="tool" id="back" aria-label="后退" title="后退 (Alt+←)"><i class="icon back"></i></button>

@@ -53,6 +53,10 @@ class AppController {
     idFactory = () => crypto.randomUUID(),
     transferNow = () => Date.now(),
     transferTokenFactory = () => crypto.randomUUID(),
+    stealthEnabled = false,
+    stealthCoverUrl = undefined,
+    trayEnabled = false,
+    onTrayHide = null,
   } = {}) {
     if (!store || !sessionManager || typeof createBrowserWindow !== 'function' || typeof createRemoteView !== 'function') throw new Error('AppController dependencies are incomplete');
     this.app = app;
@@ -79,6 +83,10 @@ class AppController {
     this.recentlyClosedWindows = [];
     this.recentlyClosedWindowLimit = 10;
     this.quitting = false;
+    this.stealthEnabled = Boolean(stealthEnabled);
+    this.stealthCoverUrl = stealthCoverUrl;
+    this.trayEnabled = Boolean(trayEnabled);
+    this.onTrayHide = typeof onTrayHide === 'function' ? onTrayHide : null;
     this.historyMaintenanceTimer = setInterval(() => {
       if (this.store.pruneHistory?.()) this.emitModeState('normal');
     }, 60 * 60 * 1000);
@@ -199,6 +207,11 @@ class AppController {
       onTabStateSaved: (tab, snapshot) => this.handleTabStateSaved(controller, tab, snapshot),
       stateProvider: (owner) => this.stateFor(owner),
       deferLocalViews: true,
+      stealthEnabled: this.stealthEnabled,
+      stealthCoverUrl: this.stealthCoverUrl,
+      onHideToTray: this.trayEnabled ? (owner, reason) => this.hideWindowToTray(owner, reason) : null,
+      isQuitting: () => Boolean(this.quitting),
+      onStealthWindowOpen: (owner, details, view) => this.handleStealthWindowOpen(owner, details, view),
     });
     controller.applySettings(settings);
     controller.overlay = overlayController;
@@ -213,6 +226,7 @@ class AppController {
     browserWindow.webContents.once?.('did-finish-load', () => {
       controller.overlay?.warmUp?.();
       if (ensureInitialTab && !controller.tabs.getActive()) controller.createTab('', true);
+      if (this.stealthEnabled && !privateMode) controller.scheduleStealthPrewarm?.();
       this.emitState(controller);
     });
     // A dead shell renderer leaves the window frozen; reload it and resend state.
@@ -610,6 +624,7 @@ class AppController {
     }
     if (action === 'help') return controller.showPage('settings');
     if (action === 'quit') {
+      this.quitting = true;
       this.app?.quit?.();
       return true;
     }
@@ -1135,6 +1150,77 @@ class AppController {
     const url = details?.url;
     if (isHttpUrl(url) || isFileUrl(url)) controller.createTab(url, true);
     return { action: 'deny' };
+  }
+
+  handleStealthWindowOpen(controller, details = {}, view = null) {
+    if (!controller || controller.closed) return { action: 'deny' };
+    const url = details?.url;
+    if (this.popupManager && typeof this.popupManager.handleWindowOpen === 'function') {
+      try {
+        const response = this.popupManager.handleWindowOpen({
+          owner: controller,
+          tab: null,
+          webContents: view?.webContents || null,
+          details,
+          openTab: (nextUrl) => {
+            if (!isHttpUrl(nextUrl)) return false;
+            try {
+              const loaded = view?.webContents?.loadURL?.(nextUrl);
+              if (loaded && typeof loaded.catch === 'function') loaded.catch(() => {});
+            } catch {}
+            return true;
+          },
+        });
+        if (response && (response.action === 'allow' || response.action === 'deny')) return response;
+      } catch {}
+    }
+    if (isHttpUrl(url) && view?.webContents && !view.webContents.isDestroyed?.()) {
+      try {
+        const loaded = view.webContents.loadURL?.(url);
+        if (loaded && typeof loaded.catch === 'function') loaded.catch(() => {});
+      } catch {}
+    }
+    return { action: 'deny' };
+  }
+
+  hideWindowToTray(controller, reason = 'minimize') {
+    if (!controller || controller.closed) return false;
+    try { controller.browserWindow.hide?.(); } catch {}
+    try { this.onTrayHide?.(controller, reason); } catch {}
+    return true;
+  }
+
+  enterStealthCoverAll(reason = 'lock-screen', { animate = false } = {}) {
+    let count = 0;
+    for (const controller of this.windows.values()) {
+      if (controller.closed || !controller.stealthEnabled) continue;
+      if (controller.enterStealthCover?.(reason, { animate })) count += 1;
+    }
+    return count;
+  }
+
+  restoreFromTray() {
+    let target = null;
+    for (const controller of this.windows.values()) {
+      if (!controller.closed && controller.hiddenToTray && controller.mode === 'normal') {
+        target = controller;
+        break;
+      }
+    }
+    if (!target) {
+      for (const controller of this.windows.values()) {
+        if (!controller.closed && controller.hiddenToTray) {
+          target = controller;
+          break;
+        }
+      }
+    }
+    if (!target) return this.activate();
+    target.hiddenToTray = false;
+    if (target.browserWindow.isMinimized?.()) target.browserWindow.restore?.();
+    target.browserWindow.show?.();
+    target.browserWindow.focus?.();
+    return target;
   }
 
   activate() {

@@ -1,6 +1,52 @@
 const { TabController, primaryModifierPressed, zoomActionForInput } = require('./tab-controller.js');
 
 const REMOTE_VIEWPORT_MIN_Y = 87;
+const STEALTH_BAR_HEIGHT = 32;
+const STEALTH_COVER_URL = 'https://chatgpt.com/';
+const STEALTH_FOCUS_GUARD_INTERVAL_MS = 500;
+const STEALTH_PREWARM_DELAY_MS = 1500;
+
+function isStealthUnlockInput(input = {}) {
+  if (!input || input.type !== 'keyDown' || input.isAutoRepeat) return false;
+  const key = String(input.key || '');
+  const code = String(input.code || '');
+  const ctrl = Boolean(input.control);
+  const alt = Boolean(input.alt);
+  const meta = Boolean(input.meta);
+  const isCtrlKey = key === 'Control' || code === 'ControlLeft' || code === 'ControlRight';
+  const isAltKey = key === 'Alt' || code === 'AltLeft' || code === 'AltRight';
+  const isMetaKey = key === 'Meta' || code === 'MetaLeft' || code === 'MetaRight';
+  if (ctrl && (isAltKey || isMetaKey)) return true;
+  if ((alt || meta) && isCtrlKey) return true;
+  return false;
+}
+
+const STEALTH_BLUR_VEIL_SCRIPT = `(() => {
+  try {
+    const id = '__gpt_stealth_blur_veil__';
+    const prev = document.getElementById(id);
+    if (prev) prev.remove();
+    const el = document.createElement('div');
+    el.id = id;
+    const dark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+    el.style.cssText = [
+      'position:fixed', 'inset:0', 'z-index:2147483647', 'pointer-events:none',
+      'backdrop-filter:blur(16px)', '-webkit-backdrop-filter:blur(16px)',
+      'background:' + (dark ? 'rgba(33,33,33,0.18)' : 'rgba(255,255,255,0.18)'),
+      'opacity:1',
+      'transition:opacity 180ms cubic-bezier(0.2,0,0,1),backdrop-filter 180ms cubic-bezier(0.2,0,0,1),-webkit-backdrop-filter 180ms cubic-bezier(0.2,0,0,1)'
+    ].join(';');
+    const host = document.documentElement || document.body;
+    if (!host) return;
+    host.appendChild(el);
+    requestAnimationFrame(() => requestAnimationFrame(() => {
+      el.style.opacity = '0';
+      el.style.backdropFilter = 'blur(0px)';
+      el.style.webkitBackdropFilter = 'blur(0px)';
+    }));
+    setTimeout(() => { try { el.remove(); } catch {} }, 240);
+  } catch {}
+})();`;
 
 function clamp(value, min, max) {
   return Math.min(max, Math.max(min, value));
@@ -64,6 +110,11 @@ class WindowController {
     keepOneTab = false,
     deferLocalViews = false,
     stateProvider = () => ({}),
+    stealthEnabled = false,
+    stealthCoverUrl = STEALTH_COVER_URL,
+    onHideToTray = null,
+    isQuitting = () => false,
+    onStealthWindowOpen = null,
   } = {}) {
     if (!id || !browserWindow || typeof viewFactory !== 'function') throw new Error('WindowController requires an id, BrowserWindow, and view factory');
     this.id = id;
@@ -79,6 +130,19 @@ class WindowController {
     this.onNormalClose = onNormalClose;
     this.stateProvider = stateProvider;
     this.onTabStateSaved = onTabStateSaved;
+    this.stealthEnabled = Boolean(stealthEnabled);
+    this.stealthCoverUrl = typeof stealthCoverUrl === 'string' && stealthCoverUrl.trim() ? stealthCoverUrl.trim() : STEALTH_COVER_URL;
+    this.onHideToTray = typeof onHideToTray === 'function' ? onHideToTray : null;
+    this.isQuitting = typeof isQuitting === 'function' ? isQuitting : () => false;
+    this.onStealthWindowOpen = typeof onStealthWindowOpen === 'function' ? onStealthWindowOpen : null;
+    this.stealthCover = false;
+    this.stealthCoverView = null;
+    this.stealthCoverAttached = false;
+    this.stealthFocusGuardTimer = null;
+    this.stealthPrewarmTimer = null;
+    this.hasBeenFocused = Boolean(browserWindow.isFocused?.());
+    this.hiddenToTray = false;
+    this.viewFactory = viewFactory;
     this.closed = false;
     this.closeRequested = false;
     this.closeSnapshot = null;
@@ -155,6 +219,11 @@ class WindowController {
     this.tabs = this.tabController;
     browserWindow.webContents?.setZoomFactor?.(1);
     browserWindow.webContents?.on?.('before-input-event', (event, input = {}) => {
+      if (this.stealthCover && isStealthUnlockInput(input)) {
+        event.preventDefault?.();
+        this.exitStealthCover('shortcut');
+        return;
+      }
       if (input.type !== 'keyDown') return;
       if (!primaryModifierPressed(input)) return;
       const action = zoomActionForInput(input);
@@ -163,6 +232,7 @@ class WindowController {
       this.tabController.zoomActive(action);
     });
     browserWindow.on?.('app-command', (event, cmd) => {
+      if (this.stealthCover) return;
       if (cmd === 'browser-backward') {
         event.preventDefault?.();
         this.tabController.goBack();
@@ -171,33 +241,85 @@ class WindowController {
         this.tabController.goForward();
       }
     });
-    browserWindow.on?.('focus', () => { this.active = true; this.emitState(); });
-    browserWindow.on?.('blur', () => { this.active = false; this.emitState(); });
+    browserWindow.on?.('focus', () => {
+      this.active = true;
+      this.hasBeenFocused = true;
+      this.hiddenToTray = false;
+      if (this.stealthCover && this.stealthCoverView && !this.stealthCoverView.webContents?.isDestroyed?.()) {
+        try { this.stealthCoverView.webContents.focus?.(); } catch {}
+      }
+      this.emitState();
+    });
+    browserWindow.on?.('blur', () => {
+      this.active = false;
+      if (this.stealthEnabled && !this.stealthCover && !this.closed && !this.isQuitting() && !browserWindow.isFocused?.()) {
+        this.enterStealthCover('blur', { animate: true });
+        return;
+      }
+      this.emitState();
+    });
+    browserWindow.on?.('minimize', (event) => {
+      if (this.closed || this.isQuitting()) return;
+      if (this.onHideToTray) {
+        event?.preventDefault?.();
+        this.hideToTray('minimize');
+      } else if (this.stealthEnabled && !this.stealthCover) {
+        this.enterStealthCover('minimize', { animate: false });
+      }
+    });
+    browserWindow.on?.('hide', () => {
+      if (this.closed || this.isQuitting()) return;
+      if (this.stealthEnabled && !this.stealthCover) {
+        this.enterStealthCover('hide', { animate: false });
+      }
+    });
     browserWindow.on?.('maximize', () => { this.maximized = true; this.emitState(); });
     browserWindow.on?.('unmaximize', () => { this.maximized = false; this.emitState(); });
     browserWindow.on?.('enter-full-screen', () => { this.fullscreen = true; this.emitState(); });
     browserWindow.on?.('leave-full-screen', () => { this.fullscreen = false; this.emitState(); });
     browserWindow.on?.('resize', () => {
       this.shellViewport = this.measureShellViewport();
-      this.setViewport({ x: 0, y: this.viewport.y, width: this.shellViewport.width, height: Math.max(1, this.shellViewport.height - this.viewport.y) });
+      if (this.stealthCover) {
+        this.updateStealthCoverBounds();
+      } else {
+        this.setViewport({ x: 0, y: this.viewport.y, width: this.shellViewport.width, height: Math.max(1, this.shellViewport.height - this.viewport.y) });
+      }
       this.overlayController?.updateViewport?.();
     });
     browserWindow.on?.('closed', () => {
       if (this.closed) return;
       this.closed = true;
+      this.stopStealthTimers();
+      this.destroyStealthCoverView();
       if (!this.closeSnapshot && !this.privateMode) this.closeSnapshot = this.captureCloseSnapshot();
       this.permissionManager?.clearOwner?.(this.id);
       this.overlayController?.destroy?.();
       this.tabController.destroyAll();
       this.onClosed(this);
     });
-    browserWindow.on?.('close', () => {
+    browserWindow.on?.('close', (event) => {
+      if (!this.closed && !this.closeRequested && !this.isQuitting() && this.onHideToTray) {
+        event?.preventDefault?.();
+        this.hideToTray('close');
+        return;
+      }
       if (!this.closed && !this.privateMode && !this.closeSnapshot) {
         this.closeSnapshot = this.captureCloseSnapshot();
       }
       this.onTabStateSaved?.(null, null);
       this.permissionManager?.clearOwner?.(this.id);
     });
+    if (this.stealthEnabled) {
+      this.stealthFocusGuardTimer = setInterval(() => {
+        if (this.closed || this.stealthCover || this.isQuitting() || !this.hasBeenFocused) return;
+        const visible = typeof browserWindow.isVisible === 'function' ? browserWindow.isVisible() : true;
+        const focused = typeof browserWindow.isFocused === 'function' ? browserWindow.isFocused() : true;
+        if (visible && !focused) {
+          this.enterStealthCover('not-on-top', { animate: true });
+        }
+      }, STEALTH_FOCUS_GUARD_INTERVAL_MS);
+      this.stealthFocusGuardTimer.unref?.();
+    }
   }
 
   get shellWebContents() {
@@ -296,7 +418,9 @@ class WindowController {
   }
 
   ownsWebContents(webContents) {
-    return this.tabController.ownsWebContents(webContents) || this.overlayController?.ownsWebContents?.(webContents) === true;
+    return this.tabController.ownsWebContents(webContents)
+      || this.overlayController?.ownsWebContents?.(webContents) === true
+      || Boolean(this.stealthCoverView && this.stealthCoverView.webContents === webContents);
   }
 
   getState() {
@@ -313,9 +437,188 @@ class WindowController {
       maximized: this.maximized,
       fullscreen: this.fullscreen,
       htmlFullscreen: this.htmlFullscreen,
+      stealthCover: this.stealthCover,
       overlay: this.overlayController?.getState?.() || { open: false },
       tabLayout: this.tabController.tabLayout,
     };
+  }
+
+  stopStealthTimers() {
+    if (this.stealthFocusGuardTimer) {
+      clearInterval(this.stealthFocusGuardTimer);
+      this.stealthFocusGuardTimer = null;
+    }
+    if (this.stealthPrewarmTimer) {
+      clearTimeout(this.stealthPrewarmTimer);
+      this.stealthPrewarmTimer = null;
+    }
+  }
+
+  scheduleStealthPrewarm(delayMs = STEALTH_PREWARM_DELAY_MS) {
+    if (!this.stealthEnabled || this.closed || this.stealthCoverView || this.stealthPrewarmTimer) return false;
+    this.stealthPrewarmTimer = setTimeout(() => {
+      this.stealthPrewarmTimer = null;
+      if (this.closed || this.stealthCoverView) return;
+      this.ensureStealthCoverView();
+    }, Math.max(0, Number(delayMs) || 0));
+    this.stealthPrewarmTimer.unref?.();
+    return true;
+  }
+
+  ensureStealthCoverView() {
+    if (this.closed) return null;
+    if (this.stealthCoverView && !this.stealthCoverView.webContents?.isDestroyed?.()) {
+      return this.stealthCoverView;
+    }
+    const view = this.viewFactory({ stealthCover: true });
+    if (!view) return null;
+    this.stealthCoverView = view;
+    this.stealthCoverAttached = false;
+    try { view.setVisible?.(false); } catch {}
+    const wc = view.webContents;
+    wc?.on?.('before-input-event', (event, input = {}) => {
+      if (this.stealthCover && isStealthUnlockInput(input)) {
+        event.preventDefault?.();
+        this.exitStealthCover('shortcut');
+      }
+    });
+    if (typeof wc?.setWindowOpenHandler === 'function') {
+      wc.setWindowOpenHandler((details) => {
+        if (typeof this.onStealthWindowOpen === 'function') {
+          return this.onStealthWindowOpen(this, details, view);
+        }
+        return { action: 'deny' };
+      });
+    }
+    try {
+      const loadResult = wc?.loadURL?.(this.stealthCoverUrl);
+      if (loadResult && typeof loadResult.catch === 'function') loadResult.catch(() => {});
+    } catch {}
+    return view;
+  }
+
+  destroyStealthCoverView() {
+    const view = this.stealthCoverView;
+    this.stealthCoverView = null;
+    this.stealthCoverAttached = false;
+    if (!view) return;
+    try { this.browserWindow.contentView?.removeChildView?.(view); } catch {}
+    try { view.setVisible?.(false); } catch {}
+    try {
+      if (!view.webContents?.isDestroyed?.()) {
+        view.webContents?.close?.();
+        view.webContents?.destroy?.();
+      }
+    } catch {}
+  }
+
+  stealthCoverBounds() {
+    this.shellViewport = this.measureShellViewport();
+    const y = Math.min(STEALTH_BAR_HEIGHT, Math.max(0, this.shellViewport.height - 1));
+    return {
+      x: 0,
+      y,
+      width: Math.max(1, this.shellViewport.width),
+      height: Math.max(1, this.shellViewport.height - y),
+    };
+  }
+
+  updateStealthCoverBounds() {
+    if (!this.stealthCoverView || this.closed) return null;
+    const bounds = this.stealthCoverBounds();
+    try { this.stealthCoverView.setBounds?.(bounds); } catch {}
+    return bounds;
+  }
+
+  triggerStealthBlurEffect() {
+    const wc = this.stealthCoverView?.webContents;
+    if (!wc || wc.isDestroyed?.() || typeof wc.executeJavaScript !== 'function') return false;
+    try {
+      const promise = wc.executeJavaScript(STEALTH_BLUR_VEIL_SCRIPT, false);
+      if (promise && typeof promise.catch === 'function') promise.catch(() => {});
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  enterStealthCover(reason = 'manual', { animate = true } = {}) {
+    if (this.closed) return false;
+    const wasStealth = this.stealthCover;
+    this.stealthCover = true;
+    try { this.overlayController?.dismiss?.(); } catch {}
+    this.tabController.setViewsSuppressed(true);
+    const view = this.ensureStealthCoverView();
+    if (view) {
+      if (!this.stealthCoverAttached) {
+        try {
+          this.browserWindow.contentView?.addChildView?.(view);
+          this.stealthCoverAttached = true;
+        } catch {}
+      }
+      this.updateStealthCoverBounds();
+      try { view.setVisible?.(true); } catch {}
+      try { view.webContents?.invalidate?.(); } catch {}
+      if (animate && !wasStealth) this.triggerStealthBlurEffect();
+      if (this.browserWindow.isFocused?.()) {
+        try { view.webContents?.focus?.(); } catch {}
+      }
+    }
+    try { this.browserWindow.setTitle?.('ChatGPT'); } catch {}
+    this.emitState();
+    return true;
+  }
+
+  exitStealthCover(reason = 'shortcut') {
+    if (this.closed || !this.stealthCover) return false;
+    this.stealthCover = false;
+    if (this.stealthCoverView) {
+      try { this.stealthCoverView.setVisible?.(false); } catch {}
+      if (this.stealthCoverAttached) {
+        try { this.browserWindow.contentView?.removeChildView?.(this.stealthCoverView); } catch {}
+        this.stealthCoverAttached = false;
+      }
+    }
+    this.tabController.setViewsSuppressed(false);
+    this.shellViewport = this.measureShellViewport();
+    const restoredY = Math.min(this.viewport.y, Math.max(0, this.shellViewport.height - 1));
+    this.viewport = {
+      x: 0,
+      y: restoredY,
+      width: Math.max(1, this.shellViewport.width),
+      height: Math.max(1, this.shellViewport.height - restoredY),
+    };
+    this.tabController.setViewport(this.viewport);
+    if (this.tabController.visiblePage === 'browser') {
+      const active = this.tabController.getActive();
+      if (active) {
+        this.tabController.bringViewToFront(active);
+        this.tabController.updateViewBounds();
+        try { active.view?.setVisible?.(true); } catch {}
+        this.focusRemote(active);
+      } else {
+        this.focusShell();
+      }
+    } else {
+      this.focusShell();
+    }
+    this.emitState();
+    return true;
+  }
+
+  hideToTray(reason = 'minimize') {
+    if (this.closed) return false;
+    if (this.stealthEnabled && !this.stealthCover) {
+      this.enterStealthCover('tray', { animate: false });
+    }
+    this.hiddenToTray = true;
+    if (this.onHideToTray) {
+      this.onHideToTray(this, reason);
+    } else {
+      try { this.browserWindow.hide?.(); } catch {}
+    }
+    this.emitState();
+    return true;
   }
 
   captureCloseSnapshot() {
@@ -463,6 +766,10 @@ class WindowController {
     const y = clamp(finiteInteger(bounds.y, this.viewport.y), minimumY, Math.max(minimumY, maxHeight - 1));
     const height = clamp(finiteInteger(bounds.height, this.viewport.height), 1, Math.max(1, maxHeight - y));
     this.viewport = { x, y, width, height };
+    if (this.stealthCover) {
+      this.updateStealthCoverBounds();
+      return this.stealthCoverBounds();
+    }
     if (this.htmlFullscreen) {
       // Reattaching the view cancels Chromium's HTML fullscreen session.
       this.tabController.viewport = { ...this.shellViewport };
@@ -502,6 +809,9 @@ class WindowController {
   }
 
   minimize() {
+    if (this.onHideToTray && !this.closed && !this.isQuitting()) {
+      return this.hideToTray('minimize');
+    }
     this.browserWindow.minimize?.();
     return true;
   }
@@ -537,6 +847,8 @@ class WindowController {
   finalizeClose() {
     if (this.closed || this.closeRequested) return false;
     this.closeRequested = true;
+    this.stopStealthTimers();
+    this.destroyStealthCoverView();
     if (!this.privateMode) {
       this.closeSnapshot = this.captureCloseSnapshot();
       this.onTabStateSaved?.(null, null);
@@ -550,10 +862,13 @@ class WindowController {
 
   close() {
     if (this.closed) return false;
+    if (this.onHideToTray && !this.isQuitting()) {
+      return this.hideToTray('close');
+    }
     if (this.privateMode && typeof this.onPrivateClose === 'function') return this.onPrivateClose(this);
     if (!this.privateMode && typeof this.onNormalClose === 'function') return this.onNormalClose(this);
     return this.finalizeClose();
   }
 }
 
-module.exports = { WindowController };
+module.exports = { WindowController, STEALTH_BAR_HEIGHT, STEALTH_COVER_URL, isStealthUnlockInput };
