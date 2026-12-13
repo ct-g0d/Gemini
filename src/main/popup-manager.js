@@ -38,6 +38,21 @@ function isAboutBlank(value) {
   return typeof value === 'string' && value.trim().toLowerCase().startsWith('about:');
 }
 
+function isBlobUrl(value) {
+  return typeof value === 'string' && value.trim().toLowerCase().startsWith('blob:');
+}
+
+function isDataUrl(value) {
+  return typeof value === 'string' && value.trim().toLowerCase().startsWith('data:');
+}
+
+function hasPostBody(details = {}) {
+  const postBody = details?.postBody;
+  if (!postBody || typeof postBody !== 'object') return false;
+  if (Array.isArray(postBody.data) && postBody.data.length > 0) return true;
+  return typeof postBody.contentType === 'string' && postBody.contentType.trim().length > 0;
+}
+
 function formatPopupTitle(rawTitle, rawUrl) {
   let host = '';
   let secure = false;
@@ -109,7 +124,8 @@ class PopupManager {
     const openInTab = (target, activate) => {
       if (typeof openTab !== 'function') return false;
       try {
-        return openTab(target, activate) || false;
+        const referrer = typeof details?.referrer?.url === 'string' && details.referrer.url ? details.referrer.url : '';
+        return (referrer ? openTab(target, activate, { httpReferrer: referrer }) : openTab(target, activate)) || false;
       } catch {
         return false;
       }
@@ -117,7 +133,24 @@ class PopupManager {
     // Script-driven blank popups (OAuth, print previews, document.write flows)
     // require a live opener, so they always become popup windows.
     if (isAboutBlank(url)) return this.allowPopup({ webContents, details });
+    // Data URLs opened via target=_blank or window.open (e.g. 2FA backup codes,
+    // exported files) are blocked from top-frame navigation by Chromium, so
+    // hand them directly to the opener's download pipeline instead of denying.
+    if (isDataUrl(url)) {
+      if (typeof webContents?.downloadURL === 'function') {
+        try { webContents.downloadURL(url); } catch {}
+      }
+      return { action: 'deny' };
+    }
+    // Blob URLs need the opener's session and blob store; let Chromium open
+    // them in a popup window (which auto-closes if it immediately triggers a
+    // download without rendering a page).
+    if (isBlobUrl(url)) return this.allowPopup({ webContents, details });
     if (!isHttpUrl(url)) return { action: 'deny' };
+    // POST form submissions targeting _blank (e.g. CSRF-protected backup code
+    // downloads) must stay on Chromium's native popup path so details.postBody
+    // is preserved instead of downgraded to a GET tab.
+    if (hasPostBody(details)) return this.allowPopup({ webContents, details });
     if (disposition === 'background-tab') {
       openInTab(url, false);
       return { action: 'deny' };
@@ -170,11 +203,29 @@ class PopupManager {
         owned.add(popupWcId);
       }
     }
+    let hasCommittedDocument = false;
+    let downloadTriggered = false;
+    let downloadCloseTimer = null;
+    const popupSession = popupWc?.session || null;
+    const onPopupDownload = (_event, _item, dlWebContents) => {
+      if (dlWebContents !== popupWc || hasCommittedDocument) return;
+      downloadTriggered = true;
+      if (downloadCloseTimer) clearTimeout(downloadCloseTimer);
+      downloadCloseTimer = setTimeout(() => {
+        downloadCloseTimer = null;
+        try {
+          if (!hasCommittedDocument && window && !window.isDestroyed?.()) window.close?.();
+        } catch {}
+      }, 250);
+      downloadCloseTimer.unref?.();
+    };
+    try { popupSession?.on?.('will-download', onPopupDownload); } catch {}
     const updateTitle = () => {
       try {
         if (!window || window.isDestroyed()) return;
         const pageTitle = popupWc?.getTitle?.() || '';
         const pageUrl = popupWc?.getURL?.() || '';
+        if (pageUrl && !isAboutBlank(pageUrl)) hasCommittedDocument = true;
         window.setTitle(formatPopupTitle(pageTitle, pageUrl));
       } catch {}
     };
@@ -205,6 +256,7 @@ class PopupManager {
     try {
       window?.once?.('ready-to-show', () => {
         try {
+          if (downloadTriggered && !hasCommittedDocument) return;
           window?.show?.();
         } catch {
           // Showing is best effort; the window remains usable when visible.
@@ -213,10 +265,18 @@ class PopupManager {
     } catch {
       // Showing is best effort.
     }
-    try {
-      window?.once?.('closed', () => this.untrack(popupWcId));
-    } catch {
+    const cleanupPopup = () => {
+      if (downloadCloseTimer) {
+        clearTimeout(downloadCloseTimer);
+        downloadCloseTimer = null;
+      }
+      try { popupSession?.removeListener?.('will-download', onPopupDownload); } catch {}
       this.untrack(popupWcId);
+    };
+    try {
+      window?.once?.('closed', cleanupPopup);
+    } catch {
+      cleanupPopup();
     }
     this.trackOpener(webContents, openerWcId);
     return window;

@@ -1172,9 +1172,9 @@ class AppController {
           tab,
           webContents,
           details,
-          openTab: (url, activate = true) => {
+          openTab: (url, activate = true, options = {}) => {
             if (!isHttpUrl(url) && !isFileUrl(url)) return false;
-            controller.createTab(url, activate !== false);
+            controller.createTab(url, activate !== false, options && typeof options === 'object' ? options : {});
             return true;
           },
         });

@@ -65,7 +65,7 @@ function destroyAppTray() {
 // Windows raise the firewall prompt for an unsigned portable app. Nothing in
 // ChatGPT uses Cast, so the whole subsystem stays off. Must run before ready.
 app.commandLine.appendSwitch('disable-features', 'MediaRouter');
-app.commandLine.appendSwitch('enable-features', 'SpareRendererForSitePerProcess,BackForwardCache,ParallelDownloading');
+app.commandLine.appendSwitch('enable-features', 'SpareRendererForSitePerProcess,ParallelDownloading');
 
 // GPU raster/zero-copy are left to Chromium's per-GPU defaults: forcing them
 // on Windows causes flicker, stale frames and GPU process crashes on some drivers.
@@ -428,6 +428,27 @@ if (!hasSingleInstanceLock) {
         try { callback(false); } catch { /* Denial is best effort. */ }
       }
     });
+    const appendCrashLog = (kind, details = {}) => {
+      try {
+        fs.mkdirSync(dataRoot, { recursive: true });
+        const logPath = path.join(dataRoot, 'crash.log');
+        const line = `${new Date().toISOString()} [${kind}] reason=${details.reason || 'unknown'} exitCode=${details.exitCode ?? 'n/a'} type=${details.type || 'renderer'} name=${details.name || ''} service=${details.serviceName || ''}`;
+        let existing = [];
+        if (fs.existsSync(logPath)) {
+          existing = fs.readFileSync(logPath, 'utf8').split(/\r?\n/).filter(Boolean);
+        }
+        existing.push(line);
+        if (existing.length > 50) existing = existing.slice(-50);
+        fs.writeFileSync(logPath, `${existing.join('\n')}\n`, 'utf8');
+      } catch {}
+    };
+    app.on('render-process-gone', (_event, _webContents, details) => {
+      appendCrashLog('render-process-gone', details || {});
+    });
+    app.on('child-process-gone', (_event, details) => {
+      appendCrashLog('child-process-gone', details || {});
+    });
+
     // HTTP/proxy auth dialogs are never answered for the user: cancel silently
     // by invoking callback() so Chromium does not stall the navigation forever.
     app.on('login', (event, _webContents, _details, _authInfo, callback) => {

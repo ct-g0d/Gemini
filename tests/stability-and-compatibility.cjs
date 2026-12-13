@@ -391,6 +391,68 @@ async function runUnitChecks() {
       wc.emit('render-process-gone', {}, { reason: 'crashed', exitCode: 1 });
     }
     assert.equal(tab.crashCount, 2, 'crash auto-recovery caps at 2 retries');
+    assert.equal(tab.errorPage, true, 'exhausted crash retries render a crash recovery page instead of a blank dead view');
+    assert.ok(String(tab.view?.webContents?.url || '').startsWith('data:text/html;charset=utf-8,'), 'crash recovery view loads crash HTML');
+    assert.equal(tc.autoSaveTabState(tab), null, 'autoSaveTabState does not overwrite savedState with Page crashed');
+
+    // navigationHistorySnapshot returns null when entries are empty, and recoverCrashedTab falls back to loadURL
+    const emptySnapTabId = tc.createTab('https://recover-fallback.test', true);
+    const emptySnapTab = tc.tabs.get(emptySnapTabId);
+    emptySnapTab.view.webContents.navigationHistory.getAllEntries = () => [];
+    assert.equal(tc.navigationHistorySnapshot(emptySnapTab), null, 'empty navigation history snapshot returns null instead of invalid index');
+    emptySnapTab.savedState = {
+      url: 'https://recover-fallback.test',
+      title: 'Recover Fallback',
+      favicon: '',
+      navigationHistory: { entries: [], index: 0 },
+      zoomFactor: 1,
+    };
+    emptySnapTab.crashed = true;
+    const recoveredFallback = await tc.recoverCrashedTab(emptySnapTab);
+    assert.equal(recoveredFallback, true);
+    assert.equal(emptySnapTab.view.webContents.url, 'https://recover-fallback.test', 'recoverCrashedTab falls back to loadURL when history entries are empty');
+
+    // DownloadManager + Store handle >8192B data: URLs (backup codes) and blob: domains without cancelling
+    const { DownloadManager } = require('../src/main/download-manager.js');
+    const dlTempDir = path.join(tempRoot, 'dl-unit');
+    fs.mkdirSync(dlTempDir, { recursive: true });
+    const dlStore = new Store({ filePath: path.join(tempRoot, 'dl-store.json') });
+    dlStore.load();
+    dlStore.updateSetting('downloads', 'folder', dlTempDir);
+    const dm = new DownloadManager({ store: dlStore, downloadDirectory: dlTempDir });
+    const makeFakeDownloadItem = (url, filename) => {
+      const item = new EventEmitter();
+      item.cancelled = false;
+      item.savePath = '';
+      item.getURL = () => url;
+      item.getFilename = () => filename;
+      item.getTotalBytes = () => 10000;
+      item.getReceivedBytes = () => 10000;
+      item.isPaused = () => false;
+      item.setSavePath = (p) => { item.savePath = p; };
+      item.cancel = () => { item.cancelled = true; };
+      return item;
+    };
+    const bigDataItem = makeFakeDownloadItem(`data:text/plain;charset=utf-8,${'1234-5678\n'.repeat(1200)}`, 'backup-codes.txt');
+    const bigDataId = dm.handleWillDownload(bigDataItem, { privateMode: false });
+    assert.ok(bigDataId, 'large >8KB data: download is accepted instead of silently cancelled');
+    assert.equal(bigDataItem.cancelled, false);
+    const persistedBig = dlStore.getDownload(bigDataId);
+    assert.equal(persistedBig.url, 'data:text/plain;charset=utf-8,', 'data: download persists compact media-type header without leaking secret payload');
+    bigDataItem.emit('done', {}, 'completed');
+
+    const blobItem = makeFakeDownloadItem('blob:https://account.microsoft.com/1111-2222-3333', 'recovery-codes.txt');
+    const blobId = dm.handleWillDownload(blobItem, { privateMode: false });
+    assert.ok(blobId);
+    assert.equal(dlStore.getDownload(blobId).sourceDomain, 'account.microsoft.com', 'blob: download extracts real origin hostname');
+    blobItem.emit('done', {}, 'completed');
+
+    const longSignedUrl = `https://accounts.google.com/download/backup-codes?token=${'a'.repeat(10000)}`;
+    const longHttpItem = makeFakeDownloadItem(longSignedUrl, 'google-backup-codes.txt');
+    const longHttpId = dm.handleWillDownload(longHttpItem, { privateMode: false });
+    assert.ok(longHttpId, 'long >8KB signed https: download URL is accepted');
+    assert.equal(longHttpItem.cancelled, false);
+    longHttpItem.emit('done', {}, 'completed');
 
     // _sleepTab resolves without ReferenceError on hung unload
     const bgTabId = tc.createTab('https://background.test', false);
