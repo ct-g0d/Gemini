@@ -142,6 +142,7 @@ const SETTING_DEFINITIONS = Object.freeze({
 
 const SETTING_SECTIONS = Object.freeze(Object.keys(DEFAULT_SETTINGS));
 const PRIVATE_ONLY_SETTINGS_SECTIONS = new Set(['privacy']);
+const PRIVATE_ALLOWED_PRIVACY_KEYS = new Set(['proxyMode', 'proxyRules', 'proxyBypass']);
 
 class StoreError extends Error {
   constructor(code, message) {
@@ -1180,7 +1181,9 @@ class Store {
   }
 
   updateSetting(section, key, value, { privateMode = false } = {}) {
-    if (privateMode && PRIVATE_ONLY_SETTINGS_SECTIONS.has(section)) this.assertCanPersist({ privateMode });
+    if (privateMode && PRIVATE_ONLY_SETTINGS_SECTIONS.has(section) && !(section === 'privacy' && PRIVATE_ALLOWED_PRIVACY_KEYS.has(key))) {
+      this.assertCanPersist({ privateMode });
+    }
     const normalized = validateSettingValue(section, key, value);
     this.data.settings[section][key] = normalized;
     this.settingsRevision += 1;

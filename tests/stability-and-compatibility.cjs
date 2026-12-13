@@ -96,12 +96,15 @@ function makeFakeContainer() {
   };
 }
 
+let nextFakeWinId = 1;
 function makeFakeBrowserWindow() {
+  const id = nextFakeWinId++;
   const wc = new EventEmitter();
+  wc.id = id;
   wc.send = () => {};
   wc.isDestroyed = () => false;
   const win = new EventEmitter();
-  win.id = 1;
+  win.id = id;
   win.webContents = wc;
   win.contentView = makeFakeContainer();
   win.getContentSize = () => [1200, 800];
@@ -222,6 +225,8 @@ async function runUnitChecks() {
         getSession: () => fakeSession,
         getNormalSession: () => fakeSession,
         createPrivateSession: () => fakeSession,
+        acquirePrivateSession: () => fakeSession,
+        releasePrivateSession: async () => true,
         getPermissionManager: (mode) => (mode === 'private'
           ? new PermissionManager({ privateMode: true, store: appStore, ownerResolver: (wc) => appCtrl.resolveWebContents(wc) })
           : new PermissionManager({ privateMode: false, store: appStore, ownerResolver: (wc) => appCtrl.resolveWebContents(wc) })),
@@ -276,6 +281,21 @@ async function runUnitChecks() {
     assert.equal((await ipcHandlers.get('routes:get')(shellEvt)).route, 'dove');
     await ipcHandlers.get('routes:set')(shellEvt, 'system');
     assert.equal((await ipcHandlers.get('routes:get')(shellEvt)).route, 'system');
+
+    // 5b. Proxy route & manual proxy updates also work from private (无痕) windows, while non-proxy privacy prefs stay blocked
+    const privWin = appCtrl.createPrivateWindow('https://example.org/private');
+    const privEvt = { sender: privWin.browserWindow.webContents };
+    await ipcHandlers.get('routes:set')(privEvt, 'lisahost');
+    assert.equal((await ipcHandlers.get('routes:get')(privEvt)).route, 'lisahost', 'private window can switch proxy route');
+    await ipcHandlers.get('settings:update')(privEvt, { section: 'privacy', key: 'proxyMode', value: 'direct' });
+    assert.equal((await ipcHandlers.get('routes:get')(privEvt)).route, 'direct', 'private window can update proxyMode via settings');
+    await assert.rejects(
+      () => ipcHandlers.get('settings:update')(privEvt, { section: 'privacy', key: 'historyRetentionDays', value: 30 }),
+      /PRIVATE_DATA_NOT_PERSISTED|Private-window/,
+      'non-proxy privacy retention settings remain blocked in private windows',
+    );
+    await ipcHandlers.get('routes:set')(privEvt, 'system');
+    privWin.browserWindow.close();
 
     // Native Alt+F4 close saves sessionRestore before tabs destroy & flush preserves it
     win.browserWindow.close();
