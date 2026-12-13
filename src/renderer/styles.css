@@ -9,6 +9,8 @@ button:disabled { opacity: .35; pointer-events: none; }
 header { background: var(--toolbar); position: relative; z-index: 2; flex-shrink: 0; border-bottom: 1px solid var(--line); }
 .titlebar { height: 41px; display: flex; align-items: center; background: var(--frame); padding: 0 0 0 8px; user-select: none; -webkit-app-region: drag; position: relative; }
 .window-controls { display: flex; flex: 0 0 auto; align-items: stretch; height: 100%; margin-left: auto; -webkit-app-region: no-drag; }
+body.native-titlebar .window-controls { width: calc(100vw - env(titlebar-area-width, calc(100vw - 138px)) - env(titlebar-area-x, 0px)); min-width: 138px; max-width: 200px; pointer-events: none; }
+body.native-titlebar .window-controls .win-btn { display: none; }
 .win-btn { width: 46px; height: 100%; display: grid; place-items: center; border: 0; padding: 0; background: transparent; color: var(--muted); transition: background-color 110ms ease-out, color 110ms ease-out; }
 .win-btn:hover { background: var(--hover); color: inherit; }
 .win-btn:active { background: color-mix(in srgb, var(--hover) 78%, #00000024); }
@@ -18,20 +20,22 @@ header { background: var(--toolbar); position: relative; z-index: 2; flex-shrink
 .win-btn .win-icon-restore { display: none; }
 body.window-maximized .win-btn .win-icon-max { display: none; }
 body.window-maximized .win-btn .win-icon-restore { display: block; }
-.stealth-bar { height: 32px; display: flex; align-items: stretch; justify-content: flex-end; background: #ffffff; color: #0d0d0d; user-select: none; -webkit-app-region: drag; flex-shrink: 0; position: relative; z-index: 4; }
+.stealth-bar { height: 32px; display: flex; align-items: center; justify-content: space-between; padding: 0 0 0 12px; background: #ffffff; color: #1f1f1f; user-select: none; -webkit-app-region: drag; flex-shrink: 0; position: relative; z-index: 4; }
+.stealth-title { display: flex; align-items: center; gap: 8px; min-width: 0; font-size: 12px; font-weight: 500; line-height: 1; pointer-events: none; }
+.stealth-app-icon { width: 16px; height: 16px; flex-shrink: 0; object-fit: contain; }
 .stealth-bar .win-btn { height: 32px; color: #5d5d5d; }
 .stealth-bar .win-btn:hover { background: rgba(0, 0, 0, .06); color: #0d0d0d; }
 .stealth-bar .win-btn:active { background: rgba(0, 0, 0, .11); }
 .stealth-bar .win-btn.close:hover { background: #c42b1c; color: #ffffff; }
 .stealth-bar .win-btn.close:active { background: #b02517; color: #ffffff; }
-body.dark .stealth-bar { background: #212121; color: #ececec; }
-body.dark .stealth-bar .win-btn { color: #b4b4b4; }
-body.dark .stealth-bar .win-btn:hover { background: rgba(255, 255, 255, .09); color: #ffffff; }
-body.dark .stealth-bar .win-btn:active { background: rgba(255, 255, 255, .15); }
-body.dark .stealth-bar .win-btn.close:hover { background: #c42b1c; color: #ffffff; }
+body.dark:not(.stealth-light) .stealth-bar, body.stealth-dark .stealth-bar { background: #212121; color: #ececec; }
+body.dark:not(.stealth-light) .stealth-bar .win-btn, body.stealth-dark .stealth-bar .win-btn { color: #b4b4b4; }
+body.dark:not(.stealth-light) .stealth-bar .win-btn:hover, body.stealth-dark .stealth-bar .win-btn:hover { background: rgba(255, 255, 255, .09); color: #ffffff; }
+body.dark:not(.stealth-light) .stealth-bar .win-btn:active, body.stealth-dark .stealth-bar .win-btn:active { background: rgba(255, 255, 255, .15); }
+body.dark:not(.stealth-light) .stealth-bar .win-btn.close:hover, body.stealth-dark .stealth-bar .win-btn.close:hover { background: #c42b1c; color: #ffffff; }
 body.stealth-cover { background: #ffffff; }
-body.stealth-cover.dark { background: #212121; }
-body.stealth-cover #stealth-bar, body.stealth-cover header, body.stealth-cover main, body.stealth-cover #popup { display: none !important; }
+body.stealth-cover.dark:not(.stealth-light), body.stealth-cover.stealth-dark { background: #212121; }
+body.stealth-cover header, body.stealth-cover main, body.stealth-cover #popup { display: none !important; }
 #tabs { height: 100%; display: flex; align-items: end; min-width: 0; overflow-x: auto; overflow-y: hidden; scrollbar-width: none; padding: 0 8px; -webkit-app-region: no-drag; }
 #tabs::-webkit-scrollbar { display: none; }
 #drop-indicator { position: absolute; top: 8px; bottom: 0; width: 2px; border-radius: 1px; background: var(--accent); pointer-events: none; z-index: 6; }

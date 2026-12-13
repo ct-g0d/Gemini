@@ -9,7 +9,8 @@
   <script src="app.js" defer></script>
 </head>
 <body>
-  <div id="stealth-bar" class="stealth-bar" aria-label="窗口控制" hidden>
+  <div id="stealth-bar" class="stealth-bar" aria-label="ChatGPT 标题栏" hidden>
+    <div class="stealth-title"><img class="stealth-app-icon" src="../assets/chatgpt.ico" width="16" height="16" alt=""><span>ChatGPT</span></div>
     <div class="window-controls stealth-controls">
       <button class="win-btn minimize" id="stealth-minimize" aria-label="最小化到托盘" title="最小化到托盘"><svg class="icon win-icon" viewBox="0 0 10 10" aria-hidden="true"><path d="M1 5h8" fill="none" stroke="currentColor" stroke-width="1" shape-rendering="crispEdges"/></svg></button>
       <button class="win-btn maximize" id="stealth-maximize" aria-label="最大化" title="最大化"><svg class="icon win-icon win-icon-max" viewBox="0 0 10 10" aria-hidden="true"><rect x="1.5" y="1.5" width="7" height="7" fill="none" stroke="currentColor" stroke-width="1" shape-rendering="crispEdges"/></svg><svg class="icon win-icon win-icon-restore" viewBox="0 0 10 10" aria-hidden="true"><path d="M2.5 3.5h5v5h-5z M3.5 3.5V1.5h5v5H7.5" fill="none" stroke="currentColor" stroke-width="1" shape-rendering="crispEdges"/></svg></button>

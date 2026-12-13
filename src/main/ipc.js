@@ -2148,15 +2148,12 @@ function registerIpc({ ipcMain, appController } = {}) {
       }
     });
   }
-  ipcMain.on('stealth:window-control', (event, command) => {
+  ipcMain.on('stealth:theme', (event, isDark) => {
     try {
-      const actionMap = { minimize: 'minimize', maximize: 'toggleMaximize', close: 'close' };
-      const action = typeof command === 'string' ? actionMap[command] : null;
-      if (!action) return;
+      if (typeof isDark !== 'boolean') return;
       const owner = appController.resolveWebContents?.(event.sender);
       if (!owner || owner.closed || owner.stealthCoverView?.webContents !== event.sender) return;
-      if (action === 'close' && !owner.privateMode) persistNormalSession(appController);
-      owner[action]();
+      owner.setStealthDark?.(isDark);
     } catch {
       // Fail closed on untrusted or torn-down stealth view senders.
     }

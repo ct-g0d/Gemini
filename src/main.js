@@ -11,6 +11,7 @@ const { PopupManager } = require('./main/popup-manager.js');
 const { SessionManager, browserAcceptLanguages, browserUserAgent } = require('./main/session-manager.js');
 const { Store } = require('./main/store.js');
 const { CONTENT_CORNER_RADIUS } = require('./main/tab-controller.js');
+const { titleBarOverlayOptions } = require('./main/window-controller.js');
 const { registerIpc, runtimeInfo, restoreNormalSession } = require('./main/ipc.js');
 const { normalizeNavigation } = require('./main/navigation.js');
 const { registerPasswordIpc } = require('./main/password-manager.js');
@@ -105,19 +106,33 @@ function guardDefaultSessionCookies(defaultSession) {
 }
 
 function createBrowserWindow({ privateMode = false } = {}) {
+  const useNativeTitleBar = process.platform === 'win32';
+  const startsInStealth = Boolean(stealthEnabled && !privateMode);
+  const additionalArguments = [];
+  if (startsInStealth) additionalArguments.push('--gemini-stealth-start');
+  if (useNativeTitleBar) additionalArguments.push('--gemini-native-titlebar');
   const window = new BrowserWindow({
     width: 1380,
     height: 900,
     minWidth: 440,
     minHeight: 160,
-    frame: false,
+    ...(useNativeTitleBar
+      ? {
+          titleBarStyle: 'hidden',
+          titleBarOverlay: titleBarOverlayOptions({
+            stealthCover: startsInStealth,
+            dark: privateMode || preferDarkSurface(),
+            active: true,
+          }),
+        }
+      : { frame: false }),
     ...(process.env.GEMINI_HEADLESS === '1' ? { show: false } : {}),
     backgroundColor: defaultSurfaceBackground({ privateMode }),
     title: 'ChatGPT',
     icon: path.join(__dirname, 'assets/chatgpt.ico'),
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
-      ...(stealthEnabled && !privateMode ? { additionalArguments: ['--gemini-stealth-start'] } : {}),
+      ...(additionalArguments.length ? { additionalArguments } : {}),
       nodeIntegration: false,
       contextIsolation: true,
       sandbox: true,
@@ -255,6 +270,7 @@ function buildControllers() {
     stealthCoverUrl,
     trayEnabled,
     onTrayHide: () => ensureAppTray(),
+    isDarkTheme: () => preferDarkSurface(),
   });
   appController.storeNotice = loadResult.notice || null;
   // Popup windows are plain user-level BrowserWindows: no installation and no
@@ -428,6 +444,7 @@ if (!hasSingleInstanceLock) {
     aumidTimer.unref?.();
     const controller = buildControllers();
     ensureAppTray();
+    nativeTheme?.on?.('updated', () => controller.syncTitleBarOverlays?.());
     if (stealthEnabled && powerMonitor?.on) {
       powerMonitor.on('lock-screen', () => controller.enterStealthCoverAll?.('lock-screen', { animate: false }));
       powerMonitor.on('suspend', () => controller.enterStealthCoverAll?.('suspend', { animate: false }));

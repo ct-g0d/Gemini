@@ -57,6 +57,7 @@ class AppController {
     stealthCoverUrl = undefined,
     trayEnabled = false,
     onTrayHide = null,
+    isDarkTheme = () => false,
   } = {}) {
     if (!store || !sessionManager || typeof createBrowserWindow !== 'function' || typeof createRemoteView !== 'function') throw new Error('AppController dependencies are incomplete');
     this.app = app;
@@ -89,6 +90,7 @@ class AppController {
     this.stealthCoverUrl = stealthCoverUrl;
     this.trayEnabled = Boolean(trayEnabled);
     this.onTrayHide = typeof onTrayHide === 'function' ? onTrayHide : null;
+    this.isDarkTheme = typeof isDarkTheme === 'function' ? isDarkTheme : () => false;
     this.historyMaintenanceTimer = setInterval(() => {
       if (this.store.pruneHistory?.()) this.emitModeState('normal');
     }, 60 * 60 * 1000);
@@ -232,6 +234,7 @@ class AppController {
       onHideToTray: this.trayEnabled ? (owner, reason) => this.hideWindowToTray(owner, reason) : null,
       isQuitting: () => Boolean(this.quitting),
       onStealthWindowOpen: (owner, details, view) => this.handleStealthWindowOpen(owner, details, view),
+      isDarkTheme: this.isDarkTheme,
     });
     controller.applySettings(settings);
     controller.overlay = overlayController;
@@ -1233,6 +1236,13 @@ class AppController {
       if (controller.enterStealthCover?.(reason, { animate })) count += 1;
     }
     return count;
+  }
+
+  syncTitleBarOverlays() {
+    for (const controller of this.windows.values()) {
+      if (controller.closed) continue;
+      controller.syncTitleBarOverlay?.();
+    }
   }
 
   restoreFromTray() {
