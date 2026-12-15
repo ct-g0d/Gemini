@@ -1478,6 +1478,41 @@ window.HeliumWebUI = (function () {
         .he-layout-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
       }
     
+      .he-truncate {
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+        min-width: 0;
+      }
+      .he-hist-row {
+        display: flex; align-items: center; gap: 12px; padding: 9px 18px;
+        border-top: 1px solid var(--he-divider); min-height: 44px;
+      }
+      .he-hist-row:first-child { border-top: 0; }
+      .he-hist-row:hover { background: var(--he-hover); }
+      .he-hist-row.is-selected { background: var(--he-accent-soft); }
+      .he-hist-check { width: 15px; height: 15px; flex-shrink: 0; accent-color: var(--he-accent); cursor: pointer; }
+      .he-hist-time { width: 52px; flex-shrink: 0; font-size: 12px; color: var(--he-muted); font-variant-numeric: tabular-nums; }
+      .he-hist-link { flex: 1 1 auto; min-width: 0; display: flex; align-items: center; gap: 10px; cursor: pointer; text-align: left; }
+      .he-hist-title { font-size: 13.5px; font-weight: 500; color: var(--he-text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1 1 auto; min-width: 0; }
+      .he-hist-host { font-size: 12px; color: var(--he-muted); flex-shrink: 0; max-width: 180px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .he-hist-bulkbar {
+        display: flex; align-items: center; justify-content: space-between; gap: 12px;
+        padding: 10px 16px; margin-bottom: 14px; border-radius: 10px;
+        background: var(--he-card-bg); border: 1px solid var(--he-accent);
+      }
+      .he-dl-row {
+        display: flex; align-items: center; justify-content: space-between; gap: 16px;
+        padding: 12px 18px; border-top: 1px solid var(--he-divider);
+      }
+      .he-dl-row:first-child { border-top: 0; }
+      .he-dl-row:hover { background: var(--he-hover); }
+      .he-dl-start { display: flex; align-items: center; gap: 14px; flex: 1 1 auto; min-width: 0; }
+      .he-dl-text { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+      .he-dl-name { font-size: 14px; font-weight: 560; color: var(--he-text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .he-dl-meta { font-size: 12.5px; color: var(--he-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-variant-numeric: tabular-nums; }
+      .he-dl-status--warn { color: #d93025; }
+      html[data-theme="dark"] .he-dl-status--warn { color: #f28b82; }
       .hw-root, .he-shell { font-family: var(--h-font); font-size: 14px; font-weight: 480; }
       .hw-brand h1, .he-title, .he-brand h1 { font-size: 21px; font-weight: 620; }
       .hw-nav-item, .he-nav-btn { font-size: 14px; font-weight: 520; }
@@ -3473,7 +3508,7 @@ window.HeliumWebUI = (function () {
         ${appState.developerMode ? `
           <div class="he-ext-devbar">
             <button type="button" class="he-btn he-btn--sm he-btn--neutral" id="he-ext-unpacked">Load unpacked</button>
-            <button type="button" class="he-btn he-btn--sm he-btn--neutral" id="he-ext-pack">Pack extension</button>
+            <button type="button" class="he-btn he-btn--sm he-btn--neutral" id="he-ext-zip">Load .zip</button>
             <button type="button" class="he-btn he-btn--sm he-btn--neutral" id="he-ext-update">Update</button>
           </div>
         ` : ''}
@@ -3492,11 +3527,16 @@ window.HeliumWebUI = (function () {
     container.querySelector('#he-dev-mode-sw').addEventListener('click', () => api.setDeveloperMode(!appState.developerMode));
     container.querySelector('#he-ext-shortcuts-link').addEventListener('click', () => api.navigate('helium://settings/system/shortcuts'));
     const unp = container.querySelector('#he-ext-unpacked');
-    if (unp) unp.addEventListener('click', () => window.__heliumModal?.('load-unpacked'));
-    const pk = container.querySelector('#he-ext-pack');
-    if (pk) pk.addEventListener('click', () => showToast('Select extension directory to pack'));
+    if (unp) unp.addEventListener('click', () => {
+      if (api.manageExtension) api.manageExtension('import-directory').then((r) => { if (r) showToast('Extension loaded'); });
+      else window.__heliumModal?.('load-unpacked');
+    });
+    const zipBtn = container.querySelector('#he-ext-zip');
+    if (zipBtn) zipBtn.addEventListener('click', () => {
+      api.manageExtension?.('import-zip').then((r) => { if (r) showToast('Extension imported from .zip'); });
+    });
     const up = container.querySelector('#he-ext-update');
-    if (up) up.addEventListener('click', () => api.purgeUblockFilters?.());
+    if (up) up.addEventListener('click', () => { api.purgeUblockFilters?.(); showToast('Extensions & filters updated'); });
     renderGrid(mainEl);
   }
 
@@ -3859,38 +3899,141 @@ window.HeliumWebUI = (function () {
     renderList(navEl, mainEl);
   }
 
+  function formatDayHeading(ts) {
+    const dt = new Date(ts);
+    if (Number.isNaN(dt.getTime())) return 'Earlier';
+    const now = new Date();
+    const startOf = (d) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+    const diffDays = Math.round((startOf(now) - startOf(dt)) / 86_400_000);
+    const full = dt.toLocaleDateString(undefined, { weekday: 'long', month: 'long', day: 'numeric', year: dt.getFullYear() !== now.getFullYear() ? 'numeric' : undefined });
+    if (diffDays === 0) return `Today — ${full}`;
+    if (diffDays === 1) return `Yesterday — ${full}`;
+    return full;
+  }
+
+  function cleanHistoryTitle(h) {
+    const raw = String(h?.title || '').trim();
+    const url = String(h?.url || '').trim();
+    const host = hostOf(url);
+    if (!raw) return host || url || 'Untitled';
+    const rawNorm = raw.replace(/^https?:\/\//i, '').replace(/^www\./i, '');
+    const isUrlLike = /^https?:\/\//i.test(raw) || raw === url || (host && (rawNorm.startsWith(host + '/') || rawNorm.startsWith(host + '?') || rawNorm.startsWith(host + ':'))) || raw.length > 140;
+    if (isUrlLike) {
+      try {
+        const u = new URL(url || raw);
+        const hName = u.hostname.replace(/^www\./i, '');
+        const seg = u.pathname && u.pathname !== '/' ? u.pathname.replace(/\/+$/, '').slice(0, 48) : '';
+        return seg ? `${hName}${seg}` : hName;
+      } catch {}
+    }
+    return raw;
+  }
+
+  function formatBytesHuman(n) {
+    const b = Number(n);
+    if (!Number.isFinite(b) || b <= 0) return '';
+    if (b >= 1024 ** 3) return `${(b / (1024 ** 3)).toFixed(2)} GB`;
+    if (b >= 1024 ** 2) return `${(b / (1024 ** 2)).toFixed(1)} MB`;
+    if (b >= 1024) return `${Math.round(b / 1024)} KB`;
+    return `${Math.round(b)} B`;
+  }
+
   function renderHistoryApp(container, appState, api, showToast, faviconSvgForUrl) {
     ensureWebUiStyles();
     let query = '';
+    let viewMode = 'date'; // 'date' | 'group'
+    const selectedIds = new Set();
     const history = appState.history || [];
 
     function renderList(mainEl) {
       const q = query.trim().toLowerCase();
-      const filtered = history.filter((h) => !q || h.title.toLowerCase().includes(q) || h.url.toLowerCase().includes(q));
-      mainEl.innerHTML = `
-        <div class="he-container">
+      const filtered = history.filter((h) => !q || String(h.title || '').toLowerCase().includes(q) || String(h.url || '').toLowerCase().includes(q));
+      const bulkHtml = selectedIds.size ? `
+        <div class="he-hist-bulkbar">
+          <span style="font-size:13.5px;font-weight:560;">${selectedIds.size} selected</span>
+          <div style="display:flex;gap:8px;">
+            <button type="button" class="he-btn he-btn--sm he-btn--neutral" id="he-hist-unselect">Cancel</button>
+            <button type="button" class="he-btn he-btn--sm he-btn--danger" id="he-hist-bulk-del">Delete</button>
+          </div>
+        </div>` : '';
+
+      let sectionsHtml = '';
+      if (!filtered.length) {
+        sectionsHtml = `<section class="he-section"><div class="he-card"><div class="he-row"><span class="he-row-sub">${q ? 'No history entries match your search.' : 'Your browsing history is empty.'}</span></div></div></section>`;
+      } else if (viewMode === 'group') {
+        const bySite = new Map();
+        for (const h of filtered) {
+          const site = hostOf(h.url) || 'Other';
+          if (!bySite.has(site)) bySite.set(site, []);
+          bySite.get(site).push(h);
+        }
+        sectionsHtml = [...bySite.entries()].map(([site, items]) => `
           <section class="he-section">
-            <h2 class="he-section-title">Today</h2>
+            <h2 class="he-section-title">${esc(site)} <span style="opacity:.6;font-weight:450;">(${items.length})</span></h2>
             <div class="he-card">
-              ${filtered.length ? filtered.map((h) => `
-                <div class="he-row he-row--compact">
-                  <div class="he-row-start" style="cursor:pointer;" data-hist-open="${esc(h.url)}">
-                    <span class="he-row-sub" style="margin:0;width:64px;flex-shrink:0;">${new Date(h.visitedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span>
-                    <span class="he-row-icon">${faviconSvgForUrl ? faviconSvgForUrl(h.url) : ICONS.history}</span>
-                    <div class="he-row-text">
-                      <div class="he-row-label">${esc(h.title)}</div>
-                      <div class="he-row-sub">${esc(hostOf(h.url) || h.url)}</div>
-                    </div>
-                  </div>
-                  <button type="button" class="he-icon-btn" data-hist-del="${esc(h.id)}" aria-label="Remove from history">${ICONS.close}</button>
-                </div>
-              `).join('') : '<div class="he-row"><span class="he-row-sub">Your browsing history is empty.</span></div>'}
+              ${items.map((h) => {
+                const checked = selectedIds.has(h.id);
+                const tStr = new Date(h.visitedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+                return `
+                  <div class="he-hist-row ${checked ? 'is-selected' : ''}">
+                    <input type="checkbox" class="he-hist-check" data-hist-check="${esc(h.id)}" ${checked ? 'checked' : ''} aria-label="Select history item" />
+                    <span class="he-hist-time">${esc(tStr)}</span>
+                    <button type="button" class="he-hist-link" data-hist-open="${esc(h.url)}" title="${esc(h.url)}">
+                      <span class="he-row-icon">${faviconSvgForUrl ? faviconSvgForUrl(h.url) : ICONS.history}</span>
+                      <span class="he-hist-title">${esc(cleanHistoryTitle(h))}</span>
+                    </button>
+                    <button type="button" class="he-icon-btn" data-hist-del="${esc(h.id)}" title="Remove from history" aria-label="Remove from history">${ICONS.close}</button>
+                  </div>`;
+              }).join('')}
             </div>
           </section>
-        </div>
-      `;
+        `).join('');
+      } else {
+        const byDay = new Map();
+        for (const h of filtered) {
+          const label = formatDayHeading(h.visitedAt);
+          if (!byDay.has(label)) byDay.set(label, []);
+          byDay.get(label).push(h);
+        }
+        sectionsHtml = [...byDay.entries()].map(([dayLabel, items]) => `
+          <section class="he-section">
+            <h2 class="he-section-title">${esc(dayLabel)}</h2>
+            <div class="he-card">
+              ${items.map((h) => {
+                const checked = selectedIds.has(h.id);
+                const tStr = new Date(h.visitedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+                const host = hostOf(h.url) || '';
+                return `
+                  <div class="he-hist-row ${checked ? 'is-selected' : ''}">
+                    <input type="checkbox" class="he-hist-check" data-hist-check="${esc(h.id)}" ${checked ? 'checked' : ''} aria-label="Select history item" />
+                    <span class="he-hist-time">${esc(tStr)}</span>
+                    <button type="button" class="he-hist-link" data-hist-open="${esc(h.url)}" title="${esc(h.url)}">
+                      <span class="he-row-icon">${faviconSvgForUrl ? faviconSvgForUrl(h.url) : ICONS.history}</span>
+                      <span class="he-hist-title">${esc(cleanHistoryTitle(h))}</span>
+                      <span class="he-hist-host">${esc(host)}</span>
+                    </button>
+                    <button type="button" class="he-icon-btn" data-hist-del="${esc(h.id)}" title="Remove from history" aria-label="Remove from history">${ICONS.close}</button>
+                  </div>`;
+              }).join('')}
+            </div>
+          </section>
+        `).join('');
+      }
+
+      mainEl.innerHTML = `<div class="he-container">${bulkHtml}${sectionsHtml}</div>`;
       mainEl.querySelectorAll('[data-hist-open]').forEach((r) => r.addEventListener('click', () => api.createTab(r.dataset.histOpen)));
-      mainEl.querySelectorAll('[data-hist-del]').forEach((b) => b.addEventListener('click', () => api.removeHistoryItem(b.dataset.histDel)));
+      mainEl.querySelectorAll('[data-hist-del]').forEach((b) => b.addEventListener('click', () => { selectedIds.delete(b.dataset.histDel); api.removeHistoryItem(b.dataset.histDel); }));
+      mainEl.querySelectorAll('[data-hist-check]').forEach((cb) => cb.addEventListener('change', () => {
+        if (cb.checked) selectedIds.add(cb.dataset.histCheck);
+        else selectedIds.delete(cb.dataset.histCheck);
+        renderList(mainEl);
+      }));
+      mainEl.querySelector('#he-hist-unselect')?.addEventListener('click', () => { selectedIds.clear(); renderList(mainEl); });
+      mainEl.querySelector('#he-hist-bulk-del')?.addEventListener('click', async () => {
+        const ids = [...selectedIds];
+        selectedIds.clear();
+        for (const id of ids) await api.removeHistoryItem(id);
+      });
     }
 
     container.innerHTML = `
@@ -3907,7 +4050,9 @@ window.HeliumWebUI = (function () {
         </header>
         <div class="he-body">
           <nav class="he-nav" aria-label="History sections">
-            <button type="button" class="he-nav-item is-active">${ICONS.history}<span>Helium history</span></button>
+            <button type="button" class="he-nav-item is-active" data-hist-view="date">${ICONS.history}<span>By date</span></button>
+            <button type="button" class="he-nav-item" data-hist-view="group">${ICONS.globe || ICONS.history}<span>By group</span></button>
+            <div class="he-nav-sep"></div>
             <button type="button" class="he-nav-item" id="he-hist-clear-link">${ICONS.trash}<span>Delete browsing data</span></button>
           </nav>
           <main class="he-main" id="he-hist-main"></main>
@@ -3917,7 +4062,14 @@ window.HeliumWebUI = (function () {
 
     const mainEl = container.querySelector('#he-hist-main');
     container.querySelector('#he-hist-search').addEventListener('input', (e) => { query = e.target.value; renderList(mainEl); });
-    container.querySelector('#he-hist-clear-link').addEventListener('click', () => api.navigate('helium://settings/clearData'));
+    container.querySelectorAll('[data-hist-view]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        viewMode = btn.dataset.histView || 'date';
+        container.querySelectorAll('[data-hist-view]').forEach((b) => b.classList.toggle('is-active', b === btn));
+        renderList(mainEl);
+      });
+    });
+    container.querySelector('#he-hist-clear-link').addEventListener('click', () => window.__heliumModal?.('delete-data'));
     renderList(mainEl);
   }
 
@@ -3928,31 +4080,57 @@ window.HeliumWebUI = (function () {
 
     function renderList(mainEl) {
       const q = query.trim().toLowerCase();
-      const filtered = downloads.filter((d) => !q || d.filename.toLowerCase().includes(q) || (d.url || '').toLowerCase().includes(q));
+      const filtered = downloads.filter((d) => {
+        const name = String(d.filename || d.fileName || '').toLowerCase();
+        const url = String(d.url || '').toLowerCase();
+        return !q || name.includes(q) || url.includes(q);
+      });
       mainEl.innerHTML = `
         <div class="he-container">
           <section class="he-section">
             <h2 class="he-section-title">Downloads</h2>
             <div class="he-card">
-              ${filtered.length ? filtered.map((d) => `
-                <div class="he-row">
-                  <div class="he-row-start">
-                    <span class="he-row-icon">${ICONS.file}</span>
-                    <div class="he-row-text">
-                      <div class="he-row-label he-row-label--strong">${esc(d.filename)}</div>
-                      <div class="he-row-sub">${esc(d.size)} &middot; ${esc(d.time)} &middot; ${esc(d.url)}</div>
+              ${filtered.length ? filtered.map((d) => {
+                const name = d.filename || d.fileName || 'Download';
+                const st = String(d.state || '').toLowerCase();
+                const isDone = st === 'completed' || st === 'complete';
+                const isActive = st === 'downloading' || st === 'progressing' || st === 'in-progress' || st === 'paused';
+                const isFailed = st === 'interrupted' || st === 'cancelled' || st === 'canceled';
+                const sizeStr = d.size || formatBytesHuman(d.totalBytes || d.receivedBytes);
+                const ts = d.updatedAt || d.completedAt || d.startedAt;
+                const timeStr = d.time || (ts && !Number.isNaN(new Date(ts).getTime()) ? new Date(ts).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }) : '');
+                const statusStr = isDone ? '' : (st === 'paused' ? 'Paused' : isActive ? (d.totalBytes > 0 ? `Downloading ${Math.min(100, Math.round((Number(d.receivedBytes || 0) / Number(d.totalBytes)) * 100))}%` : 'Downloading…') : (st ? st[0].toUpperCase() + st.slice(1) : ''));
+                const host = hostOf(d.url || '') || (d.url || '').slice(0, 60);
+                const metaParts = [sizeStr, timeStr, host].filter(Boolean);
+                return `
+                  <div class="he-dl-row">
+                    <div class="he-dl-start">
+                      <span class="he-row-icon">${ICONS.file}</span>
+                      <div class="he-dl-text">
+                        <div class="he-dl-name" title="${esc(name)}">${esc(name)}</div>
+                        <div class="he-dl-meta" title="${esc(d.url || '')}">
+                          ${statusStr ? `<span class="${isFailed ? 'he-dl-status--warn' : ''}">${esc(statusStr)}</span>${metaParts.length ? ' &middot; ' : ''}` : ''}${esc(metaParts.join(' · '))}
+                        </div>
+                      </div>
                     </div>
-                  </div>
-                  <div class="he-row-end">
-                    <button type="button" class="he-btn he-btn--sm he-btn--neutral" data-dl-copy="${esc(d.url)}">Copy link</button>
-                    <button type="button" class="he-icon-btn" data-dl-del="${esc(d.id)}" aria-label="Remove download">${ICONS.close}</button>
-                  </div>
-                </div>
-              `).join('') : '<div class="he-row"><span class="he-row-sub">Files you download appear here.</span></div>'}
+                    <div class="he-row-end">
+                      ${isDone ? `<button type="button" class="he-btn he-btn--sm he-btn--neutral" data-dl-open="${esc(d.id)}">Open</button>` : ''}
+                      ${isDone ? `<button type="button" class="he-btn he-btn--sm he-btn--neutral" data-dl-show="${esc(d.id)}">Show in folder</button>` : ''}
+                      ${isFailed ? `<button type="button" class="he-btn he-btn--sm he-btn--neutral" data-dl-retry="${esc(d.id)}">Retry</button>` : ''}
+                      ${isActive ? `<button type="button" class="he-btn he-btn--sm he-btn--neutral" data-dl-act="${st === 'paused' ? 'resume' : 'pause'}" data-dl-id="${esc(d.id)}">${st === 'paused' ? 'Resume' : 'Pause'}</button><button type="button" class="he-btn he-btn--sm he-btn--danger" data-dl-act="cancel" data-dl-id="${esc(d.id)}">Cancel</button>` : ''}
+                      ${d.url ? `<button type="button" class="he-btn he-btn--sm he-btn--neutral" data-dl-copy="${esc(d.url)}">Copy link</button>` : ''}
+                      <button type="button" class="he-icon-btn" data-dl-del="${esc(d.id)}" title="Remove from list" aria-label="Remove download">${ICONS.close}</button>
+                    </div>
+                  </div>`;
+              }).join('') : '<div class="he-row"><span class="he-row-sub">Files you download appear here.</span></div>'}
             </div>
           </section>
         </div>
       `;
+      mainEl.querySelectorAll('[data-dl-open]').forEach((b) => b.addEventListener('click', () => api.openDownload?.(b.dataset.dlOpen)));
+      mainEl.querySelectorAll('[data-dl-show]').forEach((b) => b.addEventListener('click', () => api.showDownload?.(b.dataset.dlShow)));
+      mainEl.querySelectorAll('[data-dl-retry]').forEach((b) => b.addEventListener('click', () => api.retryDownload?.(b.dataset.dlRetry)));
+      mainEl.querySelectorAll('[data-dl-act]').forEach((b) => b.addEventListener('click', () => api.downloadAction?.(b.dataset.dlId, b.dataset.dlAct)));
       mainEl.querySelectorAll('[data-dl-copy]').forEach((b) => b.addEventListener('click', () => { api.copyText(b.dataset.dlCopy); showToast('Download URL copied'); }));
       mainEl.querySelectorAll('[data-dl-del]').forEach((b) => b.addEventListener('click', () => api.removeDownloadRecord(b.dataset.dlDel)));
     }

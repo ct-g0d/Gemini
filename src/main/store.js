@@ -455,6 +455,16 @@ class Store {
     if (!this.historyIndexDirty) this.historyIndex.set(entry.id, `${entry.title} ${entry.url}`.toLowerCase());
     this.historyRevision += 1; this.scheduleSave(); return entry;
   }
+  updateVisitTitle(url, title, { privateMode = false } = {}) {
+    if (privateMode || !url || !title) return false;
+    const norm = normalizeHistoryUrl(url); if (!norm) return false;
+    const clean = String(title).trim().slice(0, 512); if (!clean) return false;
+    const recent = this.data.history.slice(0, 12).find((h) => h.url === norm);
+    if (!recent || recent.title === clean) return false;
+    recent.title = clean;
+    if (!this.historyIndexDirty) this.historyIndex.set(recent.id, `${recent.title} ${recent.url}`.toLowerCase());
+    this.historyRevision += 1; this.scheduleSave(); return true;
+  }
 
   bookmarkById(id) { return this.data.bookmarks.find((b) => b.id === id) || null; }
   normalizeBookmarkParent(pid, itemId = null) {

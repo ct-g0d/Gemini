@@ -50,10 +50,10 @@ class AppController {
     }
   }
 
-  createWindow({ mode = 'normal', ensureInitialTab = true } = {}) {
+  createWindow({ mode = 'normal', ensureInitialTab = true, deferShow = false } = {}) {
     const privateMode = mode === 'private';
     const targetSession = privateMode ? this.sessionManager.acquirePrivateSession() : this.sessionManager.getNormalSession();
-    const windowId = this.idFactory(), bw = this.createBrowserWindow({ mode, privateMode });
+    const windowId = this.idFactory(), bw = this.createBrowserWindow({ mode, privateMode, deferShow });
     const sessionPartition = privateMode ? this.sessionManager.privatePartition : this.sessionManager.normalPartition;
     const settings = this.store.getSettingsRaw?.() || this.store.getSettings?.() || {};
 
@@ -86,6 +86,7 @@ class AppController {
       onContextMenu: (o, t, p, wc) => this.showContextMenu(o, t, p, wc),
       onShortcut: (o, t, cmd) => this.handleRemoteShortcut(o, t, cmd),
       onVisit: (t, m) => this.recordVisit(controller, t, m),
+      onVisitTitle: (t, url, title) => { if (!controller.privateMode) this.store.updateVisitTitle?.(url, title, { privateMode: false }); },
       onPrivateClose: (o) => this.requestWindowClose(o, true), onNormalClose: (o) => this.requestWindowClose(o, false),
       onState: (o, opts) => this.emitState(o, opts), onClosed: (o) => this.removeWindow(o),
       onTabStateSaved: (t, s) => this.handleTabStateSaved(controller, t, s), stateProvider: (o) => this.stateFor(o),
@@ -102,17 +103,18 @@ class AppController {
 
     bw.on?.('maximize', () => bw.webContents.send?.('window:maximized', true));
     bw.on?.('unmaximize', () => bw.webContents.send?.('window:maximized', false));
+    let resolveShellReady;
+    controller.shellReadyPromise = new Promise((r) => { resolveShellReady = r; });
     bw.webContents.once?.('did-finish-load', () => {
       if (ensureInitialTab && !controller.tabs.getActive()) controller.createTab('', true);
       this.emitState(controller, { immediate: true });
-      const t = setTimeout(() => {
-        if (controller.closed) return;
-        controller.overlay?.warmUp?.();
-        controller.tabs?.warmSpareView?.();
-        if (this.stealthEnabled && !privateMode) controller.scheduleStealthPrewarm?.(150);
-      }, 50);
-      t.unref?.();
+      resolveShellReady(true);
     });
+    // Pre-warm overlayView & spareView immediately at 0ms so shadows, popups, and tabs work on frame 0
+    if (!controller.closed) {
+      controller.overlay?.warmUp?.();
+      controller.tabs?.warmSpareView?.();
+    }
     bw.webContents.on?.('render-process-gone', () => { if (!bw.isDestroyed?.()) { bw.webContents.once?.('did-finish-load', () => this.emitState(controller, { immediate: true })); bw.webContents.reload?.(); } });
     bw.loadFile(path.join(__dirname, '../renderer/index.html'));
     return controller;
@@ -121,7 +123,7 @@ class AppController {
   stateFor(c) {
     const sRev = this.store.settingsRevision || 1, hRev = this.store.historyRevision || 1, bRev = this.store.bookmarkRevision || 1;
     if (this._sRev !== sRev) { this._sRev = sRev; this._sCache = this.store.getSettings?.() || {}; }
-    if (this._hRev !== hRev) { this._hRev = hRev; this._hCache = (this.store.data?.history || []).slice(0, 30); }
+    if (this._hRev !== hRev) { this._hRev = hRev; this._hCache = (this.store.data?.history || []).slice(0, 120); }
     if (this._bRev !== bRev) {
       this._bRev = bRev;
       const bmAll = this.store.listBookmarks?.() || [];

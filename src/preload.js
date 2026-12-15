@@ -36,7 +36,7 @@ const bridge = {
   closeSplitView: () => inv('tabs:split-close'), createGroup: (p) => inv('tabs:group-create', p),
   updateGroup: (id, p) => inv('tabs:group-update', { id, ...p }), setGroupCollapsed: (id, collapsed) => inv('tabs:group-collapse', { id, collapsed }),
   setTabGroup: (tabId, groupId) => inv('tabs:group-assign', { tabId, groupId }), setTabContainer: (tabId, containerId) => inv('tabs:set-container', { tabId, containerId }), ungroup: (id) => inv('tabs:group-delete', id),
-  addContainer: (c) => inv('containers:add', c), removeContainer: (id) => inv('containers:remove', id),
+  addContainer: (c) => inv('containers:add', c), updateContainer: (id, patch) => inv('containers:update', { id, patch }), removeContainer: (id) => inv('containers:remove', id),
   deleteGroup: (id) => inv('tabs:group-delete', id), closeGroup: (id) => inv('tabs:group-close', id),
 
   toggleFavorite: () => inv('favorites:toggle'), removeFavorite: (u) => inv('favorites:remove', u),
@@ -64,6 +64,11 @@ const bridge = {
   addShortcutBinding: (id, combo) => inv('shortcuts:update', { op: 'add', id, combo }), removeShortcutBinding: (id, combo) => inv('shortcuts:update', { op: 'remove', id, combo }),
   resetShortcut: (id) => inv('shortcuts:update', { op: 'reset', id }), resetShortcuts: () => inv('shortcuts:update', { op: 'reset-all' }),
   updateProfile: (id, patch) => inv('profile:update', { id, ...patch }),
+  addProfile: (p) => inv('profile:add', p), switchProfile: (id) => inv('profile:switch', id), removeProfile: (id) => inv('profile:remove', id),
+  addNoiseException: (origin) => inv('privacy:noise-exception', { origin, remove: false }),
+  removeNoiseException: (origin) => inv('privacy:noise-exception', { origin, remove: true }),
+  addDownload: (p) => inv('downloads:add-local', p),
+  addExtension: () => inv('extensions:manage', { action: 'import-directory' }),
 
   chooseDownloadFolder: () => inv('downloads:choose-folder'), downloadAction: (id, action) => inv('downloads:action', { id, action }),
   retryDownload: (id) => inv('downloads:retry', id), showDownload: (id) => inv('downloads:show', id), openDownload: (id) => inv('downloads:open', id),

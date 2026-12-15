@@ -123,7 +123,7 @@ function guardDefaultSessionCookies(defaultSession) {
   });
 }
 
-function createBrowserWindow({ privateMode = false } = {}) {
+function createBrowserWindow({ privateMode = false, deferShow = false } = {}) {
   const useNativeTitleBar = process.platform === 'win32';
   const startsInStealth = Boolean(stealthEnabled && !privateMode);
   const additionalArguments = [];
@@ -134,12 +134,15 @@ function createBrowserWindow({ privateMode = false } = {}) {
     ...(useNativeTitleBar
       ? { titleBarStyle: 'hidden', titleBarOverlay: titleBarOverlayOptions({ stealthCover: startsInStealth, dark: privateMode || preferDarkSurface(), active: true }) }
       : { frame: false }),
-    ...(isHeadless ? { show: false } : {}),
+    show: false,
     backgroundColor: surfaceBg({ privateMode }),
     title: 'ChatGPT',
     icon: path.join(__dirname, 'assets/chatgpt.ico'),
     webPreferences: { ...SECURE_PREFS, preload: path.join(__dirname, 'preload.js'), ...(additionalArguments.length ? { additionalArguments } : {}) },
   });
+  if (!isHeadless && !deferShow) {
+    window.once('ready-to-show', () => { if (!window.isDestroyed()) window.show(); });
+  }
   if (process.platform === 'win32') {
     const relaunchExe = process.env.PORTABLE_EXECUTABLE_FILE || process.execPath;
     try {
@@ -337,7 +340,7 @@ if (!hasSingleInstanceLock) {
     app.on('login', (event, _wc, _d, _a, cb) => { try { event.preventDefault(); cb?.(); } catch {} });
 
     const launchTargets = parseCommandLineTargets(process.argv);
-    const firstWindow = controller.createWindow({ mode: 'normal', ensureInitialTab: false });
+    const firstWindow = controller.createWindow({ mode: 'normal', ensureInitialTab: false, deferShow: true });
     setImmediate(() => ensureAppTray());
     const openInitialTabs = (allowBlank = true) => {
       if (firstWindow.closed) return true;
@@ -351,9 +354,45 @@ if (!hasSingleInstanceLock) {
     const waitExt = launchTargets.length === 0 && controller.extensions.hasEnabledNewTabOverrideSync();
     const proxyReady = controller.sessionManager?.whenNormalProxyReady?.(1500) || Promise.resolve(true);
     let opened = false;
-    proxyReady.then(() => { if (!firstWindow.closed) opened = openInitialTabs(!waitExt); });
+    const tabsOpenedPromise = proxyReady.then(() => { if (!firstWindow.closed) opened = openInitialTabs(!waitExt); });
     controller.extensionsReady = Promise.all([proxyReady, controller.extensions.initialize().catch(() => { controller.extensions.records = []; })])
       .then(() => { if (!opened && !firstWindow.closed && !firstWindow.tabs.tabs.size) openInitialTabs(true); });
+
+    // Gate initial window reveal until shell + overlay + proxy + active view are ready (hard max 2.5s cap)
+    if (!isHeadless) {
+      const waitWcReady = (wc, ms = 2000) => new Promise((resolve) => {
+        if (!wc || wc.isDestroyed?.() || !wc.isLoading?.()) return resolve(true);
+        const done = () => { clearTimeout(t); wc.removeListener?.('dom-ready', done); wc.removeListener?.('did-finish-load', done); wc.removeListener?.('did-fail-load', done); resolve(true); };
+        const t = setTimeout(done, ms); t.unref?.();
+        wc.once?.('dom-ready', done); wc.once?.('did-finish-load', done); wc.once?.('did-fail-load', done);
+      });
+      const waitOverlayReady = () => new Promise((resolve) => {
+        const ov = firstWindow.overlay;
+        if (!ov || ov.loaded) return resolve(true);
+        const wc = ov.view?.webContents;
+        if (!wc || wc.isDestroyed?.()) return resolve(true);
+        const done = () => { clearTimeout(t); wc.removeListener?.('dom-ready', done); resolve(true); };
+        const t = setTimeout(done, 1500); t.unref?.();
+        wc.once?.('dom-ready', done);
+      });
+      const bootReady = Promise.all([
+        firstWindow.shellReadyPromise || Promise.resolve(true),
+        waitOverlayReady(),
+        tabsOpenedPromise.then(() => {
+          if (firstWindow.closed) return true;
+          const activeWc = firstWindow.stealthCover
+            ? firstWindow.stealthCoverView?.webContents
+            : firstWindow.tabs.getActive()?.view?.webContents;
+          return waitWcReady(activeWc, 1800);
+        }),
+      ]);
+      Promise.race([bootReady, new Promise((r) => { const t = setTimeout(r, 2500); t.unref?.(); })]).then(() => {
+        if (!firstWindow.closed && !firstWindow.hiddenToTray && !firstWindow.browserWindow.isDestroyed?.()) {
+          firstWindow.browserWindow.show();
+          firstWindow.browserWindow.focus();
+        }
+      });
+    }
     if (secondInstancePending) { secondInstancePending = false; controller.restoreFromTray(); }
     app.on('activate', () => controller.restoreFromTray());
   });
