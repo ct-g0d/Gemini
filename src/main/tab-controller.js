@@ -176,8 +176,6 @@ class TabController {
   acquireView() {
     if (this.spareView && safeCall(this.spareView.webContents, 'isDestroyed') !== true) {
       const v = this.spareView; this.spareView = null;
-      const t = setTimeout(() => { if (!this.spareView && !this.viewsSuppressed) this.warmSpareView(); }, 150);
-      t.unref?.();
       return v;
     }
     this.spareView = null;
@@ -223,11 +221,12 @@ class TabController {
     if (!tab || tab.destroyed || this.viewsSuppressed) return false;
     this.ensureTabView(tab);
     if (!tab.view) return false;
-    const wasLive = tab.viewAttached && tab.viewState === 'live';
-    if (!tab.viewAttached) { safeCall(this.container, 'addChildView', tab.view, 0); tab.viewAttached = true; }
+    const wasAttached = tab.viewAttached;
+    const wasLive = wasAttached && tab.viewState === 'live';
+    if (!wasAttached) { safeCall(this.container, 'addChildView', tab.view, 0); tab.viewAttached = true; }
     tab.viewState = 'live';
     this.setBackgroundThrottling(tab, false);
-    if (!wasLive || forceInvalidate) { tab.lastViewBounds = null; safeCall(tab.view.webContents, 'invalidate'); }
+    if (!wasAttached || forceInvalidate) { tab.lastViewBounds = null; safeCall(tab.view.webContents, 'invalidate'); }
     this.onEnsureOverlayOnTop?.();
     return true;
   }
@@ -280,9 +279,10 @@ class TabController {
       const wasLive = Boolean(t.view && t.viewAttached && t.viewState === 'live');
       if (!wasLive) this.attachTabView(t);
       const targetBounds = (split && id === split.right.id) ? this.secondaryViewport : this.viewport;
-      safeCall(t.view, 'setBorderRadius', this.isFullscreen() ? 0 : CONTENT_CORNER_RADIUS);
+      const targetRadius = this.isFullscreen() ? 0 : CONTENT_CORNER_RADIUS;
+      if (t._lastCornerRadius !== targetRadius) { t._lastCornerRadius = targetRadius; safeCall(t.view, 'setBorderRadius', targetRadius); }
       this.applyBoundsToTab(t, targetBounds);
-      safeCall(t.view, 'setVisible', true);
+      if (!wasLive) safeCall(t.view, 'setVisible', true);
       if (t.lastViewBounds) {
         const prevVis = t.lastVisibleBounds;
         const sizeChangedWhileHidden = !wasLive && (!prevVis || prevVis.width !== t.lastViewBounds.width || prevVis.height !== t.lastViewBounds.height);
@@ -338,6 +338,7 @@ class TabController {
     const view = this.acquireView();
     if (!view) return null;
     tab.view = view;
+    tab._lastCornerRadius = null;
     if (view.webContents) this.webContentsTabCache.set(view.webContents, tab);
     Object.assign(tab, { viewAttached: false, viewState: 'parked', lastViewBounds: null, lastVisibleBounds: null, backgroundThrottling: null });
     safeCall(view, 'setVisible', false);
@@ -773,6 +774,7 @@ class TabController {
   activateTab(id) {
     const tab = this.tabs.get(id);
     if (!tab || tab.destroyed) return false;
+    if (this._activeTabId === id && this.visiblePage === (tab.localPage || 'browser') && (tab.localPage || (tab.view && tab.viewState === 'live'))) return true;
     const prev = this.getActive();
     if (prev && prev !== tab) prev.lastActiveAt = nowIso(this.now);
     this._activeTabId = id; tab.lastActiveAt = nowIso(this.now);

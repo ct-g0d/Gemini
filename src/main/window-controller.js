@@ -268,6 +268,7 @@ class WindowController {
     try { this.overlayController?.dismiss?.(); } catch {}
     this.tabs.setViewsSuppressed(true);
     const v = this.mountStealthCoverTopmost();
+    try { v?.webContents?.setBackgroundThrottling?.(false); } catch {}
     if (v && this.browserWindow.isFocused?.()) { try { v.webContents?.focus?.(); } catch {} }
     try { this.browserWindow.setTitle?.('ChatGPT'); } catch {}
     this.emitState({ immediate: true }); return true;
@@ -279,7 +280,7 @@ class WindowController {
     if (this.htmlFullscreen && !this.browserWindow.isFullScreen?.()) this.htmlFullscreen = false;
     this.syncStealthFocusGuard(); this.syncTitleBarOverlay();
     this.syncAtmosphereSuppression();
-    if (this.stealthCoverView) { try { this.stealthCoverView.setVisible?.(false); this.browserWindow.contentView?.removeChildView?.(this.stealthCoverView); } catch {} this.stealthCoverAttached = false; }
+    if (this.stealthCoverView) { try { this.stealthCoverView.setVisible?.(false); this.stealthCoverView.webContents?.setBackgroundThrottling?.(true); this.browserWindow.contentView?.removeChildView?.(this.stealthCoverView); } catch {} this.stealthCoverAttached = false; }
     this.emitState({ immediate: true });
     try { this.shellWebContents?.invalidate?.(); } catch {}
     const saved = this.lastBrowserViewport || this.viewport;

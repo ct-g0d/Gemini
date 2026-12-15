@@ -55,6 +55,12 @@ await build({
     const appDir64 = defines?.APP_DIR_64;
     if (!appDir64 || !fs.existsSync(appDir64)) return false;
 
+    // Strip non-runtime bloat from unpacked Chromium before solid-LZMA packaging
+    for (const rel of ['LICENSES.chromium.html', 'LICENSE', 'version', 'vk_swiftshader.dll', 'vk_swiftshader_icd.json']) {
+      const target = path.join(appDir64, rel);
+      try { if (fs.existsSync(target)) fs.rmSync(target, { force: true }); } catch {}
+    }
+
     const buildStamp = computeBuildStamp(appDir64);
     const nextDefines = { ...defines, BUILD_STAMP: buildStamp };
     const [makensis, pluginsRoot] = await Promise.all([

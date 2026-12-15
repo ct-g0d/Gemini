@@ -114,16 +114,11 @@ class AppController {
     controller.shellReadyPromise = new Promise((r) => { resolveShellReady = r; });
     bw.webContents.once?.('did-finish-load', () => {
       if (ensureInitialTab && !controller.tabs.getActive()) controller.createTab('', true);
-      this.emitState(controller, { immediate: true });
+      controller._sentRevs = null;
+      this.emitState(controller, { immediate: true, force: true });
       resolveShellReady(true);
-      setImmediate(() => {
-        if (!controller.closed) {
-          controller.overlay?.warmUp?.();
-          controller.tabs?.warmSpareView?.();
-        }
-      });
     });
-    bw.webContents.on?.('render-process-gone', () => { if (!bw.isDestroyed?.()) { bw.webContents.once?.('did-finish-load', () => this.emitState(controller, { immediate: true })); bw.webContents.reload?.(); } });
+    bw.webContents.on?.('render-process-gone', () => { if (!bw.isDestroyed?.()) { bw.webContents.once?.('did-finish-load', () => { controller._sentRevs = null; this.emitState(controller, { immediate: true, force: true }); }); bw.webContents.reload?.(); } });
     bw.loadFile(path.join(__dirname, '../renderer/index.html'));
     return controller;
   }
@@ -223,53 +218,68 @@ class AppController {
   }
 
   emitModeState(mode) { for (const c of this.windows.values()) if (c.mode === mode && !c.closed) this.emitState(c); }
-  _payloadFor(c) {
+  _payloadFor(c, { force = false } = {}) {
     const full = c.getState();
     const sent = c._sentRevs;
-    const dlSig = Array.isArray(full.downloads)
-      ? full.downloads.map((d) => `${d.id}:${d.state}:${d.receivedBytes || 0}:${d.totalBytes || 0}`).join('|')
-      : '';
-    const extSig = Array.isArray(full.extensions)
-      ? full.extensions.map((e) => `${e.id}:${e.enabled ? 1 : 0}:${e.desc || ''}`).join('|')
-      : '';
-    const ntpSig = Array.isArray(full.ntpTiles)
-      ? full.ntpTiles.map((t) => `${t.url}:${t.title}`).join('|')
-      : '';
+    let dlSig = sent?.d || '';
+    if (!sent || full.downloads !== sent.dlRef || (Array.isArray(full.downloads) && full.downloads.some((d) => d.state === 'progressing' || d.state === 'in_progress'))) {
+      dlSig = Array.isArray(full.downloads) ? full.downloads.map((d) => `${d.id}:${d.state}:${d.receivedBytes || 0}:${d.totalBytes || 0}`).join('|') : '';
+    }
+    const extKey = `${full.ublockEnabled ? 1 : 0}:${full.ublockBlockedTotal || 0}:${full.extensions?.length || 0}`;
+    const extSig = (sent && sent.extKey === extKey && full.extensions?.length === sent.extLen)
+      ? sent.e
+      : (Array.isArray(full.extensions) ? full.extensions.map((e) => `${e.id}:${e.enabled ? 1 : 0}:${e.desc || ''}`).join('|') : '');
+    const ntpSig = (sent && full.ntpTiles === sent.ntpRef)
+      ? sent.n
+      : (Array.isArray(full.ntpTiles) ? full.ntpTiles.map((t) => `${t.url}:${t.title}`).join('|') : '');
+    let tabSig = `${full.activeTabId || ''}|${full.visiblePage || ''}|${full.overlayVisible ? 1 : 0}|${full.maximized ? 1 : 0}${full.fullscreen ? 1 : 0}${full.htmlFullscreen ? 1 : 0}${full.active ? 1 : 0}${full.stealthCover ? 1 : 0}${full.stealthDark ? 1 : 0}${full.sidePanelOpen ? 1 : 0}|${full.sidePanelView || ''}|${full.splitView ? `${full.splitView.leftTabId}:${full.splitView.rightTabId}:${full.splitView.ratio}:${full.splitView.vertical ? 1 : 0}` : ''}|${full.find?.text || ''}:${full.find?.activeMatchOrdinal || 0}:${full.find?.matches || 0}|${full.ublockBlockedPage || 0}|${full.overlay?.open ? full.overlay.version : 0}|${full.recentlyClosed?.length || 0}|`;
+    for (let i = 0; i < (full.tabs?.length || 0); i++) {
+      const t = full.tabs[i];
+      tabSig += `${t.id}\x1f${t.url}\x1f${t.title}\x1f${t.favicon}\x1f${t.pinned ? 1 : 0}${t.muted ? 1 : 0}${t.audible ? 1 : 0}${t.loading ? 1 : 0}${t.sleeping ? 1 : 0}${t.crashed ? 1 : 0}${t.canGoBack ? 1 : 0}${t.canGoForward ? 1 : 0}\x1f${t.loadProgress}\x1f${t.zoom}\x1f${t.groupId || ''}\x1f${t.containerId || ''}\x1e`;
+    }
+    for (let i = 0; i < (full.groups?.length || 0); i++) {
+      const g = full.groups[i];
+      tabSig += `${g.id}:${g.title}:${g.color}:${g.collapsed ? 1 : 0}|`;
+    }
     if (!sent) {
       c._sentRevs = {
-        s: full.settingsRevision,
-        h: full.historyRevision,
-        b: full.bookmarkRevision,
-        d: dlSig,
-        e: extSig,
-        n: ntpSig,
+        s: full.settingsRevision, h: full.historyRevision, b: full.bookmarkRevision,
+        d: dlSig, dlRef: full.downloads, e: extSig, extKey, extLen: full.extensions?.length || 0,
+        n: ntpSig, ntpRef: full.ntpTiles, t: tabSig,
       };
       return full;
     }
+    if (!force && sent.t === tabSig && sent.s === full.settingsRevision && sent.h === full.historyRevision && sent.b === full.bookmarkRevision && sent.d === dlSig && sent.e === extSig && sent.n === ntpSig) {
+      return null;
+    }
+    sent.t = tabSig;
     const delta = { ...full, _delta: true };
-    if (sent.s === full.settingsRevision) delete delta.settings;
-    else sent.s = full.settingsRevision;
-    if (sent.h === full.historyRevision) delete delta.history;
-    else sent.h = full.historyRevision;
-    if (sent.b === full.bookmarkRevision) { delete delta.bookmarks; delete delta.bookmarkFolders; }
-    else sent.b = full.bookmarkRevision;
-    if (sent.d === dlSig) delete delta.downloads;
-    else sent.d = dlSig;
-    if (sent.e === extSig) delete delta.extensions;
-    else sent.e = extSig;
-    if (sent.n === ntpSig) delete delta.ntpTiles;
-    else sent.n = ntpSig;
+    delete delta.runtime;
+    if (sent.s === full.settingsRevision) delete delta.settings; else sent.s = full.settingsRevision;
+    if (sent.h === full.historyRevision) delete delta.history; else sent.h = full.historyRevision;
+    if (sent.b === full.bookmarkRevision) { delete delta.bookmarks; delete delta.bookmarkFolders; } else sent.b = full.bookmarkRevision;
+    if (sent.d === dlSig) delete delta.downloads; else { sent.d = dlSig; sent.dlRef = full.downloads; }
+    if (sent.e === extSig) delete delta.extensions; else { sent.e = extSig; sent.extKey = extKey; sent.extLen = full.extensions?.length || 0; }
+    if (sent.n === ntpSig) delete delta.ntpTiles; else { sent.n = ntpSig; sent.ntpRef = full.ntpTiles; }
     return delta;
   }
-  emitState(c, { immediate = false } = {}) {
+  emitState(c, { immediate = false, force = false } = {}) {
     if (!c || c.closed || !this.windows.has(c.id)) return;
-    if (immediate) { this.pendingStateControllers.delete(c); c.shellWebContents?.send?.('app:state', this._payloadFor(c)); return; }
+    if (immediate) {
+      this.pendingStateControllers.delete(c);
+      const payload = this._payloadFor(c, { force });
+      if (payload) c.shellWebContents?.send?.('app:state', payload);
+      return;
+    }
     this.pendingStateControllers.add(c);
     if (this.stateNotificationHandle !== null) return;
     this.stateNotificationHandle = setImmediate(() => {
       this.stateNotificationHandle = null;
       const list = [...this.pendingStateControllers]; this.pendingStateControllers.clear();
-      for (const t of list) if (!t.closed && this.windows.has(t.id)) t.shellWebContents?.send?.('app:state', this._payloadFor(t));
+      for (const t of list) if (!t.closed && this.windows.has(t.id)) {
+        const payload = this._payloadFor(t);
+        if (payload) t.shellWebContents?.send?.('app:state', payload);
+      }
     });
     this.stateNotificationHandle.unref?.();
   }

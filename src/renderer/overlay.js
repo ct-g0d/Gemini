@@ -1,0 +1,136 @@
+(() => {
+  'use strict';
+  const api = window.gemini;
+  const ovRoot = document.getElementById('overlay-root');
+  if (!api || !ovRoot) return;
+  const root = document.documentElement;
+  root.classList.add('overlay-document');
+
+  const esc = (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  const THEME_VARS = ['--h-primary', '--h-primary-hover', '--h-focus-ring', '--h-accent-soft', '--h-frame', '--h-bar-bg', '--h-bar-bg-hover', '--h-tab-hover', '--h-border'];
+  let curNonce = null;
+  let curBoundsMode = 'viewport';
+  let closeSubTimer = 0;
+  let lastHoverId = null;
+
+  document.addEventListener('error', (e) => {
+    const img = e.target;
+    if (img?.tagName === 'IMG' && img.classList.contains('h-fav-img')) img.closest('.h-fav-wrap')?.classList.add('is-fallback');
+  }, true);
+
+  const clearOverlay = () => { curNonce = null; ovRoot.innerHTML = ''; ovRoot.hidden = true; };
+  const clearSubTimer = () => { if (closeSubTimer) { clearTimeout(closeSubTimer); closeSubTimer = 0; } };
+  const scheduleCloseSub = (ms) => {
+    if (closeSubTimer || !ovRoot.querySelector('.h-submenu')) return;
+    closeSubTimer = setTimeout(() => {
+      closeSubTimer = 0;
+      if (curNonce && ovRoot.querySelector('.h-submenu')) {
+        lastHoverId = null;
+        api.overlayAction?.(curNonce, 'mirror-event', { type: 'close-submenus' });
+      }
+    }, ms);
+  };
+
+  const renderNative = ({ surfaceType, payload = {}, bounds = {} }) => {
+    if (surfaceType === 'menu') {
+      const items = Array.isArray(payload.items) ? payload.items : [];
+      const x = Math.max(8, Math.min(window.innerWidth - 228, Math.round(bounds.x || 12)));
+      const y = Math.max(8, Math.min(window.innerHeight - Math.max(120, items.length * 32) - 8, Math.round(bounds.y || 12)));
+      ovRoot.innerHTML = `<div class="h-menu h-menu--compact" style="left:${x}px;top:${y}px;display:block;">${items.map((it, i) => it.type === 'separator'
+        ? '<div class="h-menu-sep"></div>'
+        : `<button type="button" class="h-menu-item" data-ov-idx="${i}" ${it.enabled === false ? 'disabled' : ''}><span class="h-menu-text">${esc(it.label)}</span></button>`
+      ).join('')}</div>`;
+      ovRoot.querySelectorAll('[data-ov-idx]').forEach((btn) => btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const it = items[Number(btn.dataset.ovIdx)];
+        if (!it || it.enabled === false) return;
+        api.overlayAction?.(curNonce, it.action, it.payload || {});
+        api.dismissOverlay?.();
+      }));
+    } else if (surfaceType === 'sheet') {
+      const opts = Array.isArray(payload.options) ? payload.options : [];
+      ovRoot.innerHTML = `<div class="h-modal-backdrop" style="display:flex;"><div class="h-modal" role="dialog" aria-modal="true" style="max-width:440px;"><div class="h-modal-head"><div class="h-modal-title">${esc(payload.title || payload.label || 'Notice')}</div></div><div class="h-modal-body"><p style="margin:0;color:var(--h-text-secondary);line-height:1.5;">${esc(payload.message || '')}</p></div><div class="h-modal-foot">${opts.map((o, i) => `<button type="button" class="h-btn ${i === 0 ? 'h-btn--primary' : ''}" data-sheet-idx="${i}">${esc(o.label)}</button>`).join('')}</div></div></div>`;
+      ovRoot.querySelectorAll('[data-sheet-idx]').forEach((btn) => btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const o = opts[Number(btn.dataset.sheetIdx)];
+        if (o) api.overlayAction?.(curNonce, o.action, o.payload || {});
+      }));
+    } else if (surfaceType === 'permission') {
+      const req = payload.request || payload, pid = req.id || payload.id;
+      ovRoot.innerHTML = `<div class="h-bubble" style="left:${Math.max(12, Math.round(bounds.x || 220))}px;top:${Math.max(40, Math.round(bounds.y || 44))}px;width:320px;display:block;"><div class="h-bubble-title">${esc(req.origin || 'Site')} wants permission</div><div class="h-bubble-sub" style="margin:6px 0 12px;">${esc(req.capability || req.permission || 'Access requested')}</div><div style="display:flex;gap:8px;justify-content:flex-end;"><button type="button" class="h-btn" data-perm="block">Block</button><button type="button" class="h-btn h-btn--primary" data-perm="allow">Allow</button></div></div>`;
+      ovRoot.querySelectorAll('[data-perm]').forEach((btn) => btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        api.permissionResponse?.(pid, btn.dataset.perm);
+        api.dismissOverlay?.();
+      }));
+    }
+  };
+
+  api.onOverlayState?.((msg) => {
+    if (!msg || (!msg.open && !msg.visible)) { clearOverlay(); return; }
+    curNonce = msg.nonce || null;
+    curBoundsMode = msg.boundsMode || 'viewport';
+    const attrs = msg.payload?.themeAttrs;
+    if (attrs && typeof attrs === 'object') {
+      for (const [k, v] of Object.entries(attrs)) if (v !== undefined && v !== null) root.dataset[k] = String(v);
+    } else if (msg.theme) root.dataset.theme = msg.theme === 'dark' ? 'dark' : 'light';
+    const vars = msg.payload?.themeVars;
+    for (const k of THEME_VARS) { if (vars?.[k]) root.style.setProperty(k, vars[k]); else root.style.removeProperty(k); }
+    ovRoot.hidden = false;
+
+    if (msg.surfaceType === 'html-mirror') {
+      const ae = document.activeElement;
+      const focusId = ae?.dataset?.ovId || null;
+      const s0 = typeof ae?.selectionStart === 'number' ? ae.selectionStart : null;
+      const s1 = typeof ae?.selectionEnd === 'number' ? ae.selectionEnd : null;
+      ovRoot.innerHTML = `<div class="h-overlay-stage" style="position:fixed;inset:0;">${msg.payload?.html || ''}</div>`;
+      if (focusId) {
+        const el = ovRoot.querySelector(`[data-ov-id="${CSS.escape(focusId)}"]`);
+        if (el) { el.focus(); if (s0 !== null && typeof el.setSelectionRange === 'function') try { el.setSelectionRange(s0, s1 ?? s0); } catch {} }
+      }
+      return;
+    }
+    renderNative(msg);
+  });
+
+  const relay = (type, e) => {
+    if (!curNonce) return;
+    const t = e.target?.closest?.('[data-ov-id]');
+    if (!t) return;
+    e.stopPropagation();
+    api.overlayAction?.(curNonce, 'mirror-event', {
+      ovId: t.dataset.ovId, type,
+      value: 'value' in t ? t.value : undefined,
+      checked: 'checked' in t ? Boolean(t.checked) : undefined,
+    });
+  };
+  ovRoot.addEventListener('mousedown', (e) => {
+    const t = e.target?.closest?.('[data-ov-id]');
+    if (t?.classList.contains('h-omni-row')) { e.preventDefault(); relay('mousedown', e); }
+  });
+  ovRoot.addEventListener('click', (e) => {
+    if (e.target?.closest?.('[data-ov-id]')) { relay('click', e); return; }
+    if (curBoundsMode !== 'panel' && !e.target?.closest?.('.h-menu, .h-bubble, .h-modal, .h-omnibox-popup, .h-find-bar')) api.dismissOverlay?.();
+  });
+  ovRoot.addEventListener('input', (e) => relay('input', e));
+  ovRoot.addEventListener('change', (e) => relay('change', e));
+  ovRoot.addEventListener('mouseover', (e) => {
+    if (!curNonce) return;
+    if (e.target?.closest?.('.h-submenu')) { clearSubTimer(); return; }
+    if (e.target?.closest?.('.h-menu:not(.h-submenu)')) {
+      const subBtn = e.target?.closest?.('[data-sub][data-ov-id], [data-has-sub][data-ov-id]');
+      if (subBtn) {
+        clearSubTimer();
+        if (subBtn.dataset.ovId !== lastHoverId) { lastHoverId = subBtn.dataset.ovId; relay('mouseenter', { target: subBtn, stopPropagation() {} }); }
+        return;
+      }
+      const nonSub = e.target?.closest?.('.h-menu-item, .h-menu-zoom-row, .h-menu-sep');
+      if (nonSub) { lastHoverId = nonSub.dataset?.ovId || null; scheduleCloseSub(65); }
+      return;
+    }
+    lastHoverId = null; scheduleCloseSub(110);
+  });
+  document.addEventListener('mouseleave', () => { lastHoverId = null; scheduleCloseSub(110); });
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape') { clearSubTimer(); e.preventDefault(); api.dismissOverlay?.(); } });
+  api.overlayReady?.();
+})();

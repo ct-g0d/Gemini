@@ -1,3 +1,5 @@
+SetCompressor /SOLID lzma
+SetCompressorDictSize 64
 CRCCheck off
 WindowIcon Off
 AutoCloseWindow True

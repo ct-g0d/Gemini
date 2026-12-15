@@ -34,7 +34,7 @@ class OverlayController {
       contextNonceTtlMs: Math.max(1, Number(opts.contextNonceTtlMs) || CONTEXT_NONCE_TTL_MS),
       view: null, loaded: false, open: false, appliedViewBounds: null, nonce: null, contextMenu: false,
       contextNonceUsed: false, contextNonceExpiresAt: 0, state: null, version: 0, loadRequested: false,
-      warmed: false, fallback: false, fallbackLoadRequested: false,
+      warmed: false, fallback: false, fallbackLoadRequested: false, idleTimer: null,
     });
   }
 
@@ -106,6 +106,7 @@ class OverlayController {
   }
 
   show({ surfaceType = 'menu', payload = {}, bounds = null, invokingWebContents = null, focus = true } = {}) {
+    if (this.idleTimer) { clearTimeout(this.idleTimer); this.idleTimer = null; }
     const view = this.ensureView();
     if (!view || !this.container) return null;
     const selected = SURFACE_TYPES.has(surfaceType) ? surfaceType : 'menu';
@@ -182,9 +183,17 @@ class OverlayController {
     Object.assign(this, { open: false, nonce: null, contextMenu: false, contextNonceUsed: false, contextNonceExpiresAt: 0, state: null, appliedViewBounds: null });
     this.version += 1; this.onVisibilityChange(false);
     try { prev?.invokingWebContents?.focus?.(); } catch {}
+    if (this.idleTimer) clearTimeout(this.idleTimer);
+    this.idleTimer = setTimeout(() => { this.idleTimer = null; if (!this.open && this.view) this.destroy(); }, 90_000);
+    this.idleTimer.unref?.();
     this.onState(this); return true;
   }
-  destroy() { this.dismiss(); try { this.view?.webContents?.close?.(); } catch {} Object.assign(this, { view: null, loaded: false, loadRequested: false, warmed: false, fallback: false, fallbackLoadRequested: false }); return true; }
+  destroy() {
+    if (this.idleTimer) { clearTimeout(this.idleTimer); this.idleTimer = null; }
+    this.dismiss();
+    if (this.idleTimer) { clearTimeout(this.idleTimer); this.idleTimer = null; }
+    try { this.view?.webContents?.close?.(); } catch {} Object.assign(this, { view: null, loaded: false, loadRequested: false, warmed: false, fallback: false, fallbackLoadRequested: false }); return true;
+  }
   getState() {
     const out = { open: this.open, surfaceType: this.state?.surfaceType || null, bounds: this.state?.bounds || null, boundsMode: this.state?.boundsMode || null, localOffset: this.state?.localOffset || { x: 0, y: 0 }, pending: Boolean(this.open && !this.loaded && !this.fallback), nonce: this.open ? this.nonce : null, version: this.open ? this.state?.version ?? null : null, fallback: Boolean(this.open && this.fallback) };
     const s = this.surfaceState(); if (s) out.surface = s;
