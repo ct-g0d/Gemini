@@ -1,192 +1,269 @@
-<!doctype html>
-<html lang="en" data-theme="light" data-accent="grayscale" data-atmosphere="off" data-density="default" data-layout="vertical" data-rounded-frame="true" data-centered-bar="true" data-minimal-url="true" data-show-progress="true" data-show-home="true" data-show-zoom="true" data-zen="false" data-zen-sidebar-pinned="false" data-zen-top-pinned="false" data-vertical-side="left" data-bookmarks="false" data-dynamic-tabs="true">
+<!DOCTYPE html>
+<html lang="en" data-theme="light" data-accent="grayscale" data-atmosphere="off" data-ambient-glow="false" data-density="default" data-layout="vertical" data-rounded-frame="true" data-centered-bar="true" data-minimal-url="true" data-show-progress="true" data-show-home="true" data-show-zoom="true" data-zen="false" data-zen-sidebar-pinned="false" data-zen-top-pinned="false" data-vertical-collapsed="false" data-vertical-side="left" data-vertical-expand-hover="true" data-bookmarks="false" data-dynamic-tabs="true" data-side-panel="false" data-side-panel-right="true">
 <head>
-  <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width,initial-scale=1">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' https: http: data: chrome-extension: file:; script-src 'self'; connect-src 'none'">
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' https: http: data: chrome-extension: file:; font-src 'self'; script-src 'self'; connect-src 'none'" />
   <title>ChatGPT</title>
-  <link rel="stylesheet" href="styles.css">
-  <script src="app.js" defer></script>
+  <link rel="stylesheet" href="./styles.css" />
 </head>
 <body>
-  <!-- ChatGPT 32px Stealth Cover Top Bar -->
-  <div id="stealth-bar" class="stealth-bar" aria-label="ChatGPT" hidden>
-    <div class="stealth-title">
-      <img class="stealth-app-icon" src="../assets/chatgpt.ico" width="16" height="16" alt="">
-      <span>ChatGPT</span>
+  <div id="stealth-bar" class="stealth-bar" hidden>
+    <div class="stealth-bar-brand">
+      <img class="stealth-icon" src="../assets/chatgpt.ico" alt="" />
+      <span class="stealth-title">ChatGPT</span>
     </div>
-    <div class="window-controls stealth-controls">
-      <button class="h-win-btn" id="stealth-minimize" data-win="minimize" type="button" title="Minimize" aria-label="Minimize"><svg viewBox="0 0 10 10" fill="currentColor"><path d="M0 4.5h10v1H0z"/></svg></button>
-      <button class="h-win-btn" id="stealth-maximize" data-win="maximize" type="button" title="Maximize" aria-label="Maximize"><svg viewBox="0 0 10 10" fill="currentColor"><path d="M1 1v8h8V1H1Zm1 1h6v6H2V2Z"/></svg></button>
-      <button class="h-win-btn h-win-btn--close" id="stealth-close" data-win="close" type="button" title="Close" aria-label="Close"><svg viewBox="0 0 10 10" fill="currentColor"><path d="m1.2 1.9 3.1 3.1-3.1 3.1.7.7L5 5.7l3.1 3.1.7-.7L5.7 5l3.1-3.1-.7-.7L5 4.3 1.9 1.2l-.7.7Z"/></svg></button>
+    <div class="window-controls" aria-label="Window controls">
+      <button id="stealth-minimize" class="h-win-btn" data-win="minimize" type="button" title="Minimize" aria-label="Minimize">
+        <svg viewBox="0 0 10 10" fill="currentColor"><path d="M0 4.5h10v1H0z"/></svg>
+      </button>
+      <button id="stealth-maximize" class="h-win-btn" data-win="maximize" type="button" title="Maximize" aria-label="Maximize">
+        <svg viewBox="0 0 10 10" fill="currentColor"><path d="M1 1v8h8V1H1Zm1 1h6v6H2V2Z"/></svg>
+      </button>
+      <button id="stealth-close" class="h-win-btn h-win-btn--close" data-win="close" type="button" title="Close" aria-label="Close">
+        <svg viewBox="0 0 10 10" fill="currentColor"><path d="m1.2 1.9 3.1 3.1-3.1 3.1.7.7L5 5.7l3.1 3.1.7-.7L5.7 5l3.1-3.1-.7-.7L5 4.3 1.9 1.2l-.7.7Z"/></svg>
+      </button>
     </div>
   </div>
 
   <div id="browser-view" class="h-browser">
+    <!-- Zen Mode 6px edge reveal triggers (zen-mode.patch) -->
     <div id="zen-top-trigger" class="h-zen-trigger h-zen-trigger--top" aria-hidden="true"></div>
     <div id="zen-side-trigger" class="h-zen-trigger h-zen-trigger--side" aria-hidden="true"></div>
 
+    <!-- TopContainerView -->
     <header id="top-container" class="h-top-container">
-      <!-- Horizontal Tab Strip (Classic / Dynamic) -->
+      <div id="atmosphere-top-layer" class="h-atmo-top" aria-hidden="true"></div>
+      <!-- HorizontalTabStripRegionView -->
       <div id="tabstrip-region" class="h-tabstrip-region">
         <div id="tabstrip-scroll" class="h-tabstrip-scroll" role="tablist" aria-label="Tabs"></div>
         <button id="btn-new-tab-strip" class="h-icon-btn h-new-tab-btn" type="button" title="New tab (Ctrl+T)" aria-label="New tab">
-          <svg viewBox="0 0 24 24" fill="none"><path d="M11 13H6a1 1 0 1 1 0-2h5V6a1 1 0 1 1 2 0v5h5a1 1 0 1 1 0 2h-5v5a1 1 0 1 1-2 0v-5Z" fill="currentColor"/></svg>
+          <svg viewBox="0 0 24 24" fill="none"><path d="M10.86 13.14h-4.93q-0.48 0 -0.81 -0.33A1.1 1.1 0 0 1 4.8 12q0 -0.48 0.33 -0.81q0.33 -0.33 0.81 -0.33h4.93v-4.93q0 -0.48 0.33 -0.81q0.33 -0.33 0.81 -0.33q0.48 0 0.81 0.33q0.33 0.33 0.33 0.81v4.93h4.93q0.48 0 0.81 0.33q0.33 0.33 0.33 0.81q0 0.48 -0.33 0.81a1.1 1.1 0 0 1 -0.81 0.33h-4.93v4.93q0 0.48 -0.33 0.81a1.1 1.1 0 0 1 -0.81 0.33q-0.48 0 -0.81 -0.33a1.1 1.1 0 0 1 -0.33 -0.81Zm0 0Z" fill="currentColor"/></svg>
         </button>
         <div class="h-drag-spacer" aria-hidden="true"></div>
+        <div id="frame-grab-handle" class="h-frame-grab-handle" aria-hidden="true"></div>
         <div id="win-controls-tabstrip" class="h-win-controls window-controls" aria-label="Window controls">
-          <button class="h-win-btn" data-win="minimize" type="button" title="Minimize" aria-label="Minimize"><svg viewBox="0 0 10 10" fill="currentColor"><path d="M0 4.5h10v1H0z"/></svg></button>
-          <button class="h-win-btn" data-win="maximize" type="button" title="Maximize" aria-label="Maximize"><svg viewBox="0 0 10 10" fill="currentColor"><path d="M1 1v8h8V1H1Zm1 1h6v6H2V2Z"/></svg></button>
-          <button class="h-win-btn h-win-btn--close" data-win="close" type="button" title="Close" aria-label="Close"><svg viewBox="0 0 10 10" fill="currentColor"><path d="m1.2 1.9 3.1 3.1-3.1 3.1.7.7L5 5.7l3.1 3.1.7-.7L5.7 5l3.1-3.1-.7-.7L5 4.3 1.9 1.2l-.7.7Z"/></svg></button>
+          <button class="h-win-btn" data-win="minimize" type="button" title="Minimize" aria-label="Minimize">
+            <svg viewBox="0 0 10 10" fill="currentColor"><path d="M0 4.5h10v1H0z"/></svg>
+          </button>
+          <button class="h-win-btn" data-win="maximize" type="button" title="Maximize" aria-label="Maximize">
+            <svg viewBox="0 0 10 10" fill="currentColor"><path d="M1 1v8h8V1H1Zm1 1h6v6H2V2Z"/></svg>
+          </button>
+          <button class="h-win-btn h-win-btn--close" data-win="close" type="button" title="Close" aria-label="Close">
+            <svg viewBox="0 0 10 10" fill="currentColor"><path d="m1.2 1.9 3.1 3.1-3.1 3.1.7.7L5 5.7l3.1 3.1.7-.7L5.7 5l3.1-3.1-.7-.7L5 4.3 1.9 1.2l-.7.7Z"/></svg>
+          </button>
         </div>
       </div>
 
-      <!-- Main Helium Toolbar -->
+      <!-- ToolbarView -->
       <div id="toolbar-view" class="h-toolbar-view">
         <div class="h-toolbar-left">
-          <button id="btn-vertical-collapse" class="h-icon-btn h-only-vertical" type="button" title="Toggle vertical tabs (Ctrl+S)" aria-label="Toggle vertical tabs">
-            <svg viewBox="0 0 24 24" fill="none"><path d="M3.6 19.4c.4.4.85.6 1.4.6h14c.55 0 1-.2 1.4-.6.4-.4.6-.85.6-1.4V6c0-.55-.2-1-.6-1.4-.4-.4-.85-.6-1.4-.6H5c-.55 0-1 .2-1.4.6-.4.4-.6.85-.6 1.4v12c0 .55.2 1 .6 1.4ZM5 18V6h3v12H5Zm14 0h-9V6h9v12Z" fill="currentColor"/></svg>
+          <button id="btn-vertical-collapse" class="h-icon-btn h-only-vertical" type="button" title="Collapse vertical tabs (Ctrl+S)" aria-label="Toggle vertical tabs">
+            <svg viewBox="0 0 24 24" fill="none"><path d="M3.59 19.41C3.98 19.8 4.45 20 5 20H19C19.55 20 20.02 19.8 20.41 19.41C20.8 19.02 21 18.55 21 18V6C21 5.45 20.8 4.98 20.41 4.59C20.02 4.2 19.55 4 19 4H5C4.45 4 3.98 4.2 3.59 4.59C3.2 4.98 3 5.45 3 6V18C3 18.55 3.2 19.02 3.59 19.41ZM5 18V6H8V18H5ZM19 18H10V6H19V18Z" fill="currentColor"/></svg>
           </button>
-          <button id="btn-back" class="h-icon-btn" type="button" title="Back (Alt+Left)" aria-label="Back" disabled>
-            <svg viewBox="0 0 24 24" fill="none"><path d="m7.82 13 4.9 4.9a1 1 0 0 1-1.4 1.4l-6.6-6.6a1 1 0 0 1 0-1.4l6.6-6.6a1 1 0 1 1 1.4 1.4L7.82 11H19a1 1 0 1 1 0 2H7.82Z" fill="currentColor"/></svg>
+          <button id="btn-back" class="h-icon-btn" type="button" title="Click to go back" aria-label="Back" disabled>
+            <svg viewBox="0 0 24 24" fill="none"><path d="m7.82 13l4.9 4.9c0.2 0.2 0.29 0.43 0.28 0.7c-0.01 0.27 -0.11 0.5 -0.31 0.7c-0.2 0.18 -0.43 0.28 -0.7 0.28a0.9 0.9 0 0 1 -0.7 -0.28l-6.6 -6.6a0.85 0.85 0 0 1 -0.21 -0.32A1.08 1.08 0 0 1 4.43 12c0 -0.13 0.02 -0.26 0.06 -0.37a0.85 0.85 0 0 1 0.21 -0.32l6.6 -6.6a0.93 0.93 0 0 1 0.69 -0.27a0.98 0.98 0 0 1 1.01 0.99a0.98 0.98 0 0 1 -0.3 0.71L7.82 11H19c0.28 0 0.52 0.1 0.71 0.29c0.19 0.19 0.29 0.43 0.29 0.71c0 0.28 -0.1 0.52 -0.29 0.71A0.96 0.96 0 0 1 19 13Z" fill="currentColor"/></svg>
           </button>
-          <button id="btn-forward" class="h-icon-btn" type="button" title="Forward (Alt+Right)" aria-label="Forward" disabled>
-            <svg viewBox="0 0 24 24" fill="none"><path d="M16.18 13H5a1 1 0 1 1 0-2h11.18l-4.9-4.9a1 1 0 1 1 1.4-1.4l6.6 6.6a1 1 0 0 1 0 1.4l-6.6 6.6a1 1 0 1 1-1.4-1.4l4.9-4.9Z" fill="currentColor"/></svg>
+          <button id="btn-forward" class="h-icon-btn" type="button" title="Click to go forward" aria-label="Forward" disabled>
+            <svg viewBox="0 0 24 24" fill="none"><path d="M16.18 13H5a0.96 0.96 0 0 1 -0.71 -0.29A0.96 0.96 0 0 1 4 12c0 -0.28 0.1 -0.52 0.29 -0.71A0.96 0.96 0 0 1 5 11h11.18l-4.9 -4.9a0.93 0.93 0 0 1 -0.28 -0.7c0.01 -0.26 0.11 -0.5 0.31 -0.7c0.2 -0.18 0.43 -0.28 0.7 -0.28c0.27 -0.01 0.5 0.09 0.7 0.28l6.6 6.6a0.85 0.85 0 0 1 0.21 0.32c0.04 0.12 0.06 0.24 0.06 0.38c0 0.14 -0.02 0.26 -0.06 0.38a0.85 0.85 0 0 1 -0.21 0.32l-6.6 6.6a0.93 0.93 0 0 1 -0.69 0.27a0.98 0.98 0 0 1 -1.01 -0.99c0 -0.27 0.1 -0.51 0.3 -0.71Z" fill="currentColor"/></svg>
           </button>
-          <button id="btn-reload" class="h-icon-btn" type="button" title="Reload (Ctrl+R)" aria-label="Reload">
-            <svg viewBox="0 0 24 24" fill="none"><path d="M12 20a8 8 0 1 1 6-13.25V5a1 1 0 1 1 2 0v5a1 1 0 0 1-1 1h-5a1 1 0 1 1 0-2h3.2A6 6 0 1 0 17.3 14.8a1 1 0 1 1 1.7 1.05A8 8 0 0 1 12 20Z" fill="currentColor"/></svg>
+          <button id="btn-reload" class="h-icon-btn" type="button" title="Reload this page (Ctrl+R)" aria-label="Reload">
+            <svg viewBox="0 0 24 24" fill="none"><path d="M12 20c-2.23 0 -4.12 -0.77 -5.68 -2.32C4.77 16.13 4 14.23 4 12c0 -2.23 0.77 -4.12 2.32 -5.68C7.88 4.77 9.77 4 12 4c1.15 0 2.25 0.24 3.3 0.71A7.64 7.64 0 0 1 18 6.75V5c0 -0.28 0.1 -0.52 0.29 -0.71A0.96 0.96 0 0 1 19 4c0.28 0 0.52 0.1 0.71 0.29c0.19 0.19 0.29 0.43 0.29 0.71v5c0 0.28 -0.1 0.52 -0.29 0.71A0.96 0.96 0 0 1 19 11h-5a0.96 0.96 0 0 1 -0.71 -0.29A0.96 0.96 0 0 1 13 10c0 -0.28 0.1 -0.52 0.29 -0.71A0.96 0.96 0 0 1 14 9h3.2a5.8 5.8 0 0 0 -2.19 -2.2A5.91 5.91 0 0 0 12 6c-1.67 0 -3.08 0.58 -4.25 1.75C6.58 8.92 6 10.33 6 12c0 1.67 0.58 3.08 1.75 4.25C8.92 17.42 10.33 18 12 18c1.13 0 2.17 -0.29 3.11 -0.86a5.93 5.93 0 0 0 2.19 -2.31c0.13 -0.23 0.32 -0.39 0.56 -0.49c0.24 -0.09 0.49 -0.09 0.74 -0.01a0.9 0.9 0 0 1 0.57 0.53c0.12 0.27 0.11 0.52 -0.03 0.75a8.09 8.09 0 0 1 -2.92 3.2C14.96 19.6 13.55 20 12 20Z" fill="currentColor"/></svg>
           </button>
-          <button id="btn-home" class="h-icon-btn h-only-home" type="button" title="Home" aria-label="Home">
-            <svg viewBox="0 0 24 24" fill="none"><path d="M6 19h3v-5a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v5h3v-9l-6-4.5L6 10v9Zm-2 0v-9a2 2 0 0 1 .8-1.6l6-4.5a2 2 0 0 1 2.4 0l6 4.5a2 2 0 0 1 .8 1.6v9a2 2 0 0 1-2 2h-4a1 1 0 0 1-1-1v-5h-2v5a1 1 0 0 1-1 1H6a2 2 0 0 1-2-2Z" fill="currentColor"/></svg>
+          <button id="btn-home" class="h-icon-btn h-only-home" type="button" title="Open the home page" aria-label="Home">
+            <svg viewBox="0 0 24 24" fill="none"><path d="M6 19h3v-5c0 -0.28 0.1 -0.52 0.29 -0.71A0.96 0.96 0 0 1 10 13h4c0.28 0 0.52 0.1 0.71 0.29c0.19 0.19 0.29 0.43 0.29 0.71v5h3v-9l-6 -4.5L6 10Zm-2 0v-9a1.99 1.99 0 0 1 0.8 -1.6l6 -4.5c0.35 -0.26 0.75 -0.4 1.2 -0.4c0.45 0 0.85 0.13 1.2 0.4l6 4.5A1.99 1.99 0 0 1 20 10v9c0 0.55 -0.19 1.02 -0.59 1.41c-0.39 0.39 -0.86 0.59 -1.41 0.59h-4a0.96 0.96 0 0 1 -0.71 -0.29A0.96 0.96 0 0 1 13 20v-5h-2v5c0 0.28 -0.1 0.52 -0.29 0.71A0.96 0.96 0 0 1 10 21H6c-0.55 0 -1.02 -0.19 -1.41 -0.59A1.94 1.94 0 0 1 4 19Zm8 -6.75Z" fill="currentColor"/></svg>
           </button>
-          <button id="btn-split-view" class="h-icon-btn h-split-toolbar-btn" type="button" title="Split view" aria-label="Split view" aria-pressed="false">
-            <svg viewBox="0 0 20 20" fill="none"><path d="M4.5 16A1.5 1.5 0 0 1 3 14.5v-9A1.5 1.5 0 0 1 4.5 4h11A1.5 1.5 0 0 1 17 5.5v9a1.5 1.5 0 0 1-1.5 1.5h-11Zm0-1.5h4.75v-9H4.5v9Zm6.25 0h4.75v-9h-4.75v9Z" fill="currentColor"/></svg>
+          <button id="btn-split-view" class="h-icon-btn h-split-toolbar-btn" type="button" title="Split view" aria-label="Split view" aria-pressed="false" aria-expanded="false">
+            <svg viewBox="0 0 20 20" fill="none"><path d="M4.5 16c-.41 0-.77-.15-1.06-.44A1.44 1.44 0 0 1 3 14.5v-9c0-.41.15-.77.44-1.06C3.73 4.15 4.09 4 4.5 4h11c.41 0 .77.15 1.06.44.29.29.44.65.44 1.06v9c0 .41-.15.77-.44 1.06-.29.29-.65.44-1.06.44h-11Zm0-1.5h4.75v-9H4.5v9Zm6.25 0h4.75v-9h-4.75v9Z" fill="currentColor"/></svg>
           </button>
-          <button id="btn-tab-search" class="h-icon-btn" type="button" title="Search tabs (Ctrl+Shift+A)" aria-label="Search tabs">
-            <svg viewBox="0 0 20 20" fill="none"><path d="M4.5 16A1.5 1.5 0 0 1 3 14.5v-9A1.5 1.5 0 0 1 4.5 4h11A1.5 1.5 0 0 1 17 5.5v9a1.5 1.5 0 0 1-1.5 1.5h-11Zm0-1.5h11v-9h-11v9Zm5.5-2.16a.72.72 0 0 1-.52-.22L6.68 9.32a.68.68 0 0 1 .98-.98L10 10.68l2.34-2.34a.68.68 0 0 1 .98.98l-2.8 2.8a.72.72 0 0 1-.52.22Z" fill="currentColor"/></svg>
+          <button id="btn-tab-search" class="h-icon-btn" type="button" title="Search tabs (Ctrl+Shift+A)" aria-label="Search tabs" aria-expanded="false">
+            <svg viewBox="0 0 20 20" fill="none"><path d="M4.5 16c-.41 0-.77-.15-1.06-.44A1.44 1.44 0 0 1 3 14.5v-9c0-.41.15-.77.44-1.06C3.73 4.15 4.09 4 4.5 4h11c.41 0 .77.15 1.06.44.29.29.44.65.44 1.06v9c0 .41-.15.77-.44 1.06-.29.29-.65.44-1.06.44h-11Zm0-1.5h11v-9h-11v9Zm5.5-2.16a.72.72 0 0 1-.52-.22L6.68 9.32a.68.68 0 0 1 0-.98.67.67 0 0 1 .98 0L10 10.68l2.34-2.34a.67.67 0 0 1 .98 0 .68.68 0 0 1 0 .98l-2.8 2.8a.72.72 0 0 1-.52.22Z" fill="currentColor"/></svg>
           </button>
         </div>
 
-        <!-- Centered Location Bar -->
+        <!-- LocationBarView -->
         <div id="location-slot" class="h-location-slot">
-          <div id="location-bar" class="h-location-bar" role="combobox" aria-expanded="false">
-            <button id="btn-page-info" class="h-loc-chip" type="button" title="View site information" aria-label="Site information">
-              <svg viewBox="0 0 24 24" fill="none"><path d="M5 15.5h6a1 1 0 1 1 0 2H5a1 1 0 1 1 0-2Zm12.7-2.8a3.8 3.8 0 1 0 0 7.6 3.8 3.8 0 0 0 0-7.6Zm0 2a1.8 1.8 0 1 1 0 3.6 1.8 1.8 0 0 1 0-3.6ZM13 6.5h6a1 1 0 1 1 0 2h-6a1 1 0 1 1 0-2ZM6.3 3.7a3.8 3.8 0 1 0 0 7.6 3.8 3.8 0 0 0 0-7.6Zm0 2a1.8 1.8 0 1 1 0 3.6 1.8 1.8 0 0 1 0-3.6Z" fill="currentColor"/></svg>
+          <div id="location-bar" class="h-location-bar" role="combobox" aria-expanded="false" aria-owns="omnibox-popup">
+            <button id="btn-page-info" class="h-loc-chip" type="button" title="View site information" aria-label="View site information" aria-expanded="false">
+              <svg viewBox="0 0 24 24" fill="none"><path d="M5 15.5L11.0177 15.5A1 1 0 0 1 11.0177 17.5L5 17.5A1 1 0 0 1 5 15.5Z" fill-rule="evenodd" fill="currentColor"/><path d="M17.6977 12.7A3.8 3.8 0 1 0 17.6977 20.3A3.8 3.8 0 1 0 17.6977 12.7ZM17.6977 14.7A1.8 1.8 0 1 0 17.6977 18.3A1.8 1.8 0 1 0 17.6977 14.7Z" fill-rule="evenodd" fill="currentColor"/><path d="M12.9823 6.5L19 6.5A1 1 0 0 1 19 8.5L12.9823 8.5A1 1 0 0 1 12.9823 6.5Z" fill-rule="evenodd" fill="currentColor"/><path d="M6.3023 3.7A3.8 3.8 0 1 0 6.3023 11.3A3.8 3.8 0 1 0 6.3023 3.7ZM6.3023 5.7A1.8 1.8 0 1 0 6.3023 9.3A1.8 1.8 0 1 0 6.3023 5.7Z" fill-rule="evenodd" fill="currentColor"/></svg>
             </button>
             <div class="h-loc-input-wrap">
-              <input id="omnibox-input" class="h-loc-input" type="text" autocomplete="off" spellcheck="false" placeholder="Search or enter web address" aria-label="Address and search bar">
+              <input id="omnibox-input" class="h-loc-input" type="text" autocomplete="off" spellcheck="false" placeholder="Search or enter web address" aria-label="Address and search bar" />
               <div id="omnibox-display" class="h-loc-display" aria-hidden="true"></div>
             </div>
             <button id="btn-zoom-pill" class="h-zoom-pill" type="button" title="Reset page zoom" hidden></button>
-            <button id="btn-bookmark-star" class="h-loc-chip h-loc-star" type="button" title="Bookmark this tab (Ctrl+D)" aria-label="Bookmark this tab">
-              <svg viewBox="0 0 20 20" fill="none"><path d="M7.33 13.9 10 12.31l2.69 1.58-.71-3 2.31-1.98-3.06-.27L10 5.79 8.77 8.65l-3.06.27 2.34 1.98Zm2.67.17-3.42 2.04a.75.75 0 0 1-1.1-.83l.9-3.81-3.02-2.56a.75.75 0 0 1 .42-1.31l3.97-.37 1.56-3.62a.75.75 0 0 1 1.38 0l1.56 3.64 3.96.33a.75.75 0 0 1 .42 1.33l-3 2.56.9 3.81a.75.75 0 0 1-1.1.82L10 14.07Z" fill="currentColor"/></svg>
+            <button id="btn-bookmark-star" class="h-loc-chip h-loc-star" type="button" title="Bookmark this tab (Ctrl+D)" aria-label="Bookmark this tab" aria-expanded="false">
+              <svg viewBox="0 0 20 20" fill="none"><path d="M7.33 13.9L10 12.31l2.69 1.58l-0.71 -3l2.31 -1.98l-3.06 -0.27L10 5.79L8.77 8.65l-3.06 0.27l2.34 1.98Zm2.67 0.17l-3.42 2.04a0.76 0.76 0 0 1 -0.83 -0.04a0.76 0.76 0 0 1 -0.25 -0.34a0.71 0.71 0 0 1 -0.02 -0.45l0.9 -3.81l-3.02 -2.56a0.67 0.67 0 0 1 -0.23 -0.38a0.94 0.94 0 0 1 0.02 -0.43a0.72 0.72 0 0 1 0.23 -0.34c0.11 -0.09 0.25 -0.14 0.42 -0.16L7.75 7.23l1.56 -3.62a0.75 0.75 0 0 1 0.29 -0.34a0.73 0.73 0 0 1 0.79 0a0.75 0.75 0 0 1 0.29 0.34L12.25 7.25l3.96 0.33c0.17 0.02 0.31 0.07 0.42 0.17c0.11 0.1 0.19 0.22 0.23 0.36c0.04 0.14 0.04 0.28 0.01 0.42a0.73 0.73 0 0 1 -0.24 0.38l-3 2.56l0.9 3.81a0.71 0.71 0 0 1 -0.02 0.45a0.73 0.73 0 0 1 -0.64 0.49a0.76 0.76 0 0 1 -0.44 -0.1Zm0 -4Z" fill="currentColor"/></svg>
             </button>
-            <div id="location-progress" class="h-location-progress" aria-hidden="true"><div class="h-progress-line"></div><div class="h-progress-glow"></div></div>
+            <div id="location-progress" class="h-location-progress" aria-hidden="true">
+              <div class="h-progress-line"></div>
+              <div class="h-progress-glow"></div>
+            </div>
           </div>
           <div id="omnibox-popup" class="h-omnibox-popup" role="listbox" hidden></div>
         </div>
 
-        <!-- Inline Compact Tabs -->
+        <!-- Inline TabStripRegion (Compact layout ONLY) -->
         <div id="compact-tabstrip-wrap" class="h-compact-tabstrip-wrap">
           <div id="compact-tabstrip-scroll" class="h-tabstrip-scroll" role="tablist" aria-label="Tabs"></div>
           <button id="btn-new-tab-compact" class="h-icon-btn h-new-tab-btn" type="button" title="New tab (Ctrl+T)" aria-label="New tab">
-            <svg viewBox="0 0 24 24" fill="none"><path d="M11 13H6a1 1 0 1 1 0-2h5V6a1 1 0 1 1 2 0v5h5a1 1 0 1 1 0 2h-5v5a1 1 0 1 1-2 0v-5Z" fill="currentColor"/></svg>
+            <svg viewBox="0 0 24 24" fill="none"><path d="M10.86 13.14h-4.93q-0.48 0 -0.81 -0.33A1.1 1.1 0 0 1 4.8 12q0 -0.48 0.33 -0.81q0.33 -0.33 0.81 -0.33h4.93v-4.93q0 -0.48 0.33 -0.81q0.33 -0.33 0.81 -0.33q0.48 0 0.81 0.33q0.33 0.33 0.33 0.81v4.93h4.93q0.48 0 0.81 0.33q0.33 0.33 0.33 0.81q0 0.48 -0.33 0.81a1.1 1.1 0 0 1 -0.81 0.33h-4.93v4.93q0 0.48 -0.33 0.81a1.1 1.1 0 0 1 -0.81 0.33q-0.48 0 -0.81 -0.33a1.1 1.1 0 0 1 -0.33 -0.81Zm0 0Z" fill="currentColor"/></svg>
           </button>
         </div>
 
         <!-- Right Toolbar Actions -->
         <div class="h-toolbar-right">
           <button id="btn-dynamic-new-tab" class="h-icon-btn h-only-dynamic" type="button" title="New tab (Ctrl+T)" aria-label="New tab">
-            <svg viewBox="0 0 24 24" fill="none"><path d="M11 13H6a1 1 0 1 1 0-2h5V6a1 1 0 1 1 2 0v5h5a1 1 0 1 1 0 2h-5v5a1 1 0 1 1-2 0v-5Z" fill="currentColor"/></svg>
+            <svg viewBox="0 0 24 24" fill="none"><path d="M10.86 13.14h-4.93q-0.48 0 -0.81 -0.33A1.1 1.1 0 0 1 4.8 12q0 -0.48 0.33 -0.81q0.33 -0.33 0.81 -0.33h4.93v-4.93q0 -0.48 0.33 -0.81q0.33 -0.33 0.81 -0.33q0.48 0 0.81 0.33q0.33 0.33 0.33 0.81v4.93h4.93q0.48 0 0.81 0.33q0.33 0.33 0.33 0.81q0 0.48 -0.33 0.81a1.1 1.1 0 0 1 -0.81 0.33h-4.93v4.93q0 0.48 -0.33 0.81a1.1 1.1 0 0 1 -0.81 0.33q-0.48 0 -0.81 -0.33a1.1 1.1 0 0 1 -0.33 -0.81Zm0 0Z" fill="currentColor"/></svg>
           </button>
-          <button id="btn-downloads" class="h-icon-btn" type="button" title="Downloads (Ctrl+J)" aria-label="Downloads">
-            <svg viewBox="0 0 24 24" fill="none"><path d="M11.3 15.3 7.7 11.7a1 1 0 1 1 1.4-1.4L11 12.15V5a1 1 0 1 1 2 0v7.15l1.9-1.85a1 1 0 1 1 1.4 1.4l-3.6 3.6a1 1 0 0 1-1.4 0ZM6 20a2 2 0 0 1-2-2v-2a1 1 0 1 1 2 0v2h12v-2a1 1 0 1 1 2 0v2a2 2 0 0 1-2 2H6Z" fill="currentColor"/></svg>
+          <button id="btn-downloads" class="h-icon-btn" type="button" title="Downloads (Ctrl+J)" aria-label="Downloads" aria-expanded="false">
+            <svg viewBox="0 0 24 24" fill="none"><path d="M11.63 15.51a0.85 0.85 0 0 1 -0.32 -0.21l-3.6 -3.6A0.9 0.9 0 0 1 7.41 11c0.01 -0.27 0.1 -0.5 0.28 -0.7c0.2 -0.2 0.44 -0.3 0.72 -0.31a0.93 0.93 0 0 1 0.71 0.28L11 12.15V5c0 -0.28 0.1 -0.52 0.29 -0.71A0.96 0.96 0 0 1 12 4c0.28 0 0.52 0.1 0.71 0.29c0.19 0.19 0.29 0.43 0.29 0.71v7.15l1.88 -1.87c0.2 -0.2 0.44 -0.29 0.71 -0.28a1.02 1.02 0 0 1 1 1.01a0.9 0.9 0 0 1 -0.28 0.7l-3.6 3.6a0.85 0.85 0 0 1 -0.32 0.21a1.08 1.08 0 0 1 -0.37 0.06a1.08 1.08 0 0 1 -0.37 -0.06ZM6 20c-0.55 0 -1.02 -0.19 -1.41 -0.59A1.94 1.94 0 0 1 4 18v-2c0 -0.28 0.1 -0.52 0.29 -0.71A0.96 0.96 0 0 1 5 15c0.28 0 0.52 0.1 0.71 0.29c0.19 0.19 0.29 0.43 0.29 0.71v2h12v-2c0 -0.28 0.1 -0.52 0.29 -0.71A0.96 0.96 0 0 1 19 15c0.28 0 0.52 0.1 0.71 0.29c0.19 0.19 0.29 0.43 0.29 0.71v2c0 0.55 -0.19 1.02 -0.59 1.41c-0.39 0.39 -0.86 0.59 -1.41 0.59Z" fill="currentColor"/></svg>
           </button>
-          <button id="btn-ublock" class="h-icon-btn h-ublock-btn" type="button" title="Ad & Tracker Blocker" aria-label="uBlock">
-            <svg viewBox="0 0 16 16" fill="none"><path d="M8 1.4 2.3 3.7v4.1c0 3.45 2.42 6.15 5.7 6.95 3.28-.8 5.7-3.5 5.7-6.95V3.7L8 1.4Z" fill="#800000"/><path d="M4.6 5.9h1.15v3.05c0 .55.28.88.78.88.5 0 .82-.33.82-.9V5.9H8.5v4.8H7.4v-.55c-.3.42-.72.65-1.25.65-.95 0-1.55-.68-1.55-1.82V5.9Zm5.55 4.9c-1.15 0-1.95-.82-1.95-2.05s.8-2.05 1.95-2.05 1.95.83 1.95 2.05-.8 2.05-1.95 2.05Zm0-.98c.55 0 .92-.43.92-1.07s-.37-1.07-.92-1.07-.92.43-.92 1.07.37 1.07.92 1.07Z" fill="#FFF"/></svg>
+          <button id="btn-media" class="h-icon-btn" type="button" title="Control your music, videos, and more" aria-label="Media controls" aria-expanded="false">
+            <svg viewBox="0 0 20 20" fill="none"><path d="M8.25 16.5A2.75 2.75 0 0 1 5.5 13.75a2.75 2.75 0 0 1 2.75-2.75c.35 0 .68.06.98.18V4.4c0-.46.32-.86.77-.96l4.6-.98a.75.75 0 0 1 .9.73v2.56c0 .35-.24.66-.59.73l-4.18.89v6.38a2.75 2.75 0 0 1-2.48 2.75Zm0-1.5a1.25 1.25 0 1 0 0-2.5 1.25 1.25 0 0 0 0 2.5Z" fill="currentColor"/></svg>
           </button>
-          <button id="btn-extensions" class="h-icon-btn" type="button" title="Extensions" aria-label="Extensions">
-            <svg viewBox="0 0 20 20" fill="none"><path d="M4.5 17A1.5 1.5 0 0 1 3 15.5v-2.9a.7.7 0 0 1 .6-.73 2.3 2.3 0 0 0 0-3.74.7.7 0 0 1-.6-.73V4.5A1.5 1.5 0 0 1 4.5 3H8a2 2 0 1 1 4 0h3.5A1.5 1.5 0 0 1 17 4.5V8a2 2 0 1 1 0 4v3.5a1.5 1.5 0 0 1-1.5 1.5h-11Zm0-1.5h11v-11h-11v2.33a3.7 3.7 0 0 1 0 4.34v2.33Z" fill="currentColor"/></svg>
+          <button id="btn-ublock" class="h-icon-btn h-ublock-btn" type="button" title="uBlock Origin" aria-label="uBlock Origin" aria-expanded="false">
+            <svg viewBox="0 0 16 16" fill="none"><path d="M8 1.4 2.3 3.7v4.1c0 3.45 2.42 6.15 5.7 6.95 3.28-.8 5.7-3.5 5.7-6.95V3.7L8 1.4Z" fill="#800000"/><path d="M4.6 5.9h1.15v3.05c0 .55.28.88.78.88.5 0 .82-.33.82-.9V5.9H8.5v4.8H7.4v-.55c-.3.42-.72.65-1.25.65-.95 0-1.55-.68-1.55-1.82V5.9Zm5.55 4.9c-1.15 0-1.95-.82-1.95-2.05 0-1.22.8-2.05 1.95-2.05s1.95.83 1.95 2.05c0 1.23-.8 2.05-1.95 2.05Zm0-.98c.55 0 .92-.43.92-1.07s-.37-1.07-.92-1.07-.92.43-.92 1.07.37 1.07.92 1.07Z" fill="#FFFFFF"/></svg>
           </button>
-          <button id="btn-side-panel" class="h-icon-btn" type="button" title="Side panel" aria-label="Side panel">
-            <svg viewBox="0 0 24 24" fill="none"><path d="M20.4 19.4c-.4.4-.85.6-1.4.6H5c-.55 0-1-.2-1.4-.6-.4-.4-.6-.85-.6-1.4V6c0-.55.2-1 .6-1.4.4-.4.85-.6 1.4-.6h14c.55 0 1 .2 1.4.6.4.4.6.85.6 1.4v12c0 .55-.2 1-.6 1.4ZM19 18V6h-3v12h3ZM5 18h9V6H5v12Z" fill="currentColor"/></svg>
+          <button id="btn-extensions" class="h-icon-btn" type="button" title="Extensions" aria-label="Extensions" aria-expanded="false">
+            <svg viewBox="0 0 20 20" fill="none"><path d="M4.5 17c-0.41 0 -0.77 -0.15 -1.06 -0.44A1.44 1.44 0 0 1 3 15.5v-2.89c0 -0.18 0.06 -0.34 0.17 -0.48a0.65 0.65 0 0 1 0.44 -0.25a2.28 2.28 0 0 0 1 -0.73C4.87 10.81 5 10.43 5 10c0 -0.43 -0.13 -0.81 -0.39 -1.14a2.28 2.28 0 0 0 -1 -0.73a0.64 0.64 0 0 1 -0.44 -0.25A0.78 0.78 0 0 1 3 7.38V4.5c0 -0.41 0.15 -0.77 0.44 -1.06A1.44 1.44 0 0 1 4.5 3H8c0 -0.56 0.19 -1.03 0.58 -1.42A1.93 1.93 0 0 1 10 1c0.56 0 1.03 0.19 1.42 0.58c0.39 0.39 0.58 0.86 0.58 1.42h3.5c0.41 0 0.77 0.15 1.06 0.44c0.29 0.29 0.44 0.65 0.44 1.06V8a1.94 1.94 0 0 1 1.42 0.58c0.39 0.39 0.58 0.86 0.58 1.42c0 0.56 -0.19 1.03 -0.58 1.42A1.94 1.94 0 0 1 17 12v3.5c0 0.41 -0.15 0.77 -0.44 1.06A1.44 1.44 0 0 1 15.5 17Zm0 -1.5h11v-11h-11v2.33a3.23 3.23 0 0 1 1.47 1.28C6.32 8.69 6.5 9.32 6.5 10c0 0.7 -0.18 1.33 -0.53 1.91A3.12 3.12 0 0 1 4.5 13.17ZM10 10Z" fill="currentColor"/></svg>
           </button>
-          <button id="btn-profile" class="h-icon-btn" type="button" title="Profile" aria-label="Profile">
-            <svg viewBox="0 0 20 20" fill="none"><path d="M10 18a8 8 0 1 1 0-16 8 8 0 0 1 0 16Zm0-1.5a6.5 6.5 0 0 0 4.02-1.39 7.2 7.2 0 0 0-8.04 0A6.5 6.5 0 0 0 10 16.5Zm-5.06-2.44a8.7 8.7 0 0 1 10.12 0 6.5 6.5 0 1 0-10.12 0ZM10 11.5a3 3 0 1 1 0-6 3 3 0 0 1 0 6Zm0-1.5a1.5 1.5 0 1 0 0-3 1.5 1.5 0 0 0 0 3Z" fill="currentColor"/></svg>
+          <button id="btn-profile" class="h-icon-btn" type="button" title="Profile" aria-label="Profile" aria-expanded="false">
+            <svg viewBox="0 0 20 20" fill="none"><path d="M4.94 14.06a8.24 8.24 0 0 1 2.41 -1.18A9.14 9.14 0 0 1 10 12.5c0.92 0 1.8 0.13 2.66 0.39a8.24 8.24 0 0 1 2.41 1.18a5.78 5.78 0 0 0 1.08 -1.89A6.64 6.64 0 0 0 16.5 10c0 -1.8 -0.63 -3.34 -1.89 -4.61C13.34 4.13 11.81 3.5 10 3.5c-1.8 0 -3.34 0.63 -4.61 1.9C4.13 6.66 3.5 8.2 3.5 10c0 0.75 0.12 1.47 0.36 2.17a5.78 5.78 0 0 0 1.08 1.9Zm2.94 -3.44A2.9 2.9 0 0 1 7 8.5c0 -0.83 0.29 -1.54 0.88 -2.12A2.9 2.9 0 0 1 10 5.5c0.83 0 1.54 0.29 2.13 0.88c0.58 0.58 0.88 1.29 0.88 2.13c0 0.83 -0.29 1.54 -0.87 2.13A2.9 2.9 0 0 1 10 11.5a2.9 2.9 0 0 1 -2.12 -0.87ZM10 18a7.78 7.78 0 0 1 -3.1 -0.62a8.07 8.07 0 0 1 -2.55 -1.72a8.07 8.07 0 0 1 -1.72 -2.55A7.78 7.78 0 0 1 2 10c0 -1.11 0.21 -2.15 0.63 -3.11a8.12 8.12 0 0 1 1.72 -2.54c0.73 -0.73 1.58 -1.3 2.55 -1.72A7.78 7.78 0 0 1 10 2a7.75 7.75 0 0 1 3.11 0.63a8.12 8.12 0 0 1 2.54 1.72c0.73 0.73 1.3 1.58 1.72 2.54A7.75 7.75 0 0 1 18 10a7.78 7.78 0 0 1 -0.62 3.11a8.07 8.07 0 0 1 -1.72 2.55c-0.73 0.73 -1.58 1.3 -2.54 1.72A7.75 7.75 0 0 1 10 18Zm2.08 -1.84a6.62 6.62 0 0 0 1.88 -1.01a7.36 7.36 0 0 0 -1.89 -0.85A7.31 7.31 0 0 0 10 14c-0.71 0 -1.4 0.09 -2.07 0.28c-0.67 0.19 -1.3 0.48 -1.88 0.86a6.62 6.62 0 0 0 1.88 1.01c0.66 0.23 1.36 0.34 2.08 0.34c0.72 0 1.42 -0.11 2.08 -0.34Zm-1.02 -6.59c0.29 -0.29 0.44 -0.64 0.44 -1.06c0 -0.42 -0.14 -0.77 -0.44 -1.06A1.44 1.44 0 0 0 10 7c-0.42 0 -0.77 0.14 -1.06 0.44A1.44 1.44 0 0 0 8.5 8.5c0 0.42 0.14 0.77 0.44 1.06c0.29 0.29 0.64 0.44 1.06 0.44c0.42 0 0.77 -0.14 1.06 -0.44ZM10 8.5Zm0 6.65Z" fill="currentColor"/></svg>
           </button>
-          <button id="btn-app-menu" class="h-icon-btn" type="button" title="Customize and control" aria-label="Menu">
-            <svg viewBox="0 0 20 20" fill="none"><path d="M10 16a1.5 1.5 0 1 1 0-3 1.5 1.5 0 0 1 0 3Zm0-4.5a1.5 1.5 0 1 1 0-3 1.5 1.5 0 0 1 0 3ZM10 7a1.5 1.5 0 1 1 0-3 1.5 1.5 0 0 1 0 3Z" fill="currentColor"/></svg>
+          <button id="btn-app-menu" class="h-icon-btn" type="button" title="Customize and control Helium" aria-label="Helium menu" aria-expanded="false">
+            <svg viewBox="0 0 20 20" fill="none"><path d="M10 16c-0.41 0 -0.77 -0.15 -1.06 -0.44a1.45 1.45 0 0 1 -0.44 -1.06c0 -0.41 0.15 -0.77 0.44 -1.06A1.45 1.45 0 0 1 10 13c0.41 0 0.77 0.15 1.06 0.44c0.29 0.3 0.44 0.65 0.44 1.06c0 0.41 -0.15 0.77 -0.44 1.06A1.45 1.45 0 0 1 10 16Zm0 -4.5c-0.41 0 -0.77 -0.15 -1.06 -0.44A1.45 1.45 0 0 1 8.5 10c0 -0.41 0.15 -0.77 0.44 -1.06a1.45 1.45 0 0 1 1.06 -0.44c0.41 0 0.77 0.15 1.06 0.44c0.29 0.3 0.44 0.65 0.44 1.06c0 0.41 -0.15 0.77 -0.44 1.06a1.45 1.45 0 0 1 -1.06 0.44Zm0 -4.5c-0.41 0 -0.77 -0.15 -1.06 -0.44A1.45 1.45 0 0 1 8.5 5.5c0 -0.41 0.15 -0.77 0.44 -1.06A1.45 1.45 0 0 1 10 4c0.41 0 0.77 0.15 1.06 0.44c0.29 0.3 0.44 0.65 0.44 1.06c0 0.41 -0.15 0.77 -0.44 1.06A1.45 1.45 0 0 1 10 7Z" fill="currentColor"/></svg>
           </button>
         </div>
 
         <div id="win-controls-toolbar" class="h-win-controls h-win-controls--toolbar window-controls" aria-label="Window controls">
-          <button class="h-win-btn" id="minimize-window" data-win="minimize" type="button" title="Minimize" aria-label="Minimize"><svg viewBox="0 0 10 10" fill="currentColor"><path d="M0 4.5h10v1H0z"/></svg></button>
-          <button class="h-win-btn" id="fullscreen-window" data-win="maximize" type="button" title="Maximize" aria-label="Maximize"><svg viewBox="0 0 10 10" fill="currentColor"><path d="M1 1v8h8V1H1Zm1 1h6v6H2V2Z"/></svg></button>
-          <button class="h-win-btn h-win-btn--close" id="close-window" data-win="close" type="button" title="Close" aria-label="Close"><svg viewBox="0 0 10 10" fill="currentColor"><path d="m1.2 1.9 3.1 3.1-3.1 3.1.7.7L5 5.7l3.1 3.1.7-.7L5.7 5l3.1-3.1-.7-.7L5 4.3 1.9 1.2l-.7.7Z"/></svg></button>
+          <button id="minimize-window" class="h-win-btn" data-win="minimize" type="button" title="Minimize" aria-label="Minimize">
+            <svg viewBox="0 0 10 10" fill="currentColor"><path d="M0 4.5h10v1H0z"/></svg>
+          </button>
+          <button id="fullscreen-window" class="h-win-btn" data-win="maximize" type="button" title="Maximize" aria-label="Maximize">
+            <svg viewBox="0 0 10 10" fill="currentColor"><path d="M1 1v8h8V1H1Zm1 1h6v6H2V2Z"/></svg>
+          </button>
+          <button id="close-window" class="h-win-btn h-win-btn--close" data-win="close" type="button" title="Close" aria-label="Close">
+            <svg viewBox="0 0 10 10" fill="currentColor"><path d="m1.2 1.9 3.1 3.1-3.1 3.1.7.7L5 5.7l3.1 3.1.7-.7L5.7 5l3.1-3.1-.7-.7L5 4.3 1.9 1.2l-.7.7Z"/></svg>
+          </button>
         </div>
       </div>
 
+      <!-- BookmarkBarView -->
       <nav id="bookmarks-bar" class="h-bookmarks-bar" aria-label="Bookmarks" hidden></nav>
     </header>
 
-    <!-- Main Area: Vertical Sidebar + Contents + Side Panel -->
+    <!-- Main Area: VerticalTabStripRegionView + ContentsContainerView + SidePanel -->
     <div id="main-area" class="h-main-area">
       <div id="vtab-edge-trigger" class="h-vtab-edge-trigger" aria-hidden="true"></div>
       <aside id="vertical-sidebar" class="h-vertical-sidebar" aria-label="Vertical tabs">
         <div id="vertical-pinned" class="h-vertical-pinned" role="tablist" aria-label="Pinned tabs"></div>
+        <div id="vertical-pinned-sep" class="h-vertical-sep" hidden></div>
         <div id="vertical-tabstrip" class="h-vertical-tabstrip" role="tablist" aria-label="Tabs"></div>
         <button id="btn-vertical-new-tab" class="h-vertical-new-tab" type="button" title="New tab (Ctrl+T)">
-          <svg viewBox="0 0 24 24" fill="none"><path d="M11 13H6a1 1 0 1 1 0-2h5V6a1 1 0 1 1 2 0v5h5a1 1 0 1 1 0 2h-5v5a1 1 0 1 1-2 0v-5Z" fill="currentColor"/></svg>
-          <span>New Tab</span>
+          <svg viewBox="0 0 24 24" fill="none"><path d="M10.86 13.14h-4.93q-0.48 0 -0.81 -0.33A1.1 1.1 0 0 1 4.8 12q0 -0.48 0.33 -0.81q0.33 -0.33 0.81 -0.33h4.93v-4.93q0 -0.48 0.33 -0.81q0.33 -0.33 0.81 -0.33q0.48 0 0.81 0.33q0.33 0.33 0.33 0.81v4.93h4.93q0.48 0 0.81 0.33q0.33 0.33 0.33 0.81q0 0.48 -0.33 0.81a1.1 1.1 0 0 1 -0.81 0.33h-4.93v4.93q0 0.48 -0.33 0.81a1.1 1.1 0 0 1 -0.81 0.33q-0.48 0 -0.81 -0.33a1.1 1.1 0 0 1 -0.33 -0.81Zm0 0Z" fill="currentColor"/></svg>
+          <span class="h-vtab-new-label">New Tab</span>
         </button>
-        <div id="vertical-resize" class="h-vertical-resize" title="Drag to resize sidebar"><div class="h-vertical-resize-handle"></div></div>
+        <div id="vertical-resize" class="h-vertical-resize" title="Drag to resize vertical tabs"><div class="h-vertical-resize-handle"></div></div>
       </aside>
 
       <main id="contents-area" class="h-contents-area">
         <div id="contents-frame" class="h-contents-frame">
           <div id="split-pane-start" class="h-split-pane is-active">
-            <button id="btn-split-close-start" class="h-split-pane-close" type="button" title="Remove from split view" aria-label="Remove from split view">×</button>
+            <button id="btn-split-close-start" class="h-split-pane-close" type="button" title="Remove from split view" aria-label="Remove from split view">
+              <svg viewBox="0 0 24 24" fill="none"><path d="m12 13.59l-4.8 4.81a1.08 1.08 0 0 1 -0.8 0.32A1.08 1.08 0 0 1 5.29 17.6c0 -0.32 0.11 -0.58 0.32 -0.8L10.41 12L5.61 7.2a1.08 1.08 0 0 1 -0.32 -0.8A1.08 1.08 0 0 1 6.4 5.29c0.32 0 0.59 0.11 0.8 0.32L12 10.41l4.81 -4.8c0.21 -0.21 0.48 -0.32 0.8 -0.32A1.08 1.08 0 0 1 18.71 6.4c0 0.32 -0.11 0.59 -0.32 0.8L13.59 12l4.81 4.81c0.21 0.21 0.32 0.48 0.32 0.8a1.08 1.08 0 0 1 -1.11 1.11a1.08 1.08 0 0 1 -0.8 -0.32Z" fill="currentColor"/></svg>
+            </button>
             <div id="viewport" class="h-viewport"></div>
           </div>
-          <div id="split-resizer" class="h-split-resizer" title="Drag to resize panes" hidden><div class="h-split-handle"></div></div>
+          <div id="split-resizer" class="h-split-resizer" title="Drag to resize panes (right-click for options)" hidden>
+            <div class="h-split-handle"></div>
+          </div>
           <div id="split-pane-end" class="h-split-pane" hidden>
-            <button id="btn-split-close-end" class="h-split-pane-close" type="button" title="Remove from split view" aria-label="Remove from split view">×</button>
+            <button id="btn-split-close-end" class="h-split-pane-close" type="button" title="Remove from split view" aria-label="Remove from split view">
+              <svg viewBox="0 0 24 24" fill="none"><path d="m12 13.59l-4.8 4.81a1.08 1.08 0 0 1 -0.8 0.32A1.08 1.08 0 0 1 5.29 17.6c0 -0.32 0.11 -0.58 0.32 -0.8L10.41 12L5.61 7.2a1.08 1.08 0 0 1 -0.32 -0.8A1.08 1.08 0 0 1 6.4 5.29c0.32 0 0.59 0.11 0.8 0.32L12 10.41l4.81 -4.8c0.21 -0.21 0.48 -0.32 0.8 -0.32A1.08 1.08 0 0 1 18.71 6.4c0 0.32 -0.11 0.59 -0.32 0.8L13.59 12l4.81 4.81c0.21 0.21 0.32 0.48 0.32 0.8a1.08 1.08 0 0 1 -1.11 1.11a1.08 1.08 0 0 1 -0.8 -0.32Z" fill="currentColor"/></svg>
+            </button>
             <div id="viewport-secondary" class="h-viewport"></div>
           </div>
-          <div id="split-drop-start" class="h-split-drop h-split-drop--start" aria-hidden="true"><div class="h-split-drop-pill">+ Create split view</div></div>
-          <div id="split-drop-end" class="h-split-drop h-split-drop--end" aria-hidden="true"><div class="h-split-drop-pill">+ Create split view</div></div>
+          <div id="split-drop-start" class="h-split-drop h-split-drop--start" aria-hidden="true">
+            <div class="h-split-drop-pill">
+              <svg viewBox="0 0 20 20" fill="none"><path d="M9.25 13.25h1.5v-2.5h2.5v-1.5h-2.5v-2.5h-1.5v2.5h-2.5v1.5h2.5v2.5ZM10 18a7.8 7.8 0 0 1-3.11-.63 8.1 8.1 0 0 1-2.54-1.72 8.1 8.1 0 0 1-1.72-2.54A7.8 7.8 0 0 1 2 10c0-1.11.21-2.15.63-3.11a8.1 8.1 0 0 1 1.72-2.54A8.1 8.1 0 0 1 6.89 2.63 7.8 7.8 0 0 1 10 2c1.11 0 2.15.21 3.11.63a8.1 8.1 0 0 1 2.54 1.72 8.1 8.1 0 0 1 1.72 2.54A7.8 7.8 0 0 1 18 10c0 1.11-.21 2.15-.63 3.11a8.1 8.1 0 0 1-1.72 2.54 8.1 8.1 0 0 1-2.54 1.72A7.8 7.8 0 0 1 10 18Zm0-1.5c1.81 0 3.35-.63 4.61-1.89C15.87 13.35 16.5 11.81 16.5 10s-.63-3.35-1.89-4.61C13.35 4.13 11.81 3.5 10 3.5S6.65 4.13 5.39 5.39C4.13 6.65 3.5 8.19 3.5 10s.63 3.35 1.89 4.61C6.65 15.87 8.19 16.5 10 16.5Z" fill="currentColor"/></svg>
+              <span>Create split view</span>
+            </div>
+          </div>
+          <div id="split-drop-end" class="h-split-drop h-split-drop--end" aria-hidden="true">
+            <div class="h-split-drop-pill">
+              <svg viewBox="0 0 20 20" fill="none"><path d="M9.25 13.25h1.5v-2.5h2.5v-1.5h-2.5v-2.5h-1.5v2.5h-2.5v1.5h2.5v2.5ZM10 18a7.8 7.8 0 0 1-3.11-.63 8.1 8.1 0 0 1-2.54-1.72 8.1 8.1 0 0 1-1.72-2.54A7.8 7.8 0 0 1 2 10c0-1.11.21-2.15.63-3.11a8.1 8.1 0 0 1 1.72-2.54A8.1 8.1 0 0 1 6.89 2.63 7.8 7.8 0 0 1 10 2c1.11 0 2.15.21 3.11.63a8.1 8.1 0 0 1 2.54 1.72 8.1 8.1 0 0 1 1.72 2.54A7.8 7.8 0 0 1 18 10c0 1.11-.21 2.15-.63 3.11a8.1 8.1 0 0 1-1.72 2.54 8.1 8.1 0 0 1-2.54 1.72A7.8 7.8 0 0 1 10 18Zm0-1.5c1.81 0 3.35-.63 4.61-1.89C15.87 13.35 16.5 11.81 16.5 10s-.63-3.35-1.89-4.61C13.35 4.13 11.81 3.5 10 3.5S6.65 4.13 5.39 5.39C4.13 6.65 3.5 8.19 3.5 10s.63 3.35 1.89 4.61C6.65 15.87 8.19 16.5 10 16.5Z" fill="currentColor"/></svg>
+              <span>Create split view</span>
+            </div>
+          </div>
+          <div id="status-bubble" class="h-status-bubble" role="status" hidden></div>
         </div>
 
+        <!-- FindBarView -->
         <div id="find-bar" class="h-find-bar" role="dialog" aria-label="Find in page" hidden>
-          <input id="find-input" class="h-find-input" type="text" placeholder="Find in page" aria-label="Find">
+          <input id="find-input" class="h-find-input" type="text" placeholder="Find" aria-label="Find in page" />
           <span id="find-count" class="h-find-count">0/0</span>
-          <button id="btn-find-prev" class="h-loc-chip" type="button" title="Previous">▲</button>
-          <button id="btn-find-next" class="h-loc-chip" type="button" title="Next">▼</button>
-          <button id="btn-find-close" class="h-loc-chip" type="button" title="Close">✕</button>
+          <div class="h-find-sep" aria-hidden="true"></div>
+          <button id="btn-find-prev" class="h-loc-chip" type="button" title="Previous" aria-label="Previous match">
+            <svg viewBox="0 0 24 24" fill="none"><path d="m12 10.8l-3.9 3.9a0.95 0.95 0 0 1 -0.7 0.28a0.94 0.94 0 0 1 -0.97 -0.98c0 -0.28 0.09 -0.52 0.27 -0.7l4.6 -4.6a0.96 0.96 0 0 1 1.4 0l4.6 4.6a0.94 0.94 0 0 1 0.27 0.7a0.94 0.94 0 0 1 -0.97 0.98a0.95 0.95 0 0 1 -0.7 -0.28Z" fill="currentColor"/></svg>
+          </button>
+          <button id="btn-find-next" class="h-loc-chip" type="button" title="Next" aria-label="Next match">
+            <svg viewBox="0 0 24 24" fill="none"><path d="M11.63 14.91a0.86 0.86 0 0 1 -0.32 -0.21l-4.6 -4.6a0.95 0.95 0 0 1 -0.27 -0.7c0 -0.28 0.09 -0.51 0.27 -0.7a0.95 0.95 0 0 1 0.7 -0.27c0.28 0 0.52 0.09 0.7 0.27L12 12.6l3.9 -3.9a0.95 0.95 0 0 1 0.7 -0.27c0.28 0 0.52 0.09 0.7 0.27a0.95 0.95 0 0 1 0.27 0.7a0.95 0.95 0 0 1 -0.27 0.7l-4.6 4.6a0.86 0.86 0 0 1 -0.32 0.22a1.18 1.18 0 0 1 -0.75 0Z" fill="currentColor"/></svg>
+          </button>
+          <button id="btn-find-close" class="h-loc-chip" type="button" title="Close (Esc)" aria-label="Close">
+            <svg viewBox="0 0 24 24" fill="none"><path d="m12 13.59l-4.8 4.81a1.08 1.08 0 0 1 -0.8 0.32A1.08 1.08 0 0 1 5.29 17.6c0 -0.32 0.11 -0.58 0.32 -0.8L10.41 12L5.61 7.2a1.08 1.08 0 0 1 -0.32 -0.8A1.08 1.08 0 0 1 6.4 5.29c0.32 0 0.59 0.11 0.8 0.32L12 10.41l4.81 -4.8c0.21 -0.21 0.48 -0.32 0.8 -0.32A1.08 1.08 0 0 1 18.71 6.4c0 0.32 -0.11 0.59 -0.32 0.8L13.59 12l4.81 4.81c0.21 0.21 0.32 0.48 0.32 0.8a1.08 1.08 0 0 1 -1.11 1.11a1.08 1.08 0 0 1 -0.8 -0.32Z" fill="currentColor"/></svg>
+          </button>
         </div>
+
         <div id="status-toast" class="h-toast" role="status" aria-live="polite" hidden></div>
       </main>
 
+      <!-- SidePanel (side-panel.patch) -->
       <aside id="side-panel" class="h-side-panel" aria-label="Side panel" hidden>
-        <div id="side-panel-resize" class="h-side-panel-resize" title="Drag to resize"><div class="h-side-panel-handle"></div></div>
+        <div id="side-panel-resize" class="h-side-panel-resize" title="Drag to resize">
+          <div class="h-side-panel-handle"></div>
+        </div>
         <div class="h-side-panel-surface">
           <div class="h-side-panel-header">
             <select id="side-panel-select" class="h-side-panel-select" aria-label="Side panel view">
               <option value="bookmarks">Bookmarks</option>
               <option value="history">History</option>
             </select>
-            <button id="btn-side-panel-close" class="h-loc-chip" type="button" title="Close side panel">✕</button>
+            <button id="btn-side-panel-close" class="h-loc-chip" type="button" title="Close side panel" aria-label="Close side panel">
+              <svg viewBox="0 0 24 24" fill="none"><path d="m12 13.59l-4.8 4.81a1.08 1.08 0 0 1 -0.8 0.32A1.08 1.08 0 0 1 5.29 17.6c0 -0.32 0.11 -0.58 0.32 -0.8L10.41 12L5.61 7.2a1.08 1.08 0 0 1 -0.32 -0.8A1.08 1.08 0 0 1 6.4 5.29c0.32 0 0.59 0.11 0.8 0.32L12 10.41l4.81 -4.8c0.21 -0.21 0.48 -0.32 0.8 -0.32A1.08 1.08 0 0 1 18.71 6.4c0 0.32 -0.11 0.59 -0.32 0.8L13.59 12l4.81 4.81c0.21 0.21 0.32 0.48 0.32 0.8a1.08 1.08 0 0 1 -1.11 1.11a1.08 1.08 0 0 1 -0.8 -0.32Z" fill="currentColor"/></svg>
+            </button>
           </div>
           <div id="side-panel-body" class="h-side-panel-body"></div>
         </div>
       </aside>
     </div>
 
-    <!-- Floating Popups, Menus, Bubbles & Modal -->
-    <div id="popup-layer" class="h-popup-layer" hidden></div>
+    <!-- Real Helium ⋮ App Menu -->
+    <div id="app-menu" class="h-menu h-app-menu" role="menu" aria-label="Customize and control Helium" hidden></div>
+    <div id="app-submenu" class="h-menu h-submenu" role="menu" hidden></div>
+    <div id="profile-bubble" class="h-bubble h-profile-bubble" role="dialog" aria-label="Profile" hidden></div>
+    <div id="page-info-bubble" class="h-bubble" role="dialog" aria-label="Site information" hidden></div>
+    <div id="bookmark-bubble" class="h-bubble" role="dialog" aria-label="Bookmark" hidden></div>
+    <div id="extensions-bubble" class="h-bubble" role="dialog" aria-label="Extensions" hidden></div>
+    <div id="ublock-bubble" class="h-bubble h-ublock-bubble" role="dialog" aria-label="uBlock Origin" hidden></div>
+    <div id="tab-search-bubble" class="h-bubble h-tab-search-bubble" role="dialog" aria-label="Search tabs" hidden></div>
+    <div id="downloads-bubble" class="h-bubble h-downloads-bubble" role="dialog" aria-label="Downloads" hidden></div>
+    <div id="media-bubble" class="h-bubble" role="dialog" aria-label="Media controls" hidden></div>
+    <div id="tab-menu" class="h-menu h-menu--compact" role="menu" hidden></div>
+    <div id="tab-submenu" class="h-menu h-menu--compact h-submenu" role="menu" hidden></div>
+    <div id="split-menu" class="h-menu h-menu--compact" role="menu" hidden></div>
+    <div id="group-editor-bubble" class="h-bubble h-group-editor" role="dialog" aria-label="Edit tab group" hidden></div>
+    <div id="window-menu" class="h-menu h-menu--window" role="menu" hidden></div>
+    <div id="window-submenu" class="h-menu h-menu--compact h-submenu" role="menu" hidden></div>
+    <div id="tab-hover-card" class="h-tab-hover-card" role="tooltip" hidden></div>
     <div id="modal-backdrop" class="h-modal-backdrop" hidden>
       <div id="modal-dialog" class="h-modal" role="dialog" aria-modal="true"></div>
     </div>
   </div>
+
+  <div id="overlay-root" class="h-overlay-root" hidden></div>
+
+  <script src="./webui-pages.js" defer></script>
+  <script src="./app.js" defer></script>
 </body>
 </html>

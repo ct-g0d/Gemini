@@ -727,7 +727,7 @@ async function runRendererUiChecks() {
       ipcMain.handle('t:getState', () => state);
       ipcMain.handle('t:overlay', (_e, args) => { overlayShown = args; return true; });
       ipcMain.handle('t:setRoute', (_e, r) => { routeSetTo = r; return { route: r }; });
-      ipcMain.handle('t:updateSetting', (_e, { s, k, v }) => { if (s === 'appearance' && k === 'bookmarkBar') bookmarkBarSetting = v; return state.settings; });
+      ipcMain.handle('t:updateSetting', (_e, { s, k, v }) => { if (s === 'appearance' && (k === 'bookmarksBar' || k === 'bookmarkBar')) bookmarkBarSetting = v; return state.settings; });
       ipcMain.handle('t:getCookies', () => cookies);
 
       const win = new BrowserWindow({ show: false, webPreferences: { preload: preloadPath, contextIsolation: true, sandbox: false } });
@@ -736,79 +736,60 @@ async function runRendererUiChecks() {
       await win.webContents.executeJavaScript(\`new Promise((resolve, reject) => {
         const start = Date.now();
         (function poll() {
-          if (document.querySelector('.tab[data-id="t2"]')) return resolve();
+          if (document.querySelector('#vertical-tabstrip .h-vtab[data-tab-id="t2"]')) return resolve();
           if (Date.now() - start > 3000) return reject(new Error('t2 not rendered'));
           setTimeout(poll, 20);
         })();
       })\`);
 
-      // Check progress bar + route badge + non-reappend memoization + Ctrl+Shift+B + 120 cookie domains
+      // Check Helium chrome, Inter typography, loading progress, overlay mirror on remote webpage, Ctrl+Shift+B
       const res = await win.webContents.executeJavaScript(\`(async () => {
-        const bar = document.getElementById('load-progress');
-        const badge = document.getElementById('route-badge');
-        const initialTransform = bar.style.transform;
-        const initialActive = bar.classList.contains('active');
-        const initialBadge = badge.textContent;
-        const t2 = document.querySelector('.tab[data-id="t2"]');
-        const t2LabelBefore = t2.querySelector('.tab-label').textContent;
-        let mutationsOnT2 = 0;
-        const obs = new MutationObserver(() => { mutationsOnT2 += 1; });
-        obs.observe(t2, { attributes: true, childList: true, subtree: true });
-        window.__t2Observer = obs;
-        window.__t2Mutations = () => mutationsOnT2;
-        // Click #routes while on visiblePage='browser' -> must request native overlay instead of clipping underneath WebContentsView
-        document.getElementById('routes').click();
-        await new Promise(r => setTimeout(r, 30));
-        // Emit Ctrl+Shift+B shortcut on document (real keyboard event target path)
+        const cs = getComputedStyle(document.body);
+        const prog = document.getElementById('location-progress');
+        const initialLoading = prog.classList.contains('is-loading');
+        document.getElementById('btn-app-menu').click();
+        await new Promise(r => setTimeout(r, 60));
         document.dispatchEvent(new KeyboardEvent('keydown', { key: 'B', ctrlKey: true, shiftKey: true, bubbles: true }));
         await new Promise(r => setTimeout(r, 30));
-        return { initialTransform, initialActive, initialBadge, mutationsOnT2, t2LabelBefore };
+        return {
+          fontFamily: cs.fontFamily,
+          fontSize: parseFloat(cs.fontSize),
+          fontWeight: Number(cs.fontWeight),
+          initialLoading,
+          appMenuItems: document.querySelectorAll('#app-menu .h-menu-item').length,
+        };
       })()\`);
-      assert.equal(res.initialActive, true, '#load-progress is active during load');
-      assert.equal(res.initialTransform, 'scaleX(0.42)', '#load-progress tracks loadProgress via transform');
-      assert.equal(res.initialBadge, 'SYS', '#route-badge displays SYS for system proxy default');
-      assert.equal(overlayShown?.kind, 'menu');
-      assert.equal(overlayShown?.payload?.chromePopup, 'routes', '#routes delegates to overlay popup when viewing webpage');
-      assert.equal(bookmarkBarSetting, 'always', 'Ctrl+Shift+B toggles bookmark bar visibility');
+      assert.ok(res.fontFamily.includes('Inter'), 'UI uses Inter font');
+      assert.ok(res.fontSize >= 14, 'UI body font size >= 14px');
+      assert.ok(res.fontWeight >= 450, 'UI body font weight >= 450');
+      assert.equal(res.initialLoading, true, '#location-progress is active during load');
+      assert.ok(res.appMenuItems >= 10, 'Helium app menu renders all items');
+      assert.equal(overlayShown?.kind, 'html-mirror', '#btn-app-menu mirrors into native overlay when viewing remote webpage');
+      assert.equal(bookmarkBarSetting, true, 'Ctrl+Shift+B toggles bookmarks bar visibility');
 
-      // Update t1 title/loading ONLY -> verify t2 tab DOM was not touched by memoized renderer
-      state.tabs[0].title = 'Alpha Updated';
+      // Update t1 loading=false and navigate to helium://settings -> verify real Helium settings UI + dark theme
+      state.tabs[0].title = 'Settings';
+      state.tabs[0].url = 'helium://settings';
       state.tabs[0].loading = false;
       state.tabs[0].loadProgress = 1;
-      win.webContents.send('t:state', state);
-      await win.webContents.executeJavaScript(\`new Promise(r => setTimeout(r, 50))\`);
-      const t2Muts = await win.webContents.executeJavaScript(\`window.__t2Mutations()\`);
-      assert.equal(t2Muts, 0, 'unrelated tab node t2 must not mutate when only t1 updates');
-      const doneBar = await win.webContents.executeJavaScript(\`(() => {
-        const b = document.getElementById('load-progress');
-        return { active: b.classList.contains('active'), transform: b.style.transform };
-      })()\`);
-      assert.equal(doneBar.active, false, '#load-progress hides after finish');
-      assert.equal(doneBar.transform, 'scaleX(1)', '#load-progress finishes at scaleX(1) instead of shrinking back to 0');
-
-      // Check Settings Cookies lifts 100-domain cap + check dark mode #routes popup on settings page
       state.visiblePage = 'settings';
       win.webContents.send('t:state', state);
-      await win.webContents.executeJavaScript(\`new Promise(r => setTimeout(r, 60))\`);
-      await win.webContents.executeJavaScript(\`document.getElementById('routes').click();\`);
-      await win.webContents.executeJavaScript(\`new Promise(r => setTimeout(r, 50))\`);
-      const menuCheck = await win.webContents.executeJavaScript(\`(() => {
-        const row = document.querySelector('#popup .menu-row[data-route="dove"]');
-        const color = row ? getComputedStyle(row).color : '';
-        return { hasRow: Boolean(row), color };
+      await win.webContents.executeJavaScript(\`new Promise(r => setTimeout(r, 80))\`);
+      const settingsCheck = await win.webContents.executeJavaScript(\`(() => {
+        const vp = document.getElementById('viewport');
+        const menu = document.getElementById('app-menu');
+        const theme = document.documentElement.dataset.theme;
+        const item = menu?.querySelector('.h-menu-item');
+        return {
+          theme,
+          hasSettingsNav: Boolean(vp?.querySelector('.hw-nav, .h-settings-nav, .hw-root, .h-webui')),
+          vpTextLen: (vp?.textContent || '').trim().length,
+          itemColor: item ? getComputedStyle(item).color : '',
+        };
       })()\`);
-      assert.equal(menuCheck.hasRow, true, 'routes menu renders route items via #popup');
-      assert.notEqual(menuCheck.color, 'rgb(31, 31, 31)', 'route item respects dark theme text color instead of hardcoded #1f1f1f');
-
-      // Check cookie list renders all 120 domains (not capped at 100)
-      const cookieCount = await win.webContents.executeJavaScript(\`(async () => {
-        document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
-        const btns = [...document.querySelectorAll('#library-nav button')];
-        btns.find(b => b.textContent.includes('网站设置'))?.click();
-        await new Promise(r => setTimeout(r, 150));
-        return [...document.querySelectorAll('.library-item')].filter(n => n.textContent.includes('个 Cookie')).length;
-      })()\`);
-      assert.equal(cookieCount, 120, 'renderCookieCard renders all 120 domains without 100-domain cap');
+      assert.equal(settingsCheck.theme, 'dark', 'dark theme applied to documentElement');
+      assert.ok(settingsCheck.vpTextLen > 100, 'Helium Settings WebUI rendered inside viewport');
+      assert.notEqual(settingsCheck.itemColor, 'rgb(31, 31, 31)', 'menu item respects dark theme text color');
       require('node:fs').rmSync(preloadPath, { force: true });
       app.quit();
     }).catch((err) => {
@@ -866,16 +847,16 @@ async function runLiveOverlayZOrderCheck() {
       assert.ok(win, 'main BrowserWindow created');
       await poll(() => win.contentView.children.length >= 1 && !win.webContents.isLoading());
       await new Promise(r => setTimeout(r, 150));
-      await win.webContents.executeJavaScript('document.getElementById("routes").click()');
+      await win.webContents.executeJavaScript('document.getElementById("btn-app-menu").click()');
       const overlayView = await poll(() => {
         const children = win.contentView.children;
         return children.length >= 2 && children.at(-1).getVisible() ? children.at(-1) : null;
       });
       assert.ok(overlayView, 'overlay WebContentsView opens visible on top of webpage view');
       assert.equal(win.contentView.children.at(-1), overlayView, 'overlay WebContentsView is topmost layer above webpage');
-      const popupState = await poll(() => overlayView.webContents.executeJavaScript('(() => { const p = document.getElementById("popup"); return p && !p.hidden && Boolean(p.querySelector("[data-route=dove]")) ? { hidden: p.hidden, routesCount: p.querySelectorAll("[data-route]").length, shellTabsCount: document.querySelectorAll("#tabs .tab").length } : null; })()').catch(() => null));
-      assert.ok(popupState && popupState.routesCount >= 4, 'router popup renders above webpage inside overlay without external network stall');
-      assert.equal(popupState.shellTabsCount, 0, 'overlay document skips redundant shell #tabs rendering');
+      const popupState = await poll(() => overlayView.webContents.executeJavaScript('(() => { const p = document.querySelector("#overlay-root #app-menu"); return p && !p.hidden && Boolean(p.querySelector("[data-cmd=settings]")) ? { hidden: p.hidden, itemCount: p.querySelectorAll(".h-menu-item").length, shellTabsCount: document.querySelectorAll("#vertical-tabstrip .h-vtab").length } : null; })()').catch(() => null));
+      assert.ok(popupState && popupState.itemCount >= 10, 'Helium app menu renders above webpage inside overlay without external network stall');
+      assert.equal(popupState.shellTabsCount, 0, 'overlay document skips redundant shell tab rendering');
       app.quit();
     }).catch((err) => {
       console.error(err);

@@ -1,68 +1,13 @@
 'use strict';
 
-function clone(value) {
-  if (value === null || value === undefined || typeof value !== 'object') return value;
-  return typeof structuredClone === 'function' ? structuredClone(value) : JSON.parse(JSON.stringify(value));
-}
+const clone = (v) => (v === null || v === undefined || typeof v !== 'object' ? v : (typeof structuredClone === 'function' ? structuredClone(v) : JSON.parse(JSON.stringify(v))));
+const nowIso = (n) => { const v = typeof n === 'function' ? n() : n; const d = v instanceof Date ? v : new Date(v ?? Date.now()); return Number.isNaN(d.getTime()) ? new Date(0).toISOString() : d.toISOString(); };
+const clamp = (v, min, max) => Math.min(max, Math.max(min, v));
+const finiteInt = (v, fb = 0) => { const n = Number(v); return Number.isFinite(n) && Number.isInteger(n) ? n : fb; };
+const isHttpUrl = (v) => { if (typeof v !== 'string' || !/^https?:\/\//i.test(v)) return false; try { const p = new URL(v).protocol; return p === 'http:' || p === 'https:'; } catch { return false; } };
+const isFileUrl = (v) => { if (typeof v !== 'string' || !/^file:\/\//i.test(v)) return false; try { return new URL(v).protocol === 'file:'; } catch { return false; } };
+const normalizeHttpUrl = (v) => { if (typeof v !== 'string' || v.length > 8192) return null; try { const u = new URL(v.trim()); return (u.protocol === 'http:' || u.protocol === 'https:') ? u.href : null; } catch { return null; } };
+const escapeHtml = (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+const safeCall = (t, m, ...a) => { try { return typeof t?.[m] === 'function' ? t[m](...a) : undefined; } catch { return undefined; } };
 
-function nowIso(now) {
-  const value = typeof now === 'function' ? now() : now;
-  const date = value instanceof Date ? value : new Date(value ?? Date.now());
-  return Number.isNaN(date.getTime()) ? new Date(0).toISOString() : date.toISOString();
-}
-
-function clamp(value, min, max) {
-  return Math.min(max, Math.max(min, value));
-}
-
-function finiteInt(value, fallback = 0) {
-  const n = Number(value);
-  return Number.isFinite(n) && Number.isInteger(n) ? n : fallback;
-}
-
-function isHttpUrl(value) {
-  if (typeof value !== 'string' || !/^https?:\/\//i.test(value)) return false;
-  try {
-    const u = new URL(value);
-    return u.protocol === 'http:' || u.protocol === 'https:';
-  } catch { return false; }
-}
-
-function isFileUrl(value) {
-  if (typeof value !== 'string' || !/^file:\/\//i.test(value)) return false;
-  try { return new URL(value).protocol === 'file:'; } catch { return false; }
-}
-
-function normalizeHttpUrl(value) {
-  if (typeof value !== 'string' || value.length > 8192) return null;
-  try {
-    const u = new URL(value.trim());
-    return (u.protocol === 'http:' || u.protocol === 'https:') ? u.href : null;
-  } catch { return null; }
-}
-
-function escapeHtml(str) {
-  return String(str ?? '')
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;');
-}
-
-function safeCall(target, method, ...args) {
-  try {
-    return typeof target?.[method] === 'function' ? target[method](...args) : undefined;
-  } catch { return undefined; }
-}
-
-module.exports = {
-  clone,
-  nowIso,
-  clamp,
-  finiteInt,
-  isHttpUrl,
-  isFileUrl,
-  normalizeHttpUrl,
-  escapeHtml,
-  safeCall,
-};
+module.exports = { clone, nowIso, clamp, finiteInt, isHttpUrl, isFileUrl, normalizeHttpUrl, escapeHtml, safeCall };
