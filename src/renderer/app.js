@@ -1277,22 +1277,22 @@
     if (!primaryEl) return;
     const r = primaryEl.getBoundingClientRect();
     if (r.width < 1 || r.height < 1) return;
-    const maxW = Math.max(1, Math.floor(window.innerWidth || r.right));
-    const maxH = Math.max(1, Math.floor(window.innerHeight || r.bottom));
-    const px = Math.max(0, Math.min(maxW - 1, Math.ceil(r.left)));
-    const py = Math.max(0, Math.min(maxH - 1, Math.ceil(r.top)));
-    const pw = Math.max(1, Math.min(maxW - px, Math.floor(r.right) - px));
-    const ph = Math.max(1, Math.min(maxH - py, Math.floor(r.bottom) - py));
+    const maxW = Math.max(1, Math.round(window.innerWidth || r.right));
+    const maxH = Math.max(1, Math.round(window.innerHeight || r.bottom));
+    const px = Math.max(0, Math.min(maxW - 1, Math.round(r.left)));
+    const py = Math.max(0, Math.min(maxH - 1, Math.round(r.top)));
+    const pw = Math.max(1, Math.min(maxW - px, Math.round(r.right) - px));
+    const ph = Math.max(1, Math.min(maxH - py, Math.round(r.bottom) - py));
     const payload = { x: px, y: py, width: pw, height: ph, secondary: null };
     const pEnd = $('split-pane-end');
     const secEl = $('viewport-secondary');
     if (pEnd && !pEnd.hidden && secEl) {
       const sr = secEl.getBoundingClientRect();
       if (sr.width >= 1 && sr.height >= 1) {
-        const sx = Math.max(0, Math.min(maxW - 1, Math.ceil(sr.left)));
-        const sy = Math.max(0, Math.min(maxH - 1, Math.ceil(sr.top)));
-        const sw = Math.max(1, Math.min(maxW - sx, Math.floor(sr.right) - sx));
-        const sh = Math.max(1, Math.min(maxH - sy, Math.floor(sr.bottom) - sy));
+        const sx = Math.max(0, Math.min(maxW - 1, Math.round(sr.left)));
+        const sy = Math.max(0, Math.min(maxH - 1, Math.round(sr.top)));
+        const sw = Math.max(1, Math.min(maxW - sx, Math.round(sr.right) - sx));
+        const sh = Math.max(1, Math.min(maxH - sy, Math.round(sr.bottom) - sy));
         payload.secondary = { x: sx, y: sy, width: sw, height: sh };
       }
     }
@@ -4467,6 +4467,7 @@
     if ((wasStealth && !isStealth) || windowGeometryChanged) {
       reportElectronViewport(true);
       requestAnimationFrame(() => reportElectronViewport(true));
+      setTimeout(() => reportElectronViewport(true), 120);
     }
   }
 

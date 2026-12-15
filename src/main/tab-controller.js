@@ -10,6 +10,7 @@ const MAX_GROUP_TITLE_LENGTH = 64;
 const CONTENT_CORNER_RADIUS = 8;
 const WATCHDOG_HANG_TIMEOUT_MS = 30000;
 const DEFAULT_SLEEP_IDLE_MS = 180000;
+const MEDIA_SLEEP_GRACE_MS = 30 * 60 * 1000;
 const LOCAL_TITLES = { home: 'New Tab', favorites: 'Bookmarks', history: 'History', downloads: 'Downloads', settings: 'Settings', extensions: 'Extensions', 'split-view-new-tab': 'Split View' };
 
 const inputKey = (input = {}) => { const k = String(input.key || ''); return k.length === 1 ? k.toLowerCase() : k; };
@@ -160,7 +161,16 @@ class TabController {
 
   warmSpareView() {
     if (this.spareView || typeof this.createView !== 'function') return false;
-    try { const v = this.createView({ sessionPartition: this.sessionPartition, privateMode: this.privateMode }); if (!v) return false; safeCall(v, 'setVisible', false); this.spareView = v; return true; } catch { return false; }
+    try {
+      const v = this.createView({ sessionPartition: this.sessionPartition, privateMode: this.privateMode });
+      if (!v) return false;
+      safeCall(v, 'setVisible', false);
+      if (this.viewport && typeof v.setBounds === 'function') {
+        safeCall(v, 'setBounds', { x: Math.max(0, Math.round(this.viewport.x)), y: Math.max(0, Math.round(this.viewport.y)), width: Math.max(1, Math.round(this.viewport.width)), height: Math.max(1, Math.round(this.viewport.height)) });
+      }
+      this.spareView = v;
+      return true;
+    } catch { return false; }
   }
   acquireView() {
     if (this.spareView && safeCall(this.spareView.webContents, 'isDestroyed') !== true) {
@@ -224,7 +234,8 @@ class TabController {
   parkTabView(tab) {
     if (!tab || tab.destroyed || !tab.view) return false;
     if (tab.viewState !== 'parked') { safeCall(tab.view, 'setVisible', false); tab.viewState = 'parked'; }
-    this.setBackgroundThrottling(tab, !(!tab.muted && (tab.mediaPlaying || this.isTabAudible(tab))));
+    const keepUnthrottled = (!tab.muted && (tab.mediaPlaying || this.isTabAudible(tab))) || Boolean(this.isTabBusy(tab, null, { forThrottling: true }));
+    this.setBackgroundThrottling(tab, !keepUnthrottled);
     return true;
   }
   detachTabView(tab) { if (!tab || !tab.viewAttached) return false; safeCall(this.container, 'removeChildView', tab.view); tab.viewAttached = false; return true; }
@@ -265,9 +276,19 @@ class TabController {
     for (const t of this.tabs.values()) if (!visibleIds.has(t.id) && t.viewAttached && t.viewState !== 'parked') this.parkTabView(t);
     for (const id of visibleIds) {
       const t = this.tabs.get(id); if (!t) continue;
-      if (!t.view || !t.viewAttached || t.viewState !== 'live') this.attachTabView(t);
-      this.applyBoundsToTab(t, (split && id === split.right.id) ? this.secondaryViewport : this.viewport);
+      const wasLive = Boolean(t.view && t.viewAttached && t.viewState === 'live');
+      if (!wasLive) this.attachTabView(t);
+      const targetBounds = (split && id === split.right.id) ? this.secondaryViewport : this.viewport;
+      this.applyBoundsToTab(t, targetBounds);
       safeCall(t.view, 'setVisible', true);
+      if (t.lastViewBounds) {
+        const prevVis = t.lastVisibleBounds;
+        const sizeChangedWhileHidden = !wasLive && (!prevVis || prevVis.width !== t.lastViewBounds.width || prevVis.height !== t.lastViewBounds.height);
+        t.lastVisibleBounds = { ...t.lastViewBounds };
+        if (sizeChangedWhileHidden && isHttpUrl(t.url) && typeof t.view?.webContents?.executeJavaScript === 'function') {
+          try { Promise.resolve(t.view.webContents.executeJavaScript('try{window.dispatchEvent(new Event("resize"))}catch{}', true)).catch(() => {}); } catch {}
+        }
+      }
     }
     this.onEnsureOverlayOnTop?.();
   }
@@ -316,8 +337,9 @@ class TabController {
     if (!view) return null;
     tab.view = view;
     if (view.webContents) this.webContentsTabCache.set(view.webContents, tab);
-    Object.assign(tab, { viewAttached: false, viewState: 'parked', lastViewBounds: null, backgroundThrottling: null });
+    Object.assign(tab, { viewAttached: false, viewState: 'parked', lastViewBounds: null, lastVisibleBounds: null, backgroundThrottling: null });
     safeCall(view, 'setVisible', false);
+    if (this.viewport) this.applyBoundsToTab(tab, this.viewport, true);
     this.attachTabEvents(tab);
     if (tab.muted) safeCall(view.webContents, 'setAudioMuted', true);
     this.applyZoom(tab);
@@ -450,6 +472,7 @@ class TabController {
       const want = Boolean(nextAudible);
       if (want) {
         if (tab._audioOffTimer) { clearTimeout(tab._audioOffTimer); tab._audioOffTimer = null; }
+        tab.lastAudibleAt = Date.now();
         this.setBackgroundThrottling(tab, false);
         if (!tab.audible) { tab.audible = true; this.notifyMetadata(32); }
         return;
@@ -462,7 +485,8 @@ class TabController {
         const stillAudible = Boolean(safeCall(wc, 'isCurrentlyAudible'));
         if (stillAudible) return;
         tab.audible = false;
-        if (tab.viewState === 'parked' && !tab.mediaPlaying) this.setBackgroundThrottling(tab, true);
+        tab.lastAudibleAt = Date.now();
+        if (tab.viewState === 'parked' && !tab.mediaPlaying && !this.isTabBusy(tab, null, { forThrottling: true })) this.setBackgroundThrottling(tab, true);
         this.notifyMetadata(32);
       }, 350);
       tab._audioOffTimer.unref?.();
@@ -470,13 +494,15 @@ class TabController {
     bind('audio-state-changed', (_e, audible) => setAudibleState(audible));
     bind('media-started-playing', () => {
       tab.mediaPlaying = true;
+      tab.lastAudibleAt = Date.now();
       this.setBackgroundThrottling(tab, false);
       if (safeCall(wc, 'isCurrentlyAudible')) setAudibleState(true);
     });
     bind('media-paused', () => {
       tab.mediaPlaying = false;
+      tab.lastAudibleAt = Date.now();
       const realAudible = Boolean(safeCall(wc, 'isCurrentlyAudible'));
-      if (tab.viewState === 'parked' && !realAudible) this.setBackgroundThrottling(tab, true);
+      if (tab.viewState === 'parked' && !realAudible && !this.isTabBusy(tab, null, { forThrottling: true })) this.setBackgroundThrottling(tab, true);
       if (!realAudible) setAudibleState(false);
     });
     bind('did-fail-load', (_e, code, desc, url, main) => {
@@ -591,18 +617,63 @@ class TabController {
     const sp = this.getActiveSplit();
     if (sp && (sp.left.id === tab.id || sp.right.id === tab.id)) return false;
     if (!force) {
+      if (tab.pinned) return false;
       if (this.sleepIdleMs <= 0) return false;
-      const idle = Date.parse(nowIso(this.now)) - Date.parse(tab.lastActiveAt || '');
+      const nowMs = Date.parse(nowIso(this.now));
+      if (tab.lastAudibleAt && Number.isFinite(nowMs) && (nowMs - tab.lastAudibleAt) < MEDIA_SLEEP_GRACE_MS) return false;
+      const idle = nowMs - Date.parse(tab.lastActiveAt || '');
       if (!Number.isFinite(idle) || idle < this.sleepIdleMs) return false;
     }
     if (!tab.view) { tab.viewState = 'sleeping'; this.notify(); return true; }
-    return this._sleepTabAsync(tab, tab.view);
+    return this._sleepTabAsync(tab, tab.view, { force });
   }
 
-  _sleepTab(tab, view) { return this._sleepTabAsync(tab, view); }
-  async _sleepTabAsync(tab, view) {
+  async _hasLiveBackgroundTasks(wc) {
+    if (!wc || typeof wc.executeJavaScript !== 'function' || safeCall(wc, 'isDestroyed') === true) return false;
+    try {
+      const busy = await Promise.race([
+        Promise.resolve(wc.executeJavaScript(`(async () => {
+          try {
+            const media = document.querySelectorAll('audio, video');
+            for (const m of media) {
+              if (!m.paused && !m.ended && m.readyState >= 2) return true;
+            }
+            if (navigator.locks && typeof navigator.locks.query === 'function' && typeof navigator.locks.request === 'function') {
+              const probe = '__gmn_sleep_probe_' + Math.random().toString(36).slice(2);
+              const ownBusy = await navigator.locks.request(probe, async () => {
+                const st = await navigator.locks.query();
+                const held = Array.isArray(st?.held) ? st.held : [];
+                const me = held.find((l) => l.name === probe)?.clientId;
+                if (!me) return false;
+                return held.some((l) => l.clientId === me && l.name !== probe);
+              });
+              if (ownBusy) return true;
+            }
+          } catch {}
+          return false;
+        })()`, true)).catch(() => false),
+        new Promise((r) => { const t = setTimeout(() => r(false), 250); t.unref?.(); }),
+      ]);
+      return Boolean(busy);
+    } catch { return false; }
+  }
+
+  _sleepTab(tab, view) { return this._sleepTabAsync(tab, view, { force: true }); }
+  async _sleepTabAsync(tab, view, { force = false } = {}) {
     tab.sleepInFlight = true;
     const wc = view.webContents, wasAttached = tab.viewAttached;
+    if (!force && typeof wc?.executeJavaScript === 'function') {
+      if (await this._hasLiveBackgroundTasks(wc)) {
+        tab.sleepInFlight = false;
+        tab.lastActiveAt = nowIso(this.now);
+        this.setBackgroundThrottling(tab, false);
+        return false;
+      }
+      if (tab.destroyed || tab.id === this._activeTabId || tab.view !== view) {
+        tab.sleepInFlight = false;
+        return false;
+      }
+    }
     this.detachTabEvents(tab); safeCall(view, 'setVisible', false);
     if (wasAttached) { safeCall(this.container, 'removeChildView', view); tab.viewAttached = false; }
     const vetoed = await new Promise((resolve) => {

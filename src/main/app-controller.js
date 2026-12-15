@@ -79,9 +79,12 @@ class AppController {
       normalizeUrl: this.normalizeUrl, newTabUrl: () => (privateMode ? '' : this.extensions?.newTabUrl() || ''),
       onPopup: ({ url }) => { if (isHttpUrl(url)) controller.createTab(url, true); },
       onWindowOpen: (req) => this.handleWindowOpen(controller, req),
-      isTabBusy: (tab, dlSet = null) => {
+      isTabBusy: (tab, dlSet = null, opts = null) => {
         const sid = tab?.view?.webContents?.id; if (sid === undefined) return false;
-        return dlSet instanceof Set ? dlSet.has(String(sid)) : Boolean(controller?.downloads?.getActiveRecords?.(privateMode)?.some((r) => r.sourceTabId === String(sid)));
+        const hasDl = dlSet instanceof Set ? dlSet.has(String(sid)) : Boolean(controller?.downloads?.getActiveRecords?.(privateMode)?.some((r) => r.sourceTabId === String(sid)));
+        if (hasDl) return true;
+        if (opts?.forThrottling) return Boolean(this.sessionManager?.hasInFlightNetwork?.(sid));
+        return Boolean(this.sessionManager?.isWebContentsNetworkBusy?.(sid));
       },
       onContextMenu: (o, t, p, wc) => this.showContextMenu(o, t, p, wc),
       onShortcut: (o, t, cmd) => this.handleRemoteShortcut(o, t, cmd),

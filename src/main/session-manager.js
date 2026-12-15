@@ -83,6 +83,7 @@ class SessionManager {
       privatePermissionManager: null, privateDownloadManager: null, normalPermissionManager: null, normalDownloadManager: null,
       normalProxyReady: Promise.resolve(true), privateProxyReady: Promise.resolve(true),
       headerGuardedSessions: new WeakSet(), googleAuthWebContentsIds: new Set(), trackedWebContents: new WeakSet(),
+      wcNetworkActivity: new Map(),
     });
     this.configureSessionHeaders(this.sessionModule.defaultSession);
     if (this.proxyConfig().mode !== 'system') this.applyProxyTo(this.sessionModule.defaultSession).catch(() => {});
@@ -115,8 +116,46 @@ class SessionManager {
       if (target) this.syncWebContentsAuthMode(wc, target);
     };
     wc.on('will-navigate', onNav); wc.on('will-redirect', onNav); wc.on('did-start-navigation', onNav);
-    wc.once?.('destroyed', () => { if (wcId !== null) this.googleAuthWebContentsIds.delete(wcId); });
+    wc.once?.('destroyed', () => {
+      if (wcId !== null) {
+        this.googleAuthWebContentsIds.delete(wcId);
+        this.wcNetworkActivity.delete(wcId);
+      }
+    });
     return true;
+  }
+
+  _noteNetworkStart(wcId, reqId) {
+    if (!Number.isInteger(wcId)) return;
+    let entry = this.wcNetworkActivity.get(wcId);
+    if (!entry) { entry = { inFlight: new Map(), lastActivityAt: 0 }; this.wcNetworkActivity.set(wcId, entry); }
+    const now = Date.now();
+    entry.inFlight.set(reqId, now);
+    entry.lastActivityAt = now;
+  }
+
+  _noteNetworkEnd(wcId, reqId) {
+    if (!Number.isInteger(wcId)) return;
+    const entry = this.wcNetworkActivity.get(wcId);
+    if (!entry) return;
+    entry.inFlight.delete(reqId);
+    entry.lastActivityAt = Date.now();
+  }
+
+  isWebContentsNetworkBusy(wcId, recentWindowMs = 120_000) {
+    if (!Number.isInteger(wcId)) return false;
+    const entry = this.wcNetworkActivity.get(wcId);
+    if (!entry) return false;
+    const now = Date.now();
+    for (const [reqId, startedAt] of entry.inFlight.entries()) {
+      if (now - startedAt > 600_000) entry.inFlight.delete(reqId);
+    }
+    if (entry.inFlight.size > 0) return true;
+    return recentWindowMs > 0 && entry.lastActivityAt > 0 && (now - entry.lastActivityAt) < recentWindowMs;
+  }
+
+  hasInFlightNetwork(wcId) {
+    return this.isWebContentsNetworkBusy(wcId, 15_000);
   }
 
   configureSessionHeaders(s) {
@@ -156,6 +195,18 @@ class SessionManager {
         for (const [k, v] of hintEntries) headers[k] = v;
         cb({ requestHeaders: headers });
       });
+    }
+
+    // Non-blocking observers for background XHR/fetch/media/WebSocket activity (Chromium reports fetch() as 'xhr')
+    const bgFilter = { urls: ['http://*/*', 'https://*/*', 'ws://*/*', 'wss://*/*'], types: ['xhr', 'media', 'webSocket', 'object'] };
+    if (typeof s.webRequest?.onSendHeaders === 'function') {
+      try { s.webRequest.onSendHeaders(bgFilter, (d) => this._noteNetworkStart(d?.webContentsId, d?.id)); } catch {}
+    }
+    if (typeof s.webRequest?.onCompleted === 'function') {
+      try { s.webRequest.onCompleted(bgFilter, (d) => this._noteNetworkEnd(d?.webContentsId, d?.id)); } catch {}
+    }
+    if (typeof s.webRequest?.onErrorOccurred === 'function') {
+      try { s.webRequest.onErrorOccurred(bgFilter, (d) => this._noteNetworkEnd(d?.webContentsId, d?.id)); } catch {}
     }
   }
 
