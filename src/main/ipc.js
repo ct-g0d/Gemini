@@ -9,8 +9,8 @@ const { isHttpUrl, finiteInt } = require('./util.js');
 const PROXY_PRESETS = Object.freeze({
   system: { proxyMode: 'system', proxyRules: '', proxyBypass: '' },
   direct: { proxyMode: 'direct', proxyRules: '', proxyBypass: '' },
-  dove: { proxyMode: 'dove', proxyRules: 'http=127.0.0.1:17897;https=127.0.0.1:17897;socks5=127.0.0.1:17897', proxyBypass: 'localhost;127.0.0.1;<local>' },
-  lisahost: { proxyMode: 'lisahost', proxyRules: 'http=127.0.0.1:28443;https=127.0.0.1:28443;socks5=127.0.0.1:28443', proxyBypass: 'localhost;127.0.0.1;<local>' },
+  dove: { proxyMode: 'manual', proxyRules: 'http://127.0.0.1:17897', proxyBypass: 'localhost,127.0.0.1,<local>' },
+  lisahost: { proxyMode: 'manual', proxyRules: 'http://127.0.0.1:28443', proxyBypass: 'localhost,127.0.0.1,<local>' },
 });
 
 function validateViewport(v) {
@@ -156,8 +156,11 @@ function registerIpc({ ipcMain, appController, dialogModule = null, shellModule 
   const routeSnapshot = () => {
     const pv = store.getSettingsRaw().privacy || {};
     const mode = pv.proxyMode || 'system', rules = String(pv.proxyRules || '').trim();
-    const matched = Object.entries(PROXY_PRESETS).find(([, v]) => v.proxyMode === mode && String(v.proxyRules || '') === rules);
-    const route = matched ? matched[0] : (mode === 'direct' ? 'direct' : mode === 'system' ? 'system' : 'custom');
+    let route = 'custom';
+    if (mode === 'system') route = 'system';
+    else if (mode === 'direct') route = 'direct';
+    else if (mode === 'dove' || rules.includes('17897')) route = 'dove';
+    else if (mode === 'lisahost' || rules.includes('28443')) route = 'lisahost';
     return { route, proxyMode: mode, proxyRules: rules, proxyBypass: pv.proxyBypass || '' };
   };
   h('routes:get', () => routeSnapshot());
@@ -204,6 +207,11 @@ function registerIpc({ ipcMain, appController, dialogModule = null, shellModule 
 
   h('extensions:list', () => appController.extensions?.list?.() || []);
   h('extensions:manage', async (o, p = {}) => {
+    if (p.key === 'ext-ubo' && p.action === 'toggle') {
+      store.setUblockEnabled(!(store.data?.ublockEnabled !== false));
+      emitAll();
+      return { ok: true, enabled: store.data.ublockEnabled };
+    }
     const ext = appController.extensions; if (!ext) return false;
     let r = false;
     if (p.action === 'import-directory') r = await ext.import(o, 'directory');
@@ -236,6 +244,14 @@ function registerIpc({ ipcMain, appController, dialogModule = null, shellModule 
   h('context-menu', (o, p = {}) => o.overlay?.show?.({ surfaceType: 'menu', payload: { contextMenu: true, ...p }, bounds: p.anchor }));
 
   ipcMain.on('shell:viewport', (e, b) => { try { ownerFor(e).setViewport(validateViewport(b)); } catch {} });
+  ipcMain.on('shell:preconnect', (e, url) => {
+    try {
+      if (typeof url !== 'string' || !isHttpUrl(url)) return;
+      const o = ownerFor(e);
+      const s = o.session || appController.sessionManager.getNormalSession();
+      s?.preconnect?.({ url, numSockets: 4 });
+    } catch {}
+  });
   ipcMain.on('window:minimize', (e) => { try { ownerFor(e).minimize(); } catch {} });
   ipcMain.on('window:maximize', (e) => { try { ownerFor(e).toggleMaximize(); } catch {} });
   ipcMain.on('window:close', (e) => { try { ownerFor(e).close(); } catch {} });

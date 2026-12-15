@@ -116,6 +116,9 @@
           <button id="btn-dynamic-new-tab" class="h-icon-btn h-only-dynamic" type="button" title="New tab (Ctrl+T)" aria-label="New tab">
             <svg viewBox="0 0 24 24" fill="none"><path d="M10.86 13.14h-4.93q-0.48 0 -0.81 -0.33A1.1 1.1 0 0 1 4.8 12q0 -0.48 0.33 -0.81q0.33 -0.33 0.81 -0.33h4.93v-4.93q0 -0.48 0.33 -0.81q0.33 -0.33 0.81 -0.33q0.48 0 0.81 0.33q0.33 0.33 0.33 0.81v4.93h4.93q0.48 0 0.81 0.33q0.33 0.33 0.33 0.81q0 0.48 -0.33 0.81a1.1 1.1 0 0 1 -0.81 0.33h-4.93v4.93q0 0.48 -0.33 0.81a1.1 1.1 0 0 1 -0.81 0.33q-0.48 0 -0.81 -0.33a1.1 1.1 0 0 1 -0.33 -0.81Zm0 0Z" fill="currentColor"/></svg>
           </button>
+          <button id="btn-route" class="h-route-btn" type="button" title="Connection route (System / Dove / Lisahost / Direct)" aria-label="Connection route" aria-expanded="false">
+            <span id="route-badge" class="h-route-badge">SYS</span>
+          </button>
           <button id="btn-downloads" class="h-icon-btn" type="button" title="Downloads (Ctrl+J)" aria-label="Downloads" aria-expanded="false">
             <svg viewBox="0 0 24 24" fill="none"><path d="M11.63 15.51a0.85 0.85 0 0 1 -0.32 -0.21l-3.6 -3.6A0.9 0.9 0 0 1 7.41 11c0.01 -0.27 0.1 -0.5 0.28 -0.7c0.2 -0.2 0.44 -0.3 0.72 -0.31a0.93 0.93 0 0 1 0.71 0.28L11 12.15V5c0 -0.28 0.1 -0.52 0.29 -0.71A0.96 0.96 0 0 1 12 4c0.28 0 0.52 0.1 0.71 0.29c0.19 0.19 0.29 0.43 0.29 0.71v7.15l1.88 -1.87c0.2 -0.2 0.44 -0.29 0.71 -0.28a1.02 1.02 0 0 1 1 1.01a0.9 0.9 0 0 1 -0.28 0.7l-3.6 3.6a0.85 0.85 0 0 1 -0.32 0.21a1.08 1.08 0 0 1 -0.37 0.06a1.08 1.08 0 0 1 -0.37 -0.06ZM6 20c-0.55 0 -1.02 -0.19 -1.41 -0.59A1.94 1.94 0 0 1 4 18v-2c0 -0.28 0.1 -0.52 0.29 -0.71A0.96 0.96 0 0 1 5 15c0.28 0 0.52 0.1 0.71 0.29c0.19 0.19 0.29 0.43 0.29 0.71v2h12v-2c0 -0.28 0.1 -0.52 0.29 -0.71A0.96 0.96 0 0 1 19 15c0.28 0 0.52 0.1 0.71 0.29c0.19 0.19 0.29 0.43 0.29 0.71v2c0 0.55 -0.19 1.02 -0.59 1.41c-0.39 0.39 -0.86 0.59 -1.41 0.59Z" fill="currentColor"/></svg>
           </button>
@@ -249,6 +252,7 @@
     <div id="tab-search-bubble" class="h-bubble h-tab-search-bubble" role="dialog" aria-label="Search tabs" hidden></div>
     <div id="downloads-bubble" class="h-bubble h-downloads-bubble" role="dialog" aria-label="Downloads" hidden></div>
     <div id="media-bubble" class="h-bubble" role="dialog" aria-label="Media controls" hidden></div>
+    <div id="route-menu" class="h-menu h-menu--compact" role="menu" aria-label="Connection route" hidden></div>
     <div id="tab-menu" class="h-menu h-menu--compact" role="menu" hidden></div>
     <div id="tab-submenu" class="h-menu h-menu--compact h-submenu" role="menu" hidden></div>
     <div id="split-menu" class="h-menu h-menu--compact" role="menu" hidden></div>

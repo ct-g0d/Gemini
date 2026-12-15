@@ -342,13 +342,33 @@ class Store {
     try { this.writeAtomicPath(this.filePath, JSON.stringify(this.data)); this.dirty = false; this.lastFlushError = null; return true; }
     catch (err) { this.lastFlushError = err; return false; }
   }
+  async flushAsync() {
+    if (this.saveTimer) { clearTimeout(this.saveTimer); this.saveTimer = null; this.saveDueAt = 0; }
+    if (!this.dirty && this.fs.existsSync(this.filePath)) return true;
+    const text = JSON.stringify(this.data);
+    this.dirty = false;
+    try {
+      const dir = this.path.dirname(this.filePath);
+      if (!this.fs.existsSync(dir)) this.fs.mkdirSync(dir, { recursive: true });
+      const tmp = `${this.filePath}.${process.pid}.${Date.now()}.tmp`;
+      if (this.fs.promises?.writeFile && this.fs.promises?.rename) {
+        await this.fs.promises.writeFile(tmp, text, 'utf8');
+        await this.fs.promises.rename(tmp, this.filePath);
+      } else {
+        this.fs.writeFileSync(tmp, text, 'utf8');
+        this.fs.renameSync(tmp, this.filePath);
+      }
+      this.lastFlushError = null;
+      return true;
+    } catch (err) { this.dirty = true; this.lastFlushError = err; return false; }
+  }
   scheduleSave(ms = 600) {
     this.dirty = true;
     const delay = Math.max(0, Number(ms) || 0), dueAt = Date.now() + delay;
     if (this.saveTimer && this.saveDueAt <= dueAt) return;
     if (this.saveTimer) clearTimeout(this.saveTimer);
     this.saveDueAt = dueAt;
-    this.saveTimer = setTimeout(() => { this.saveTimer = null; this.saveDueAt = 0; this.flush(); }, delay);
+    this.saveTimer = setTimeout(() => { this.saveTimer = null; this.saveDueAt = 0; this.flushAsync(); }, delay);
     this.saveTimer.unref?.();
   }
   assertCanPersist({ privateMode = false } = {}) { if (privateMode) throw new StoreError('PRIVATE_DATA_NOT_PERSISTED', 'Private-window sessions cannot persist data'); }
@@ -537,7 +557,7 @@ class Store {
   updateNtpTile(oldUrl, { title, url }) { const n = normalizeHttpUrl(url); if (!n) return this.data.ntpTiles; const t = (this.data.ntpTiles ||= []), i = t.findIndex((x) => x.url === oldUrl), e = { title: String(title || new URL(n).hostname).slice(0, 64), url: n }; if (i >= 0) t[i] = e; else t.push(e); this.scheduleSave(); return t; }
   removeNtpTile(url) { this.data.ntpTiles = (this.data.ntpTiles || []).filter((t) => t.url !== url); this.scheduleSave(); return this.data.ntpTiles; }
   setUblockEnabled(v) { this.data.ublockEnabled = Boolean(v); this.scheduleSave(); return this.data.ublockEnabled; }
-  incrementUblockBlocked() { this.data.ublockBlockedTotal = (this.data.ublockBlockedTotal || 0) + 1; this.scheduleSave(3000); }
+  incrementUblockBlocked() { this.data.ublockBlockedTotal = (this.data.ublockBlockedTotal || 0) + 1; this.scheduleSave(10000); }
   setDeveloperMode(v) { this.data.developerMode = Boolean(v); this.scheduleSave(); return this.data.developerMode; }
 }
 

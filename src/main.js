@@ -28,9 +28,15 @@ let secondInstancePending = false;
 let defaultSessionCookieGuarded = false;
 let preferDarkSurface = () => Boolean(nativeTheme?.shouldUseDarkColors);
 
-// Disable Cast/SSDP (prevents Windows firewall prompt) & CalculateNativeWinOcclusion
-// (prevents Windows Chromium from throttling/freezing the shell renderer when stealthCoverView covers it)
-app.commandLine.appendSwitch('disable-features', 'MediaRouter,CalculateNativeWinOcclusion');
+// Disable Cast/SSDP/mDNS/WebRTC-UDP inbound listeners (prevents Windows Firewall UAC popup)
+// & CalculateNativeWinOcclusion (prevents Windows Chromium from throttling/freezing the shell renderer when stealthCoverView covers it)
+app.commandLine.appendSwitch(
+  'disable-features',
+  'MediaRouter,DialMediaRouteProvider,CastMediaRouteProvider,GlobalMediaControlsCastStartStop,WebRtcHideLocalIpsWithMdns,CalculateNativeWinOcclusion',
+);
+app.commandLine.appendSwitch('force-webrtc-ip-handling-policy', 'disable_non_proxied_udp');
+app.commandLine.appendSwitch('disable-background-networking');
+app.commandLine.appendSwitch('disable-quic');
 app.commandLine.appendSwitch('disable-blink-features', 'AutomationControlled');
 app.commandLine.appendSwitch('enable-features', 'SpareRendererForSitePerProcess,ParallelDownloading,BackForwardCache');
 app.commandLine.appendSwitch('enable-gpu-rasterization');
