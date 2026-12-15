@@ -381,6 +381,16 @@
   let zenLastCursor = null;
   let zenSideContextOpen = false;
   let progressTimer = null;
+  let progressResetTimer = null;
+  let lastProgressTabId = null;
+  let lastProgressPct = 0;
+  let dlStatePrimed = false;
+  const dlStateById = new Map();
+  let hasUnseenDownload = false;
+  let dlDonePulseTimer = null;
+  let dlLastBubbleSig = '';
+  let lastWindowMaximized = null;
+  let lastWindowFullscreen = null;
   let findMatches = [];
   let findCursor = -1;
   let activeSubmenuKey = null;
@@ -1267,16 +1277,23 @@
     if (!primaryEl) return;
     const r = primaryEl.getBoundingClientRect();
     if (r.width < 1 || r.height < 1) return;
-    const payload = {
-      x: Math.round(r.left), y: Math.round(r.top),
-      width: Math.max(0, Math.round(r.width)), height: Math.max(0, Math.round(r.height)),
-    };
+    const maxW = Math.max(1, Math.floor(window.innerWidth || r.right));
+    const maxH = Math.max(1, Math.floor(window.innerHeight || r.bottom));
+    const px = Math.max(0, Math.min(maxW - 1, Math.ceil(r.left)));
+    const py = Math.max(0, Math.min(maxH - 1, Math.ceil(r.top)));
+    const pw = Math.max(1, Math.min(maxW - px, Math.floor(r.right) - px));
+    const ph = Math.max(1, Math.min(maxH - py, Math.floor(r.bottom) - py));
+    const payload = { x: px, y: py, width: pw, height: ph, secondary: null };
     const pEnd = $('split-pane-end');
     const secEl = $('viewport-secondary');
     if (pEnd && !pEnd.hidden && secEl) {
       const sr = secEl.getBoundingClientRect();
       if (sr.width >= 1 && sr.height >= 1) {
-        payload.secondary = { x: Math.round(sr.left), y: Math.round(sr.top), width: Math.round(sr.width), height: Math.round(sr.height) };
+        const sx = Math.max(0, Math.min(maxW - 1, Math.ceil(sr.left)));
+        const sy = Math.max(0, Math.min(maxH - 1, Math.ceil(sr.top)));
+        const sw = Math.max(1, Math.min(maxW - sx, Math.floor(sr.right) - sx));
+        const sh = Math.max(1, Math.min(maxH - sy, Math.floor(sr.bottom) - sy));
+        payload.secondary = { x: sx, y: sy, width: sw, height: sh };
       }
     }
     const key = JSON.stringify(payload);
@@ -1801,14 +1818,49 @@
     }
 
     const prog = $('location-progress');
-    if (p.showProgressBar !== false && tab && tab.loading && !bar.classList.contains('is-focused')) {
-      prog.classList.add('is-loading');
-      prog.style.setProperty('--prog', '78%');
+    const curTabId = tab ? tab.id : null;
+    const switchedTab = curTabId !== lastProgressTabId;
+    if (switchedTab) {
+      lastProgressTabId = curTabId;
+      lastProgressPct = 0;
       clearTimeout(progressTimer);
+      clearTimeout(progressResetTimer);
+      prog.classList.remove('is-loading');
+      prog.classList.add('is-resetting');
+      prog.style.setProperty('--prog', '0%');
+      void prog.offsetWidth;
+      prog.classList.remove('is-resetting');
+    }
+    if (p.showProgressBar !== false && tab && tab.loading && !bar.classList.contains('is-focused')) {
+      clearTimeout(progressTimer);
+      clearTimeout(progressResetTimer);
+      const rawPct = Math.round((Number(tab.loadProgress) || 0.12) * 100);
+      const nextPct = Math.max(lastProgressPct || 12, Math.min(96, rawPct));
+      lastProgressPct = nextPct;
+      if (!prog.classList.contains('is-loading')) {
+        prog.classList.add('is-resetting');
+        prog.style.setProperty('--prog', '0%');
+        void prog.offsetWidth;
+        prog.classList.remove('is-resetting');
+        prog.classList.add('is-loading');
+      }
+      prog.style.setProperty('--prog', `${nextPct}%`);
     } else if (prog.classList.contains('is-loading')) {
       prog.style.setProperty('--prog', '100%');
+      lastProgressPct = 0;
       clearTimeout(progressTimer);
-      progressTimer = setTimeout(() => { prog.classList.remove('is-loading'); prog.style.setProperty('--prog', '0%'); }, 280);
+      clearTimeout(progressResetTimer);
+      progressTimer = setTimeout(() => {
+        prog.classList.remove('is-loading');
+        progressResetTimer = setTimeout(() => {
+          if (!prog.classList.contains('is-loading')) {
+            prog.classList.add('is-resetting');
+            prog.style.setProperty('--prog', '0%');
+            void prog.offsetWidth;
+            prog.classList.remove('is-resetting');
+          }
+        }, 280);
+      }, 180);
     }
   }
 
@@ -1985,6 +2037,7 @@
     const url = normalizeInternalUrl(tab);
     if (isRemoteUrl(url)) {
       vp.classList.add('is-remote');
+      if (vp.style.zoom) vp.style.zoom = '';
       if (vp.childNodes.length) vp.innerHTML = '';
       return;
     }
@@ -1992,6 +2045,7 @@
     vp.style.zoom = ((tab.zoom || 100) / 100).toString();
 
     if (url.startsWith('helium://settings') || url.startsWith('helium://extensions') || url.startsWith('helium://bookmarks') || url.startsWith('helium://history') || url.startsWith('helium://downloads')) {
+      if (url.startsWith('helium://downloads')) clearUnseenDownloads();
       if (!webui) {
         ensureWebUI().then(() => { if (appState) renderContentsArea(); });
         return;
@@ -2748,9 +2802,121 @@
     return st ? st[0].toUpperCase() + st.slice(1) : 'Completed';
   }
 
+  function isDownloadActiveState(state) {
+    const st = String(state || '').toLowerCase();
+    return st === 'downloading' || st === 'in-progress' || st === 'progressing' || st === 'paused' || st === 'starting' || st === 'pending';
+  }
+
+  function isDownloadCompletedState(state) {
+    const st = String(state || '').toLowerCase();
+    return st === 'completed' || st === 'complete';
+  }
+
+  function clearUnseenDownloads() {
+    hasUnseenDownload = false;
+    $('btn-downloads')?.classList.remove('has-unseen-dl');
+  }
+
+  function syncDownloadIndicator() {
+    const btn = $('btn-downloads');
+    if (!btn) return;
+    const dls = Array.isArray(appState?.downloads) ? appState.downloads : [];
+    const active = dls.filter((d) => isDownloadActiveState(d?.state));
+
+    let newlyCompleted = false;
+    if (!dlStatePrimed) {
+      dlStatePrimed = true;
+      for (const d of dls) {
+        if (d?.id) dlStateById.set(d.id, String(d.state || '').toLowerCase());
+      }
+    } else {
+      const seenIds = new Set();
+      for (const d of dls) {
+        if (!d?.id) continue;
+        seenIds.add(d.id);
+        const nextSt = String(d.state || '').toLowerCase();
+        const prevSt = dlStateById.get(d.id);
+        if (isDownloadCompletedState(nextSt) && !isDownloadCompletedState(prevSt)) {
+          newlyCompleted = true;
+        }
+        dlStateById.set(d.id, nextSt);
+      }
+      for (const id of [...dlStateById.keys()]) {
+        if (!seenIds.has(id)) dlStateById.delete(id);
+      }
+    }
+
+    if (active.length > 0) {
+      let sumReceived = 0;
+      let sumTotal = 0;
+      for (const d of active) {
+        const rec = Math.max(0, Number(d.receivedBytes) || 0);
+        const tot = Math.max(0, Number(d.totalBytes) || 0);
+        sumReceived += rec;
+        sumTotal += tot;
+      }
+      const indeterminate = sumTotal <= 0;
+      const ratio = indeterminate ? 0.3 : Math.max(0.04, Math.min(1, sumReceived / sumTotal));
+      btn.classList.add('is-downloading');
+      btn.classList.toggle('is-dl-indeterminate', indeterminate);
+      btn.style.setProperty('--dl-progress', String(ratio));
+      btn.title = indeterminate
+        ? `Downloading (${active.length}) — Ctrl+J`
+        : `Downloading ${Math.round(ratio * 100)}% — Ctrl+J`;
+    } else {
+      btn.classList.remove('is-downloading', 'is-dl-indeterminate');
+      if (!btn.classList.contains('is-dl-done-pulse')) {
+        btn.style.setProperty('--dl-progress', '0');
+      }
+      btn.title = 'Downloads (Ctrl+J)';
+    }
+
+    if (newlyCompleted) {
+      hasUnseenDownload = true;
+      btn.classList.add('has-unseen-dl');
+      btn.classList.remove('is-dl-done-pulse');
+      void btn.offsetWidth;
+      btn.style.setProperty('--dl-progress', '1');
+      btn.classList.add('is-dl-done-pulse');
+      clearTimeout(dlDonePulseTimer);
+      dlDonePulseTimer = setTimeout(() => {
+        btn.classList.remove('is-dl-done-pulse');
+        if (!btn.classList.contains('is-downloading')) btn.style.setProperty('--dl-progress', '0');
+      }, 1150);
+
+      const bubble = $('downloads-bubble');
+      const stealth = document.body.classList.contains('stealth-cover');
+      const modalOpen = !$('modal-backdrop')?.hidden;
+      const omniOpen = !$('omnibox-popup')?.hidden;
+      const otherPopupOpen = ALL_POPUPS.some((id) => id !== 'downloads-bubble' && $(id) && !$(id).hidden);
+      if (bubble && !stealth && !btn.hidden && !modalOpen && !omniOpen && !otherPopupOpen) {
+        if (bubble.hidden) {
+          openBubble('downloads-bubble', btn, renderDownloadsBubble);
+          updateZenRevealLocks();
+        } else {
+          renderDownloadsBubble(bubble);
+          scheduleOverlayMirror();
+        }
+      }
+    } else {
+      btn.classList.toggle('has-unseen-dl', hasUnseenDownload);
+    }
+
+    const bubble = $('downloads-bubble');
+    if (bubble && !bubble.hidden) {
+      const sig = dls.slice(0, 7).map((d) => `${d.id}:${d.state}:${d.receivedBytes || 0}:${d.totalBytes || 0}`).join('|');
+      if (sig !== dlLastBubbleSig) {
+        dlLastBubbleSig = sig;
+        renderDownloadsBubble(bubble);
+        scheduleOverlayMirror();
+      }
+    }
+  }
+
   function renderDownloadsBubble(el) {
     const dls = (appState && appState.downloads) || [];
     const recent = dls.slice(0, 7);
+    dlLastBubbleSig = recent.map((d) => `${d.id}:${d.state}:${d.receivedBytes || 0}:${d.totalBytes || 0}`).join('|');
     el.innerHTML = `
       <div class="h-bubble-head">
         <span class="h-bubble-title">Recent downloads</span>
@@ -2776,11 +2942,11 @@
       <div class="h-menu-sep"></div>
       <button type="button" class="h-menu-item" data-nav="helium://downloads">${menuIconHtml('download')}<span class="h-menu-text">Show all downloads</span><kbd>Ctrl+J</kbd></button>
     `;
-    el.querySelector('#dl-clear-btn')?.addEventListener('click', () => api.clearCompletedDownloads?.().then(() => renderDownloadsBubble(el)));
-    el.querySelectorAll('[data-dl-open]').forEach((b) => b.addEventListener('click', () => { closePopups(); api.openDownload?.(b.dataset.dlOpen); }));
-    el.querySelectorAll('[data-dl-show]').forEach((b) => b.addEventListener('click', (e) => { e.stopPropagation(); closePopups(); api.showDownload?.(b.dataset.dlShow); }));
-    el.querySelectorAll('[data-dl-retry]').forEach((b) => b.addEventListener('click', () => { closePopups(); api.retryDownload?.(b.dataset.dlRetry); }));
-    el.querySelectorAll('[data-nav]').forEach((b) => b.addEventListener('click', () => { closePopups(); openInternalTab(b.dataset.nav); }));
+    el.querySelector('#dl-clear-btn')?.addEventListener('click', () => { clearUnseenDownloads(); api.clearCompletedDownloads?.().then(() => renderDownloadsBubble(el)); });
+    el.querySelectorAll('[data-dl-open]').forEach((b) => b.addEventListener('click', () => { clearUnseenDownloads(); closePopups(); api.openDownload?.(b.dataset.dlOpen); }));
+    el.querySelectorAll('[data-dl-show]').forEach((b) => b.addEventListener('click', (e) => { e.stopPropagation(); clearUnseenDownloads(); closePopups(); api.showDownload?.(b.dataset.dlShow); }));
+    el.querySelectorAll('[data-dl-retry]').forEach((b) => b.addEventListener('click', () => { clearUnseenDownloads(); closePopups(); api.retryDownload?.(b.dataset.dlRetry); }));
+    el.querySelectorAll('[data-nav]').forEach((b) => b.addEventListener('click', () => { clearUnseenDownloads(); closePopups(); openInternalTab(b.dataset.nav); }));
   }
 
   function renderMediaBubble(el) {
@@ -4286,12 +4452,19 @@
     } else {
       renderHorizontalStrip($('tabstrip-scroll'));
     }
+    const nextMax = Boolean(state && state.maximized);
+    const nextFs = Boolean(state && state.fullscreen);
+    const windowGeometryChanged = (lastWindowMaximized !== null && nextMax !== lastWindowMaximized) || (lastWindowFullscreen !== null && nextFs !== lastWindowFullscreen);
+    lastWindowMaximized = nextMax;
+    lastWindowFullscreen = nextFs;
+    if (windowGeometryChanged) lastViewportKey = '';
     renderLocationBar();
+    syncDownloadIndicator();
     renderBookmarksBar();
     renderContentsArea();
     syncAtmosphereExperience();
     updateAmbientPageGlow();
-    if (wasStealth && !isStealth) {
+    if ((wasStealth && !isStealth) || windowGeometryChanged) {
       reportElectronViewport(true);
       requestAnimationFrame(() => reportElectronViewport(true));
     }
@@ -4404,7 +4577,7 @@
     $('btn-extensions').addEventListener('click', (e) => { e.stopPropagation(); openBubble('extensions-bubble', e.currentTarget, renderExtensionsBubble); updateZenRevealLocks(); });
     $('btn-ublock').addEventListener('click', (e) => { e.stopPropagation(); openBubble('ublock-bubble', e.currentTarget, renderUblockBubble); updateZenRevealLocks(); });
     $('btn-tab-search').addEventListener('click', (e) => { e.stopPropagation(); openBubble('tab-search-bubble', e.currentTarget, renderTabSearchBubble); updateZenRevealLocks(); });
-    $('btn-downloads').addEventListener('click', (e) => { e.stopPropagation(); openBubble('downloads-bubble', e.currentTarget, renderDownloadsBubble); updateZenRevealLocks(); });
+    $('btn-downloads').addEventListener('click', (e) => { e.stopPropagation(); clearUnseenDownloads(); openBubble('downloads-bubble', e.currentTarget, renderDownloadsBubble); updateZenRevealLocks(); });
     $('btn-media').addEventListener('click', (e) => { e.stopPropagation(); openBubble('media-bubble', e.currentTarget, renderMediaBubble); updateZenRevealLocks(); });
     $('btn-route')?.addEventListener('click', (e) => { e.stopPropagation(); openBubble('route-menu', e.currentTarget, renderRouteMenu); updateZenRevealLocks(); });
     darkMedia?.addEventListener?.('change', () => { lastDomStateSig = ''; if (appState) applyStateToDom(); });
@@ -4413,58 +4586,107 @@
     $('side-panel-select').addEventListener('change', (e) => api.setSidePanel(true, e.target.value));
 
     // Draggable Side Panel Resize Handle (left vs right docking per side-panel.patch)
+    const bindResizeDrag = (handleEl, { onStart, onDrag, onEnd }) => {
+      if (!handleEl) return;
+      let active = false;
+      let pointerId = null;
+      const start = (e) => {
+        if (e.button !== undefined && e.button !== 0) return;
+        if (active) return;
+        if (onStart && onStart(e) === false) return;
+        active = true;
+        e.preventDefault();
+        e.stopPropagation();
+        if (typeof e.pointerId === 'number') {
+          pointerId = e.pointerId;
+          try { handleEl.setPointerCapture?.(pointerId); } catch {}
+        }
+        window.addEventListener('pointermove', move);
+        window.addEventListener('mousemove', move);
+        window.addEventListener('pointerup', end);
+        window.addEventListener('pointercancel', end);
+        window.addEventListener('mouseup', end);
+        window.addEventListener('blur', end);
+      };
+      const move = (ev) => {
+        if (!active) return;
+        onDrag(ev);
+      };
+      const end = () => {
+        if (!active) return;
+        active = false;
+        if (pointerId !== null) {
+          try { if (handleEl.hasPointerCapture?.(pointerId)) handleEl.releasePointerCapture(pointerId); } catch {}
+          pointerId = null;
+        }
+        window.removeEventListener('pointermove', move);
+        window.removeEventListener('mousemove', move);
+        window.removeEventListener('pointerup', end);
+        window.removeEventListener('pointercancel', end);
+        window.removeEventListener('mouseup', end);
+        window.removeEventListener('blur', end);
+        onEnd?.();
+      };
+      handleEl.addEventListener('pointerdown', start);
+      handleEl.addEventListener('mousedown', start);
+    };
+
     const resizeEl = $('side-panel-resize');
-    resizeEl.addEventListener('mousedown', (e) => {
-      e.preventDefault();
-      const startX = e.clientX;
-      const startW = $('side-panel').getBoundingClientRect().width;
-      const isLeft = getAppearance().sidePanelRight === false;
-      const maxW = Math.max(220, Math.min(520, window.innerWidth - 200));
-      const onMove = (ev) => {
-        const delta = isLeft ? (ev.clientX - startX) : (startX - ev.clientX);
-        const nextW = Math.max(220, Math.min(maxW, startW + delta));
+    let spStartX = 0, spStartW = 0, spIsLeft = false, spMaxW = 520;
+    bindResizeDrag(resizeEl, {
+      onStart: (e) => {
+        spStartX = e.clientX;
+        spStartW = $('side-panel').getBoundingClientRect().width;
+        spIsLeft = getAppearance().sidePanelRight === false;
+        spMaxW = Math.max(220, Math.min(520, window.innerWidth - 200));
+      },
+      onDrag: (ev) => {
+        const delta = spIsLeft ? (ev.clientX - spStartX) : (spStartX - ev.clientX);
+        const nextW = Math.max(220, Math.min(spMaxW, spStartW + delta));
         root.style.setProperty('--h-side-panel-w', `${Math.round(nextW)}px`);
-      };
-      const onUp = () => {
-        window.removeEventListener('mousemove', onMove);
-        window.removeEventListener('mouseup', onUp);
         updateLocationBarGeometry();
-      };
-      window.addEventListener('mousemove', onMove);
-      window.addEventListener('mouseup', onUp);
+        reportElectronViewport(true);
+      },
+      onEnd: () => {
+        updateLocationBarGeometry();
+        reportElectronViewport(true);
+        requestAnimationFrame(() => reportElectronViewport(true));
+      },
     });
 
     // Draggable Vertical Sidebar Resize Handle (160px..400px in --h-vtab-w)
     const vSidebar = $('vertical-sidebar');
-    $('vertical-resize').addEventListener('mousedown', (e) => {
-      e.preventDefault();
-      e.stopPropagation();
-      const startX = e.clientX;
-      const startW = vSidebar.getBoundingClientRect().width;
-      const rightSide = getAppearance().verticalSide === 'right';
-      vSidebar.classList.add('is-resizing');
-      root.classList.add('is-vtab-resizing');
-      const onMove = (ev) => {
-        const delta = rightSide ? (startX - ev.clientX) : (ev.clientX - startX);
-        const nextW = Math.max(160, Math.min(400, Math.round(startW + delta)));
+    const vResizeEl = $('vertical-resize');
+    let vtStartX = 0, vtStartW = 0, vtRightSide = false;
+    bindResizeDrag(vResizeEl, {
+      onStart: (e) => {
+        vtStartX = e.clientX;
+        vtStartW = vSidebar.getBoundingClientRect().width;
+        vtRightSide = getAppearance().verticalSide === 'right';
+        vSidebar.classList.add('is-resizing');
+        root.classList.add('is-vtab-resizing');
+      },
+      onDrag: (ev) => {
+        const delta = vtRightSide ? (vtStartX - ev.clientX) : (ev.clientX - vtStartX);
+        const nextW = Math.max(160, Math.min(400, Math.round(vtStartW + delta)));
         customVtabWidth = nextW;
         root.style.setProperty('--h-vtab-w', `${nextW}px`);
         if (getAppearance().verticalCollapsed) {
           root.classList.add('is-vertical-hover-expanded');
         }
         updateLocationBarGeometry();
-      };
-      const onUp = () => {
+        reportElectronViewport(true);
+      },
+      onEnd: () => {
         vSidebar.classList.remove('is-resizing');
         root.classList.remove('is-vtab-resizing');
         if (customVtabWidth >= 160 && customVtabWidth <= 400) {
           try { localStorage.setItem('helium_vtab_w', String(customVtabWidth)); } catch {}
         }
-        window.removeEventListener('mousemove', onMove);
-        window.removeEventListener('mouseup', onUp);
-      };
-      window.addEventListener('mousemove', onMove);
-      window.addEventListener('mouseup', onUp);
+        updateLocationBarGeometry();
+        reportElectronViewport(true);
+        requestAnimationFrame(() => reportElectronViewport(true));
+      },
     });
 
     // Split View pane activation, per-pane top-right X buttons, resizer drag, and drop targets
@@ -4988,16 +5210,20 @@
       vTabList.addEventListener(evName, (e) => finishVerticalDrag(e));
     }
     window.addEventListener('blur', () => finishVerticalDrag({ type: 'cancel' }));
-    $('split-resizer').addEventListener('mousedown', (e) => {
-      if (e.button !== 0) return;
-      e.preventDefault();
-      const split = getSplitState();
-      if (!split) return;
-      const frameRect = $('contents-frame').getBoundingClientRect();
-      const isVert = Boolean(split.vertical);
-      const total = isVert ? frameRect.height : frameRect.width;
-      if (total <= 20) return;
-      const onMove = (ev) => {
+    let splitDragCtx = null;
+    bindResizeDrag($('split-resizer'), {
+      onStart: () => {
+        const split = getSplitState();
+        if (!split) return false;
+        const frameRect = $('contents-frame').getBoundingClientRect();
+        const isVert = Boolean(split.vertical);
+        const total = isVert ? frameRect.height : frameRect.width;
+        if (total <= 20) return false;
+        splitDragCtx = { split, frameRect, isVert, total };
+      },
+      onDrag: (ev) => {
+        if (!splitDragCtx) return;
+        const { split, frameRect, isVert, total } = splitDragCtx;
         const pos = isVert ? (ev.clientY - frameRect.top) : (ev.clientX - frameRect.left);
         let ratio = pos / total;
         if (Math.abs(pos - total / 2) <= 15) ratio = 0.5;
@@ -5005,14 +5231,15 @@
         split.ratio = ratio;
         $('split-pane-start').style.flex = `${ratio} 1 0`;
         $('split-pane-end').style.flex = `${1 - ratio} 1 0`;
-      };
-      const onUp = () => {
-        window.removeEventListener('mousemove', onMove);
-        window.removeEventListener('mouseup', onUp);
+        reportElectronViewport(true);
+      },
+      onEnd: () => {
+        if (!splitDragCtx) return;
+        const { split } = splitDragCtx;
+        splitDragCtx = null;
         setSplitViewState(split.leftTabId, split.rightTabId, split.ratio, split.vertical);
-      };
-      window.addEventListener('mousemove', onMove);
-      window.addEventListener('mouseup', onUp);
+        reportElectronViewport(true);
+      },
     });
     $('split-resizer').addEventListener('contextmenu', (e) => {
       e.preventDefault();
@@ -5312,9 +5539,21 @@
           void vSidebar.offsetWidth;
           root.classList.remove('is-vtab-resizing');
         }
-        reportElectronViewport();
+        reportElectronViewport(true);
       }
     });
+    $('main-area')?.addEventListener('transitionend', () => reportElectronViewport(true));
+    $('top-container')?.addEventListener('transitionend', () => reportElectronViewport(true));
+    if (typeof ResizeObserver === 'function') {
+      const vpResizeObserver = new ResizeObserver(() => {
+        updateLocationBarGeometry();
+        reportElectronViewport();
+      });
+      for (const id of ['viewport', 'viewport-secondary', 'contents-frame', 'main-area', 'top-container']) {
+        const el = $(id);
+        if (el) vpResizeObserver.observe(el);
+      }
+    }
 
     document.addEventListener('click', (e) => {
       if (!e.target.closest('.h-menu') && !e.target.closest('.h-bubble') && !e.target.closest('#btn-app-menu') && !e.target.closest('#btn-profile') && !e.target.closest('#btn-page-info') && !e.target.closest('#btn-bookmark-star') && !e.target.closest('#btn-extensions') && !e.target.closest('#btn-ublock') && !e.target.closest('#btn-tab-search') && !e.target.closest('#btn-split-view') && !e.target.closest('#btn-downloads') && !e.target.closest('#btn-media') && !e.target.closest('#btn-route')) {
@@ -5400,7 +5639,13 @@
     $('viewport').addEventListener('scroll', scheduleAmbientGlowFromScroll, { passive: true });
     $('viewport-secondary').addEventListener('scroll', scheduleAmbientGlowFromScroll, { passive: true });
     document.addEventListener('visibilitychange', () => syncAtmosphereExperience());
-    window.addEventListener('resize', () => { updateZenSideTopVar(); updateLocationBarGeometry(); syncAtmosphereExperience(); reportElectronViewport(); });
+    window.addEventListener('resize', () => {
+      updateZenSideTopVar();
+      updateLocationBarGeometry();
+      syncAtmosphereExperience();
+      reportElectronViewport(true);
+      requestAnimationFrame(() => reportElectronViewport(true));
+    });
     if (api.onState) api.onState(render);
     if (api.onFocusAddress) api.onFocusAddress(() => { openZenTop(); locInput.focus(); });
     if (api.onFindShortcut) api.onFindShortcut(openFind);

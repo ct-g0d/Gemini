@@ -234,7 +234,10 @@ class TabController {
     const next = { x: Math.max(0, Math.round(rect.x)), y: Math.max(0, Math.round(rect.y)), width: Math.max(1, Math.round(rect.width)), height: Math.max(1, Math.round(rect.height)) };
     const p = tab.lastViewBounds;
     if (!force && p && p.x === next.x && p.y === next.y && p.width === next.width && p.height === next.height) return;
-    try { tab.view.setBounds(next); tab.lastViewBounds = next; } catch {}
+    try {
+      tab.view.setBounds(next);
+      tab.lastViewBounds = next;
+    } catch {}
   }
 
   updateViewBounds(force = false) {
@@ -345,19 +348,37 @@ class TabController {
       if (/^file:\/\//i.test(url) && (tab.errorPage || /^file:\/\//i.test(tab.url || ''))) return;
       e?.preventDefault?.();
     });
-    bind('did-change-load-progress', (_e, p) => {
+    bind('did-start-navigation', (e, url, isInPlace, isMainFrame) => {
       if (tab.destroyed) return;
-      tab.loadProgress = Math.max(0, Math.min(1, Number(p) || 0));
-      this.notifyMetadata(32);
+      const mainFrame = typeof e?.isMainFrame === 'boolean' ? e.isMainFrame : isMainFrame !== false;
+      const sameDoc = typeof e?.isSameDocument === 'boolean' ? e.isSameDocument : Boolean(isInPlace);
+      if (!mainFrame || sameDoc || !url || isErrorDataUrl(url)) return;
+      tab._mainFrameLoading = true;
+      if (!tab.loading) {
+        Object.assign(tab, { loading: true, loadProgress: 0.12, failed: false, crashed: false, errorPage: false, faviconResolved: false, loadError: null });
+        if (Number.isInteger(wc.id)) this.blockedByWcId.set(wc.id, 0);
+        this.notify();
+      }
+    });
+    bind('did-change-load-progress', (_e, p) => {
+      if (tab.destroyed || !tab._mainFrameLoading || !tab.loading) return;
+      const nextP = Math.max(tab.loadProgress || 0.12, Math.max(0, Math.min(0.95, Number(p) || 0)));
+      if (nextP > (tab.loadProgress || 0) + 0.005) {
+        tab.loadProgress = nextP;
+        this.notifyMetadata(32);
+      }
     });
     bind('did-start-loading', () => {
-      if (tab.destroyed) return;
-      Object.assign(tab, { loading: true, loadProgress: 0.12, failed: false, crashed: false, errorPage: false, faviconResolved: false, loadError: null });
-      if (Number.isInteger(wc.id)) this.blockedByWcId.set(wc.id, 0);
-      this.notify();
+      if (tab.destroyed || !tab._mainFrameLoading) return;
+      if (!tab.loading) {
+        Object.assign(tab, { loading: true, loadProgress: Math.max(tab.loadProgress || 0, 0.12), failed: false, crashed: false, errorPage: false, faviconResolved: false, loadError: null });
+        if (Number.isInteger(wc.id)) this.blockedByWcId.set(wc.id, 0);
+        this.notify();
+      }
     });
     bind('did-stop-loading', () => {
       if (tab.destroyed) return;
+      tab._mainFrameLoading = false;
       tab.loading = false; tab.loadProgress = 1; syncNav();
       const needFav = !tab.faviconResolved;
       const needTitle = isRawUrlTitle(tab.title, tab.url);
@@ -394,7 +415,8 @@ class TabController {
     });
     bind('did-navigate', (_e, url) => {
       if (tab.destroyed || isErrorDataUrl(url)) return;
-      tab.loadProgress = 0.65; tab.errorPage = false;
+      if (tab._mainFrameLoading || tab.loading) tab.loadProgress = Math.max(tab.loadProgress || 0, 0.65);
+      tab.errorPage = false;
       try { const prevHost = new URL(tab.url).host, nextHost = new URL(url).host; if (prevHost !== nextHost) { tab.favicon = ''; tab.faviconResolved = false; } } catch {}
       syncNav(url);
       this.autoSaveTabState(tab);
@@ -459,13 +481,13 @@ class TabController {
     });
     bind('did-fail-load', (_e, code, desc, url, main) => {
       if (tab.destroyed || main === false || code === -3) return;
-      Object.assign(tab, { loading: false, failed: true, errorPage: true, loadError: { code: String(code), description: desc || 'Load failed' } });
+      Object.assign(tab, { _mainFrameLoading: false, loading: false, loadProgress: 1, failed: true, errorPage: true, loadError: { code: String(code), description: desc || 'Load failed' } });
       loadUrlSafe(wc, `data:text/html;charset=utf-8,${encodeURIComponent(buildErrorPageHtml({ url: url || tab.url, code: String(code), description: desc }))}`);
       this.notify();
     });
     bind('render-process-gone', (_e, d = {}) => {
       if (tab.destroyed) return;
-      Object.assign(tab, { loading: false, crashed: true, unresponsive: false, loadError: { code: 'RENDERER_GONE', description: d.reason || 'crashed', reason: d.reason || 'crashed' } });
+      Object.assign(tab, { _mainFrameLoading: false, loading: false, crashed: true, unresponsive: false, loadError: { code: 'RENDERER_GONE', description: d.reason || 'crashed', reason: d.reason || 'crashed' } });
       if (tab.watchdogTimer) { clearTimeout(tab.watchdogTimer); tab.watchdogTimer = null; }
       const now = Date.now();
       if (this._activeTabId === tab.id && (tab.crashCount || 0) < 2 && (!tab.lastCrashAt || now - tab.lastCrashAt > 8000)) {
@@ -539,7 +561,7 @@ class TabController {
       if (entries?.length && typeof nh?.restore === 'function') {
         const idx = Number.isInteger(saved?.navigationHistory?.index) ? saved.navigationHistory.index : entries.length - 1;
         try { Promise.resolve(nh.restore({ entries, index: idx })).catch(() => {}); } catch {}
-      } else if (savedUrl && isHttpUrl(savedUrl)) { tab.loading = true; loadUrlSafe(tab.view.webContents, savedUrl); }
+      } else if (savedUrl && isHttpUrl(savedUrl)) { tab._mainFrameLoading = true; tab.loading = true; tab.loadProgress = 0.12; loadUrlSafe(tab.view.webContents, savedUrl); }
       else loadUrlSafe(tab.view.webContents, `data:text/html;charset=utf-8,${encodeURIComponent(buildErrorPageHtml({ url: savedUrl, code: 'RENDERER_GONE', crashed: true }))}`);
       if (this._activeTabId === tab.id && !this.viewsSuppressed) { this.bringViewToFront(tab); this.updateViewBounds(true); safeCall(tab.view, 'setVisible', true); }
     }
@@ -616,7 +638,9 @@ class TabController {
     if (!targetUrl || tab.localPage) { tab.viewState = 'parked'; return true; }
     this.ensureTabView(tab);
     if (tab.view) {
+      tab._mainFrameLoading = true;
       tab.loading = true;
+      tab.loadProgress = 0.12;
       const nh = navHistory(tab.view.webContents);
       if (snap?.entries && typeof nh?.restore === 'function') {
         try { Promise.resolve(nh.restore({ entries: snap.entries, index: snap.index })).catch(() => loadUrlSafe(tab.view.webContents, targetUrl)); } catch {}
@@ -637,7 +661,8 @@ class TabController {
     const tab = {
       id, url, title: options.title || displayTitleForUrl(url || route?.url || ''), favicon: options.favicon || '',
       pinned: Boolean(options.pinned), muted: Boolean(options.muted), audible: false, mediaPlaying: false,
-      loading: !localPage && !lazy && Boolean(url), loadProgress: 0, crashed: false, failed: false,
+      _mainFrameLoading: !localPage && !lazy && Boolean(url),
+      loading: !localPage && !lazy && Boolean(url), loadProgress: !localPage && !lazy && Boolean(url) ? 0.12 : 0, crashed: false, failed: false,
       unresponsive: false, unresponsiveSince: null, loadError: null, canGoBack: false, canGoForward: false,
       zoomFactor: Number(options.zoomFactor) || 1, groupId: options.groupId || null, containerId: options.containerId || null,
       localPage, localSection, localUrl: route?.url || '', view: null, viewAttached: false,
@@ -755,12 +780,12 @@ class TabController {
     const normalized = rawInput ? this.normalizeUrl(rawInput) : '';
     const route = localPageRouteForUrl(normalized) || (!normalized ? localPageRouteForUrl('gemini://home') : null);
     if (route) {
-      Object.assign(tab, { localPage: route.page, localSection: route.section || null, localUrl: route.url, url: route.page === 'home' ? '' : route.url, title: displayTitleForLocalPage(route.page), loading: false, failed: false, crashed: false });
+      Object.assign(tab, { localPage: route.page, localSection: route.section || null, localUrl: route.url, url: route.page === 'home' ? '' : route.url, title: displayTitleForLocalPage(route.page), _mainFrameLoading: false, loading: false, loadProgress: 1, failed: false, crashed: false });
       this.visiblePage = route.page; this.syncVisibleViews();
       if (!this.viewsSuppressed) this.onFocusShell();
       this.notify(); return true;
     }
-    Object.assign(tab, { localPage: null, localSection: null, localUrl: '', url: normalized, title: displayTitleForUrl(normalized), loading: true, loadProgress: 0.1, failed: false, crashed: false });
+    Object.assign(tab, { localPage: null, localSection: null, localUrl: '', url: normalized, title: displayTitleForUrl(normalized), _mainFrameLoading: true, loading: true, loadProgress: 0.12, failed: false, crashed: false });
     this.visiblePage = 'browser'; this.ensureTabView(tab); this.setBackgroundThrottling(tab, false); this.syncVisibleViews();
     if (tab.view) { loadUrlSafe(tab.view.webContents, normalized); if (!this.viewsSuppressed && !this.overlayVisible) this.onFocusRemote(tab); }
     this.notify(); return true;
@@ -786,8 +811,9 @@ class TabController {
     if (tab.crashed || tab.failed || !tab.view) {
       tab.crashed = false; tab.failed = false; this.ensureTabView(tab);
       if (!tab.url || !tab.view) return false;
-      tab.loading = true; loadUrlSafe(tab.view.webContents, tab.url); this.syncVisibleViews(); this.notify(); return true;
+      tab._mainFrameLoading = true; tab.loading = true; tab.loadProgress = 0.12; loadUrlSafe(tab.view.webContents, tab.url); this.syncVisibleViews(); this.notify(); return true;
     }
+    tab._mainFrameLoading = true; tab.loading = true; tab.loadProgress = 0.12;
     const wc = tab.view.webContents, cur = safeCall(wc, 'getURL') || '', wasLive = tab.viewAttached && tab.viewState === 'live';
     if ((tab.errorPage || !cur || cur === 'about:blank' || isErrorDataUrl(cur)) && tab.url) { tab.errorPage = false; loadUrlSafe(wc, tab.url); }
     else if (hard && typeof wc.reloadIgnoringCache === 'function') wc.reloadIgnoringCache();
@@ -796,10 +822,16 @@ class TabController {
       this.bringViewToFront(tab); this.updateViewBounds(true); safeCall(tab.view, 'setVisible', true);
       if (wasLive) safeCall(wc, 'invalidate');
     }
+    this.notify();
     return true;
   }
 
-  stop() { safeCall(this.getActive()?.view?.webContents, 'stop'); return true; }
+  stop() {
+    const tab = this.getActive();
+    safeCall(tab?.view?.webContents, 'stop');
+    if (tab) { tab._mainFrameLoading = false; tab.loading = false; tab.loadProgress = 1; this.notify(); }
+    return true;
+  }
   print() { safeCall(this.getActive()?.view?.webContents, 'print'); return true; }
   openDevTools() {
     const wc = this.getActive()?.view?.webContents;
