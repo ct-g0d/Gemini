@@ -7,10 +7,7 @@ const CERT_MESSAGE_BY_ERROR = new Map([
   ['ERR_SSL_PINNED_KEY_NOT_IN_CERT_CHAIN', '证书未通过固定公钥校验'],
 ]);
 
-function describeCertError(error) {
-  if (typeof error !== 'string' || !error) return '证书校验失败';
-  return CERT_MESSAGE_BY_ERROR.get(error) || error;
-}
+const describeCertError = (error) => (typeof error === 'string' && error ? CERT_MESSAGE_BY_ERROR.get(error) || error : '证书校验失败');
 
 class CertificateManager {
   constructor({ now = () => Date.now() } = {}) {
@@ -19,38 +16,21 @@ class CertificateManager {
     this.nextId = 1;
   }
 
-  pendingCount() {
-    return this.pending.size;
-  }
+  pendingCount() { return this.pending.size; }
 
   handleError({ event = null, webContents = null, url = '', error = '', callback = null, owner = null } = {}) {
-    try {
-      event?.preventDefault?.();
-    } catch {
-      // preventDefault is best effort; denial below still applies.
-    }
+    try { event?.preventDefault?.(); } catch {}
     if (typeof callback !== 'function') return null;
-    if (!owner || owner.closed) {
-      try {
-        callback(false);
-      } catch {
-        // Denial is best effort.
-      }
-      return null;
-    }
-    const id = `cert-${this.nextId}`;
-    this.nextId += 1;
+    if (!owner || owner.closed) { try { callback(false); } catch {} return null; }
+    const id = `cert-${this.nextId++}`;
     const record = { id, callback, webContents, url: String(url || ''), at: this.now() };
     this.pending.set(id, record);
-    try {
-      webContents?.once?.('destroyed', () => this.deny(id));
-    } catch {
-      // A destroyed opener denies through the explicit path below.
-    }
+    try { webContents?.once?.('destroyed', () => this.deny(id)); } catch {}
     let shown = null;
     try {
       shown = owner.overlay?.show?.({
         surfaceType: 'sheet',
+        invokingWebContents: webContents,
         payload: {
           label: '证书',
           title: '此网站的证书有问题',
@@ -62,33 +42,23 @@ class CertificateManager {
             { label: '继续前往（不安全）', action: 'cert-allow', payload: { id }, icon: 'shield' },
           ],
         },
-        invokingWebContents: webContents,
       });
-    } catch {
-      shown = null;
-    }
-    if (!shown) {
-      this.deny(id);
-      return null;
-    }
-    return id;
+    } catch { shown = null; }
+    if (shown) return id;
+    this.deny(id);
+    return null;
   }
 
   decide(id, allow) {
     const record = typeof id === 'string' ? this.pending.get(id) : null;
     if (!record) return false;
     this.pending.delete(id);
-    try {
-      record.callback(allow === true);
-    } catch {
-      // The request may already be gone; denial was already recorded.
-    }
+    try { record.callback(allow === true); } catch {}
     return true;
   }
 
-  deny(id) {
-    return this.decide(id, false);
-  }
+  allow(id) { return this.decide(id, true); }
+  deny(id) { return this.decide(id, false); }
 }
 
 module.exports = { CERT_MESSAGE_BY_ERROR, CertificateManager, describeCertError };

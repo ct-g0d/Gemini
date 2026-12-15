@@ -1,69 +1,192 @@
 <!doctype html>
-<html lang="zh-CN">
+<html lang="en" data-theme="light" data-accent="grayscale" data-atmosphere="off" data-density="default" data-layout="vertical" data-rounded-frame="true" data-centered-bar="true" data-minimal-url="true" data-show-progress="true" data-show-home="true" data-show-zoom="true" data-zen="false" data-zen-sidebar-pinned="false" data-zen-top-pinned="false" data-vertical-side="left" data-bookmarks="false" data-dynamic-tabs="true">
 <head>
   <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self'; img-src 'self' https: http: data: chrome-extension: file:; script-src 'self'; connect-src 'none'">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' https: http: data: chrome-extension: file:; script-src 'self'; connect-src 'none'">
   <title>ChatGPT</title>
   <link rel="stylesheet" href="styles.css">
   <script src="app.js" defer></script>
 </head>
 <body>
-  <div id="stealth-bar" class="stealth-bar" aria-label="ChatGPT 标题栏" hidden>
-    <div class="stealth-title"><img class="stealth-app-icon" src="../assets/chatgpt.ico" width="16" height="16" alt=""><span>ChatGPT</span></div>
+  <!-- ChatGPT 32px Stealth Cover Top Bar -->
+  <div id="stealth-bar" class="stealth-bar" aria-label="ChatGPT" hidden>
+    <div class="stealth-title">
+      <img class="stealth-app-icon" src="../assets/chatgpt.ico" width="16" height="16" alt="">
+      <span>ChatGPT</span>
+    </div>
     <div class="window-controls stealth-controls">
-      <button class="win-btn minimize" id="stealth-minimize" aria-label="最小化到托盘" title="最小化到托盘"><svg class="icon win-icon" viewBox="0 0 10 10" aria-hidden="true"><path d="M1 5h8" fill="none" stroke="currentColor" stroke-width="1" shape-rendering="crispEdges"/></svg></button>
-      <button class="win-btn maximize" id="stealth-maximize" aria-label="最大化" title="最大化"><svg class="icon win-icon win-icon-max" viewBox="0 0 10 10" aria-hidden="true"><rect x="1.5" y="1.5" width="7" height="7" fill="none" stroke="currentColor" stroke-width="1" shape-rendering="crispEdges"/></svg><svg class="icon win-icon win-icon-restore" viewBox="0 0 10 10" aria-hidden="true"><path d="M2.5 3.5h5v5h-5z M3.5 3.5V1.5h5v5H7.5" fill="none" stroke="currentColor" stroke-width="1" shape-rendering="crispEdges"/></svg></button>
-      <button class="win-btn close" id="stealth-close" aria-label="最小化到托盘" title="最小化到托盘"><svg class="icon win-icon" viewBox="0 0 10 10" aria-hidden="true"><path d="M1.5 1.5l7 7M8.5 1.5l-7 7" fill="none" stroke="currentColor" stroke-width="1.1"/></svg></button>
+      <button class="h-win-btn" id="stealth-minimize" data-win="minimize" type="button" title="Minimize" aria-label="Minimize"><svg viewBox="0 0 10 10" fill="currentColor"><path d="M0 4.5h10v1H0z"/></svg></button>
+      <button class="h-win-btn" id="stealth-maximize" data-win="maximize" type="button" title="Maximize" aria-label="Maximize"><svg viewBox="0 0 10 10" fill="currentColor"><path d="M1 1v8h8V1H1Zm1 1h6v6H2V2Z"/></svg></button>
+      <button class="h-win-btn h-win-btn--close" id="stealth-close" data-win="close" type="button" title="Close" aria-label="Close"><svg viewBox="0 0 10 10" fill="currentColor"><path d="m1.2 1.9 3.1 3.1-3.1 3.1.7.7L5 5.7l3.1 3.1.7-.7L5.7 5l3.1-3.1-.7-.7L5 4.3 1.9 1.2l-.7.7Z"/></svg></button>
     </div>
   </div>
-  <header>
-    <div class="titlebar">
-      <button class="tool tab-search" id="tab-search" aria-label="搜索标签页" title="搜索标签页"><i class="icon down"></i></button>
-      <div id="tabs" role="tablist" aria-label="标签页"></div>
-      <button class="tool add-tab" id="add-tab" aria-label="添加标签页" title="新建标签页 (Ctrl+T)"><i class="icon add"></i></button>
-      <div class="window-drag"></div>
-      <div class="window-controls" aria-label="窗口控制">
-        <button class="win-btn minimize" id="minimize-window" aria-label="最小化到托盘" title="最小化到托盘"><svg class="icon win-icon" viewBox="0 0 10 10" aria-hidden="true"><path d="M1 5h8" fill="none" stroke="currentColor" stroke-width="1" shape-rendering="crispEdges"/></svg></button>
-        <button class="win-btn maximize" id="fullscreen-window" aria-label="最大化" title="最大化"><svg class="icon win-icon win-icon-max" viewBox="0 0 10 10" aria-hidden="true"><rect x="1.5" y="1.5" width="7" height="7" fill="none" stroke="currentColor" stroke-width="1" shape-rendering="crispEdges"/></svg><svg class="icon win-icon win-icon-restore" viewBox="0 0 10 10" aria-hidden="true"><path d="M2.5 3.5h5v5h-5z M3.5 3.5V1.5h5v5H7.5" fill="none" stroke="currentColor" stroke-width="1" shape-rendering="crispEdges"/></svg></button>
-        <button class="win-btn close" id="close-window" aria-label="最小化到托盘" title="最小化到托盘"><svg class="icon win-icon" viewBox="0 0 10 10" aria-hidden="true"><path d="M1.5 1.5l7 7M8.5 1.5l-7 7" fill="none" stroke="currentColor" stroke-width="1.1"/></svg></button>
+
+  <div id="browser-view" class="h-browser">
+    <div id="zen-top-trigger" class="h-zen-trigger h-zen-trigger--top" aria-hidden="true"></div>
+    <div id="zen-side-trigger" class="h-zen-trigger h-zen-trigger--side" aria-hidden="true"></div>
+
+    <header id="top-container" class="h-top-container">
+      <!-- Horizontal Tab Strip (Classic / Dynamic) -->
+      <div id="tabstrip-region" class="h-tabstrip-region">
+        <div id="tabstrip-scroll" class="h-tabstrip-scroll" role="tablist" aria-label="Tabs"></div>
+        <button id="btn-new-tab-strip" class="h-icon-btn h-new-tab-btn" type="button" title="New tab (Ctrl+T)" aria-label="New tab">
+          <svg viewBox="0 0 24 24" fill="none"><path d="M11 13H6a1 1 0 1 1 0-2h5V6a1 1 0 1 1 2 0v5h5a1 1 0 1 1 0 2h-5v5a1 1 0 1 1-2 0v-5Z" fill="currentColor"/></svg>
+        </button>
+        <div class="h-drag-spacer" aria-hidden="true"></div>
+        <div id="win-controls-tabstrip" class="h-win-controls window-controls" aria-label="Window controls">
+          <button class="h-win-btn" data-win="minimize" type="button" title="Minimize" aria-label="Minimize"><svg viewBox="0 0 10 10" fill="currentColor"><path d="M0 4.5h10v1H0z"/></svg></button>
+          <button class="h-win-btn" data-win="maximize" type="button" title="Maximize" aria-label="Maximize"><svg viewBox="0 0 10 10" fill="currentColor"><path d="M1 1v8h8V1H1Zm1 1h6v6H2V2Z"/></svg></button>
+          <button class="h-win-btn h-win-btn--close" data-win="close" type="button" title="Close" aria-label="Close"><svg viewBox="0 0 10 10" fill="currentColor"><path d="m1.2 1.9 3.1 3.1-3.1 3.1.7.7L5 5.7l3.1 3.1.7-.7L5.7 5l3.1-3.1-.7-.7L5 4.3 1.9 1.2l-.7.7Z"/></svg></button>
+        </div>
       </div>
-    </div>
-    <div class="toolbar" aria-label="浏览器工具栏">
-      <button class="tool" id="back" aria-label="后退" title="后退 (Alt+←)"><i class="icon back"></i></button>
-      <button class="tool" id="forward" aria-label="前进" title="前进 (Alt+→)"><i class="icon forward"></i></button>
-      <button class="tool" id="reload" aria-label="刷新" title="重新加载此网页 (Ctrl+R)"><i class="icon reload"></i></button>
-      <button class="tool" id="home" aria-label="主页" title="主页"><i class="icon home"></i></button>
-      <form class="address" id="address-form">
-        <button type="button" class="tool site-info" id="site-info" aria-label="查看网站信息"><i class="icon tune"></i></button>
-        <input id="omnibox" aria-label="搜索或输入网址" placeholder="在 Google 中搜索，或输入网址" autocomplete="off" spellcheck="false" list="address-suggestions">
-        <datalist id="address-suggestions"></datalist>
-        <button type="button" class="tool favorite" id="favorite" aria-label="为此标签页添加书签" title="为此标签页添加书签 (Ctrl+D)"><i class="icon star"></i></button>
-      </form>
-      <button class="tool route-switch" id="routes" aria-label="连接路由" title="连接路由" aria-haspopup="menu" aria-expanded="false"><i class="icon tune"></i><span class="route-badge" id="route-badge">SYS</span></button>
-      <button class="tool" id="extensions" aria-label="扩展程序" title="扩展程序"><i class="icon extensions"></i></button>
-      <span class="separator"></span>
-      <button class="tool" id="history" aria-label="历史记录" title="历史记录" aria-haspopup="dialog"><i class="icon history"></i></button>
-      <button class="tool" id="downloads" aria-label="下载" title="下载内容"><i class="icon download"></i><svg class="dl-ring" viewBox="0 0 34 34" aria-hidden="true"><circle class="dl-track" cx="17" cy="17" r="13"></circle><circle class="dl-bar" cx="17" cy="17" r="13"></circle></svg><span class="dl-dot" aria-hidden="true"></span></button>
-      <button class="tool" id="profile" aria-label="个人资料" title="个人资料"><i class="icon person"></i></button>
-      <button class="tool" id="menu-button" aria-label="自定义及控制 ChatGPT" title="自定义及控制 ChatGPT" aria-haspopup="menu" aria-expanded="false"><i class="icon more"></i></button>
-    </div>
-    <nav id="bookmark-bar" aria-label="书签栏"></nav>
-    <div id="load-progress" aria-hidden="true"></div>
-  </header>
-  <main>
-    <section id="new-tab" aria-label="新标签页">
-      <nav class="google-links"><a href="https://mail.google.com/">Gmail</a><a href="https://www.google.com/imghp">图片</a><button class="tool" id="google-apps" aria-label="Google 应用"><i class="icon grid"></i></button></nav>
-      <div class="ntp-content">
-        <div class="logo-wrap"><img class="google-logo" src="../assets/google-logo.png" width="272" height="92" alt="Google"></div>
-        <form id="search-form" class="realbox"><i class="icon search"></i><input id="search-input" aria-label="在 Google 中搜索" placeholder="在 Google 中搜索，或输入网址" autocomplete="off"><button class="tool" type="submit" aria-label="搜索"><i class="icon forward"></i></button></form>
-        <div id="shortcuts"></div>
+
+      <!-- Main Helium Toolbar -->
+      <div id="toolbar-view" class="h-toolbar-view">
+        <div class="h-toolbar-left">
+          <button id="btn-vertical-collapse" class="h-icon-btn h-only-vertical" type="button" title="Toggle vertical tabs (Ctrl+S)" aria-label="Toggle vertical tabs">
+            <svg viewBox="0 0 24 24" fill="none"><path d="M3.6 19.4c.4.4.85.6 1.4.6h14c.55 0 1-.2 1.4-.6.4-.4.6-.85.6-1.4V6c0-.55-.2-1-.6-1.4-.4-.4-.85-.6-1.4-.6H5c-.55 0-1 .2-1.4.6-.4.4-.6.85-.6 1.4v12c0 .55.2 1 .6 1.4ZM5 18V6h3v12H5Zm14 0h-9V6h9v12Z" fill="currentColor"/></svg>
+          </button>
+          <button id="btn-back" class="h-icon-btn" type="button" title="Back (Alt+Left)" aria-label="Back" disabled>
+            <svg viewBox="0 0 24 24" fill="none"><path d="m7.82 13 4.9 4.9a1 1 0 0 1-1.4 1.4l-6.6-6.6a1 1 0 0 1 0-1.4l6.6-6.6a1 1 0 1 1 1.4 1.4L7.82 11H19a1 1 0 1 1 0 2H7.82Z" fill="currentColor"/></svg>
+          </button>
+          <button id="btn-forward" class="h-icon-btn" type="button" title="Forward (Alt+Right)" aria-label="Forward" disabled>
+            <svg viewBox="0 0 24 24" fill="none"><path d="M16.18 13H5a1 1 0 1 1 0-2h11.18l-4.9-4.9a1 1 0 1 1 1.4-1.4l6.6 6.6a1 1 0 0 1 0 1.4l-6.6 6.6a1 1 0 1 1-1.4-1.4l4.9-4.9Z" fill="currentColor"/></svg>
+          </button>
+          <button id="btn-reload" class="h-icon-btn" type="button" title="Reload (Ctrl+R)" aria-label="Reload">
+            <svg viewBox="0 0 24 24" fill="none"><path d="M12 20a8 8 0 1 1 6-13.25V5a1 1 0 1 1 2 0v5a1 1 0 0 1-1 1h-5a1 1 0 1 1 0-2h3.2A6 6 0 1 0 17.3 14.8a1 1 0 1 1 1.7 1.05A8 8 0 0 1 12 20Z" fill="currentColor"/></svg>
+          </button>
+          <button id="btn-home" class="h-icon-btn h-only-home" type="button" title="Home" aria-label="Home">
+            <svg viewBox="0 0 24 24" fill="none"><path d="M6 19h3v-5a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v5h3v-9l-6-4.5L6 10v9Zm-2 0v-9a2 2 0 0 1 .8-1.6l6-4.5a2 2 0 0 1 2.4 0l6 4.5a2 2 0 0 1 .8 1.6v9a2 2 0 0 1-2 2h-4a1 1 0 0 1-1-1v-5h-2v5a1 1 0 0 1-1 1H6a2 2 0 0 1-2-2Z" fill="currentColor"/></svg>
+          </button>
+          <button id="btn-split-view" class="h-icon-btn h-split-toolbar-btn" type="button" title="Split view" aria-label="Split view" aria-pressed="false">
+            <svg viewBox="0 0 20 20" fill="none"><path d="M4.5 16A1.5 1.5 0 0 1 3 14.5v-9A1.5 1.5 0 0 1 4.5 4h11A1.5 1.5 0 0 1 17 5.5v9a1.5 1.5 0 0 1-1.5 1.5h-11Zm0-1.5h4.75v-9H4.5v9Zm6.25 0h4.75v-9h-4.75v9Z" fill="currentColor"/></svg>
+          </button>
+          <button id="btn-tab-search" class="h-icon-btn" type="button" title="Search tabs (Ctrl+Shift+A)" aria-label="Search tabs">
+            <svg viewBox="0 0 20 20" fill="none"><path d="M4.5 16A1.5 1.5 0 0 1 3 14.5v-9A1.5 1.5 0 0 1 4.5 4h11A1.5 1.5 0 0 1 17 5.5v9a1.5 1.5 0 0 1-1.5 1.5h-11Zm0-1.5h11v-9h-11v9Zm5.5-2.16a.72.72 0 0 1-.52-.22L6.68 9.32a.68.68 0 0 1 .98-.98L10 10.68l2.34-2.34a.68.68 0 0 1 .98.98l-2.8 2.8a.72.72 0 0 1-.52.22Z" fill="currentColor"/></svg>
+          </button>
+        </div>
+
+        <!-- Centered Location Bar -->
+        <div id="location-slot" class="h-location-slot">
+          <div id="location-bar" class="h-location-bar" role="combobox" aria-expanded="false">
+            <button id="btn-page-info" class="h-loc-chip" type="button" title="View site information" aria-label="Site information">
+              <svg viewBox="0 0 24 24" fill="none"><path d="M5 15.5h6a1 1 0 1 1 0 2H5a1 1 0 1 1 0-2Zm12.7-2.8a3.8 3.8 0 1 0 0 7.6 3.8 3.8 0 0 0 0-7.6Zm0 2a1.8 1.8 0 1 1 0 3.6 1.8 1.8 0 0 1 0-3.6ZM13 6.5h6a1 1 0 1 1 0 2h-6a1 1 0 1 1 0-2ZM6.3 3.7a3.8 3.8 0 1 0 0 7.6 3.8 3.8 0 0 0 0-7.6Zm0 2a1.8 1.8 0 1 1 0 3.6 1.8 1.8 0 0 1 0-3.6Z" fill="currentColor"/></svg>
+            </button>
+            <div class="h-loc-input-wrap">
+              <input id="omnibox-input" class="h-loc-input" type="text" autocomplete="off" spellcheck="false" placeholder="Search or enter web address" aria-label="Address and search bar">
+              <div id="omnibox-display" class="h-loc-display" aria-hidden="true"></div>
+            </div>
+            <button id="btn-zoom-pill" class="h-zoom-pill" type="button" title="Reset page zoom" hidden></button>
+            <button id="btn-bookmark-star" class="h-loc-chip h-loc-star" type="button" title="Bookmark this tab (Ctrl+D)" aria-label="Bookmark this tab">
+              <svg viewBox="0 0 20 20" fill="none"><path d="M7.33 13.9 10 12.31l2.69 1.58-.71-3 2.31-1.98-3.06-.27L10 5.79 8.77 8.65l-3.06.27 2.34 1.98Zm2.67.17-3.42 2.04a.75.75 0 0 1-1.1-.83l.9-3.81-3.02-2.56a.75.75 0 0 1 .42-1.31l3.97-.37 1.56-3.62a.75.75 0 0 1 1.38 0l1.56 3.64 3.96.33a.75.75 0 0 1 .42 1.33l-3 2.56.9 3.81a.75.75 0 0 1-1.1.82L10 14.07Z" fill="currentColor"/></svg>
+            </button>
+            <div id="location-progress" class="h-location-progress" aria-hidden="true"><div class="h-progress-line"></div><div class="h-progress-glow"></div></div>
+          </div>
+          <div id="omnibox-popup" class="h-omnibox-popup" role="listbox" hidden></div>
+        </div>
+
+        <!-- Inline Compact Tabs -->
+        <div id="compact-tabstrip-wrap" class="h-compact-tabstrip-wrap">
+          <div id="compact-tabstrip-scroll" class="h-tabstrip-scroll" role="tablist" aria-label="Tabs"></div>
+          <button id="btn-new-tab-compact" class="h-icon-btn h-new-tab-btn" type="button" title="New tab (Ctrl+T)" aria-label="New tab">
+            <svg viewBox="0 0 24 24" fill="none"><path d="M11 13H6a1 1 0 1 1 0-2h5V6a1 1 0 1 1 2 0v5h5a1 1 0 1 1 0 2h-5v5a1 1 0 1 1-2 0v-5Z" fill="currentColor"/></svg>
+          </button>
+        </div>
+
+        <!-- Right Toolbar Actions -->
+        <div class="h-toolbar-right">
+          <button id="btn-dynamic-new-tab" class="h-icon-btn h-only-dynamic" type="button" title="New tab (Ctrl+T)" aria-label="New tab">
+            <svg viewBox="0 0 24 24" fill="none"><path d="M11 13H6a1 1 0 1 1 0-2h5V6a1 1 0 1 1 2 0v5h5a1 1 0 1 1 0 2h-5v5a1 1 0 1 1-2 0v-5Z" fill="currentColor"/></svg>
+          </button>
+          <button id="btn-downloads" class="h-icon-btn" type="button" title="Downloads (Ctrl+J)" aria-label="Downloads">
+            <svg viewBox="0 0 24 24" fill="none"><path d="M11.3 15.3 7.7 11.7a1 1 0 1 1 1.4-1.4L11 12.15V5a1 1 0 1 1 2 0v7.15l1.9-1.85a1 1 0 1 1 1.4 1.4l-3.6 3.6a1 1 0 0 1-1.4 0ZM6 20a2 2 0 0 1-2-2v-2a1 1 0 1 1 2 0v2h12v-2a1 1 0 1 1 2 0v2a2 2 0 0 1-2 2H6Z" fill="currentColor"/></svg>
+          </button>
+          <button id="btn-ublock" class="h-icon-btn h-ublock-btn" type="button" title="Ad & Tracker Blocker" aria-label="uBlock">
+            <svg viewBox="0 0 16 16" fill="none"><path d="M8 1.4 2.3 3.7v4.1c0 3.45 2.42 6.15 5.7 6.95 3.28-.8 5.7-3.5 5.7-6.95V3.7L8 1.4Z" fill="#800000"/><path d="M4.6 5.9h1.15v3.05c0 .55.28.88.78.88.5 0 .82-.33.82-.9V5.9H8.5v4.8H7.4v-.55c-.3.42-.72.65-1.25.65-.95 0-1.55-.68-1.55-1.82V5.9Zm5.55 4.9c-1.15 0-1.95-.82-1.95-2.05s.8-2.05 1.95-2.05 1.95.83 1.95 2.05-.8 2.05-1.95 2.05Zm0-.98c.55 0 .92-.43.92-1.07s-.37-1.07-.92-1.07-.92.43-.92 1.07.37 1.07.92 1.07Z" fill="#FFF"/></svg>
+          </button>
+          <button id="btn-extensions" class="h-icon-btn" type="button" title="Extensions" aria-label="Extensions">
+            <svg viewBox="0 0 20 20" fill="none"><path d="M4.5 17A1.5 1.5 0 0 1 3 15.5v-2.9a.7.7 0 0 1 .6-.73 2.3 2.3 0 0 0 0-3.74.7.7 0 0 1-.6-.73V4.5A1.5 1.5 0 0 1 4.5 3H8a2 2 0 1 1 4 0h3.5A1.5 1.5 0 0 1 17 4.5V8a2 2 0 1 1 0 4v3.5a1.5 1.5 0 0 1-1.5 1.5h-11Zm0-1.5h11v-11h-11v2.33a3.7 3.7 0 0 1 0 4.34v2.33Z" fill="currentColor"/></svg>
+          </button>
+          <button id="btn-side-panel" class="h-icon-btn" type="button" title="Side panel" aria-label="Side panel">
+            <svg viewBox="0 0 24 24" fill="none"><path d="M20.4 19.4c-.4.4-.85.6-1.4.6H5c-.55 0-1-.2-1.4-.6-.4-.4-.6-.85-.6-1.4V6c0-.55.2-1 .6-1.4.4-.4.85-.6 1.4-.6h14c.55 0 1 .2 1.4.6.4.4.6.85.6 1.4v12c0 .55-.2 1-.6 1.4ZM19 18V6h-3v12h3ZM5 18h9V6H5v12Z" fill="currentColor"/></svg>
+          </button>
+          <button id="btn-profile" class="h-icon-btn" type="button" title="Profile" aria-label="Profile">
+            <svg viewBox="0 0 20 20" fill="none"><path d="M10 18a8 8 0 1 1 0-16 8 8 0 0 1 0 16Zm0-1.5a6.5 6.5 0 0 0 4.02-1.39 7.2 7.2 0 0 0-8.04 0A6.5 6.5 0 0 0 10 16.5Zm-5.06-2.44a8.7 8.7 0 0 1 10.12 0 6.5 6.5 0 1 0-10.12 0ZM10 11.5a3 3 0 1 1 0-6 3 3 0 0 1 0 6Zm0-1.5a1.5 1.5 0 1 0 0-3 1.5 1.5 0 0 0 0 3Z" fill="currentColor"/></svg>
+          </button>
+          <button id="btn-app-menu" class="h-icon-btn" type="button" title="Customize and control" aria-label="Menu">
+            <svg viewBox="0 0 20 20" fill="none"><path d="M10 16a1.5 1.5 0 1 1 0-3 1.5 1.5 0 0 1 0 3Zm0-4.5a1.5 1.5 0 1 1 0-3 1.5 1.5 0 0 1 0 3ZM10 7a1.5 1.5 0 1 1 0-3 1.5 1.5 0 0 1 0 3Z" fill="currentColor"/></svg>
+          </button>
+        </div>
+
+        <div id="win-controls-toolbar" class="h-win-controls h-win-controls--toolbar window-controls" aria-label="Window controls">
+          <button class="h-win-btn" id="minimize-window" data-win="minimize" type="button" title="Minimize" aria-label="Minimize"><svg viewBox="0 0 10 10" fill="currentColor"><path d="M0 4.5h10v1H0z"/></svg></button>
+          <button class="h-win-btn" id="fullscreen-window" data-win="maximize" type="button" title="Maximize" aria-label="Maximize"><svg viewBox="0 0 10 10" fill="currentColor"><path d="M1 1v8h8V1H1Zm1 1h6v6H2V2Z"/></svg></button>
+          <button class="h-win-btn h-win-btn--close" id="close-window" data-win="close" type="button" title="Close" aria-label="Close"><svg viewBox="0 0 10 10" fill="currentColor"><path d="m1.2 1.9 3.1 3.1-3.1 3.1.7.7L5 5.7l3.1 3.1.7-.7L5.7 5l3.1-3.1-.7-.7L5 4.3 1.9 1.2l-.7.7Z"/></svg></button>
+        </div>
       </div>
-      <button class="customize" id="customize"><i class="icon edit"></i>自定义 ChatGPT</button>
-    </section>
-    <section id="library" hidden><div class="library-header"><h1 id="library-title"></h1><input id="library-search" type="search" aria-label="搜索此页面" placeholder="搜索"></div><div class="library-body"><nav id="library-nav"></nav><div id="library-content"></div></div></section>
-  </main>
-  <div id="popup" role="dialog" hidden></div>
-  <output id="error" role="alert" hidden></output>
+
+      <nav id="bookmarks-bar" class="h-bookmarks-bar" aria-label="Bookmarks" hidden></nav>
+    </header>
+
+    <!-- Main Area: Vertical Sidebar + Contents + Side Panel -->
+    <div id="main-area" class="h-main-area">
+      <div id="vtab-edge-trigger" class="h-vtab-edge-trigger" aria-hidden="true"></div>
+      <aside id="vertical-sidebar" class="h-vertical-sidebar" aria-label="Vertical tabs">
+        <div id="vertical-pinned" class="h-vertical-pinned" role="tablist" aria-label="Pinned tabs"></div>
+        <div id="vertical-tabstrip" class="h-vertical-tabstrip" role="tablist" aria-label="Tabs"></div>
+        <button id="btn-vertical-new-tab" class="h-vertical-new-tab" type="button" title="New tab (Ctrl+T)">
+          <svg viewBox="0 0 24 24" fill="none"><path d="M11 13H6a1 1 0 1 1 0-2h5V6a1 1 0 1 1 2 0v5h5a1 1 0 1 1 0 2h-5v5a1 1 0 1 1-2 0v-5Z" fill="currentColor"/></svg>
+          <span>New Tab</span>
+        </button>
+        <div id="vertical-resize" class="h-vertical-resize" title="Drag to resize sidebar"><div class="h-vertical-resize-handle"></div></div>
+      </aside>
+
+      <main id="contents-area" class="h-contents-area">
+        <div id="contents-frame" class="h-contents-frame">
+          <div id="split-pane-start" class="h-split-pane is-active">
+            <button id="btn-split-close-start" class="h-split-pane-close" type="button" title="Remove from split view" aria-label="Remove from split view">×</button>
+            <div id="viewport" class="h-viewport"></div>
+          </div>
+          <div id="split-resizer" class="h-split-resizer" title="Drag to resize panes" hidden><div class="h-split-handle"></div></div>
+          <div id="split-pane-end" class="h-split-pane" hidden>
+            <button id="btn-split-close-end" class="h-split-pane-close" type="button" title="Remove from split view" aria-label="Remove from split view">×</button>
+            <div id="viewport-secondary" class="h-viewport"></div>
+          </div>
+          <div id="split-drop-start" class="h-split-drop h-split-drop--start" aria-hidden="true"><div class="h-split-drop-pill">+ Create split view</div></div>
+          <div id="split-drop-end" class="h-split-drop h-split-drop--end" aria-hidden="true"><div class="h-split-drop-pill">+ Create split view</div></div>
+        </div>
+
+        <div id="find-bar" class="h-find-bar" role="dialog" aria-label="Find in page" hidden>
+          <input id="find-input" class="h-find-input" type="text" placeholder="Find in page" aria-label="Find">
+          <span id="find-count" class="h-find-count">0/0</span>
+          <button id="btn-find-prev" class="h-loc-chip" type="button" title="Previous">▲</button>
+          <button id="btn-find-next" class="h-loc-chip" type="button" title="Next">▼</button>
+          <button id="btn-find-close" class="h-loc-chip" type="button" title="Close">✕</button>
+        </div>
+        <div id="status-toast" class="h-toast" role="status" aria-live="polite" hidden></div>
+      </main>
+
+      <aside id="side-panel" class="h-side-panel" aria-label="Side panel" hidden>
+        <div id="side-panel-resize" class="h-side-panel-resize" title="Drag to resize"><div class="h-side-panel-handle"></div></div>
+        <div class="h-side-panel-surface">
+          <div class="h-side-panel-header">
+            <select id="side-panel-select" class="h-side-panel-select" aria-label="Side panel view">
+              <option value="bookmarks">Bookmarks</option>
+              <option value="history">History</option>
+            </select>
+            <button id="btn-side-panel-close" class="h-loc-chip" type="button" title="Close side panel">✕</button>
+          </div>
+          <div id="side-panel-body" class="h-side-panel-body"></div>
+        </div>
+      </aside>
+    </div>
+
+    <!-- Floating Popups, Menus, Bubbles & Modal -->
+    <div id="popup-layer" class="h-popup-layer" hidden></div>
+    <div id="modal-backdrop" class="h-modal-backdrop" hidden>
+      <div id="modal-dialog" class="h-modal" role="dialog" aria-modal="true"></div>
+    </div>
+  </div>
 </body>
 </html>

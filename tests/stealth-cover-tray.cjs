@@ -196,7 +196,7 @@ async function runUnitTests() {
   assert.equal(controller.stealthCoverView.visible, true, 'stealth cover view visible');
   assert.equal(controller.stealthCoverView.webContents.url, 'https://chatgpt.com/');
   assert.equal(STEALTH_BAR_HEIGHT, 32, 'GPT stealth cover has a 32px top bar');
-  assert.equal(BROWSER_TITLEBAR_HEIGHT, 41, 'browser titlebar overlay height matches 41px tabstrip');
+  assert.equal(BROWSER_TITLEBAR_HEIGHT, 34, 'browser titlebar overlay height matches 34px Helium topbar');
   assert.deepEqual(controller.stealthCoverView.bounds, {
     x: 0,
     y: 32,
@@ -245,10 +245,12 @@ async function runUnitTests() {
   assert.equal(controller.stealthCoverView.visible, false, 'cover view parked hidden (still warm)');
   assert.equal(activeTab.view.visible, true, 'browser tab restored immediately');
   assert.deepEqual(win.titleBarOverlays.at(-1), {
-    color: '#dee1e6',
-    symbolColor: '#1f1f1f',
-    height: 41,
-  }, 'native Windows titleBarOverlay switches to 41px browser tabstrip on unlock');
+    color: '#eceef1',
+    symbolColor: '#181a1d',
+    height: 34,
+  }, 'native Windows titleBarOverlay switches to 34px Helium topbar on unlock');
+  assert.equal(win.contentView.children.includes(controller.stealthCoverView), false, 'stealth cover detached on single unlock');
+  assert.ok(activeTab.view.bounds.y >= 34, 'single unlock clips active view below top bar (never fullscreen y=0)');
   assert.equal(
     activeTab.view.webContents.jsCalls.some((code) => code.includes('__gpt_stealth_blur_veil__')),
     false,
@@ -566,21 +568,32 @@ app.whenReady().then(async () => {
 
   const normalUi = await winCtrl.browserWindow.webContents.executeJavaScript(\`(() => {
     const trafficCount = document.querySelectorAll('.traffic').length;
-    const controls = document.querySelector('.titlebar .window-controls');
+    const controls = document.querySelector('#win-controls-toolbar');
     const controlsRect = controls.getBoundingClientRect();
     const closeDisplay = getComputedStyle(document.querySelector('#close-window')).display;
     const stealthHidden = document.querySelector('#stealth-bar').hidden;
+    const topRect = document.querySelector('#top-container').getBoundingClientRect();
+    const sideRect = document.querySelector('#vertical-sidebar').getBoundingClientRect();
     return {
       trafficCount,
       controlsWidth: Math.round(controlsRect.width),
       rightAligned: controlsRect.right >= window.innerWidth - 2 && controlsRect.left > window.innerWidth / 2,
       closeDisplay,
       stealthHidden,
+      topHeight: Math.round(topRect.height),
+      sideWidth: Math.round(sideRect.width),
     };
   })()\`);
   assert.equal(normalUi.trafficCount, 0, 'macOS traffic-light buttons removed');
   assert.equal(normalUi.rightAligned, true, 'caption control area sits top right');
   assert.ok(normalUi.controlsWidth >= 130, 'caption control area reserves width for native Windows buttons');
+  assert.ok(normalUi.topHeight >= 34, 'Helium top bar visible immediately on first unstealth');
+  assert.ok(normalUi.sideWidth >= 150, 'Helium vertical sidebar visible immediately on first unstealth');
+  const firstUnlockBounds = winCtrl.tabs.getActive().view.getBounds();
+  assert.ok(firstUnlockBounds.y >= 34, 'first Ctrl+Alt unstealth clips remote view below top bar (never fullscreen)');
+  assert.ok(firstUnlockBounds.x >= 150, 'first Ctrl+Alt unstealth preserves vertical sidebar inset');
+  assert.equal(winCtrl.browserWindow.contentView.children.includes(winCtrl.stealthCoverView), false, 'stealth cover detached from contentView on first unstealth');
+  assert.equal(winCtrl.stealthCoverView.getVisible(), false, 'stealth cover hidden on first unstealth');
   if (useNativeTitleBar) {
     assert.equal(normalUi.closeDisplay, 'none', 'browser tabstrip uses Windows native caption buttons instead of custom SVGs');
   }

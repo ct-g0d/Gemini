@@ -1,90 +1,49 @@
+'use strict';
+
 const crypto = require('node:crypto');
+const { clamp } = require('./util.js');
 
 const SAFE_INSET = 8;
 const SURFACE_TYPES = new Set(['menu', 'listbox', 'sheet', 'toast', 'drag-preview', 'placement', 'app-actions', 'permission']);
 const FALLBACK_MESSAGE = 'This overlay could not be displayed. Close it and try again.';
 const CONTEXT_NONCE_TTL_MS = 30_000;
 
-function finite(value, fallback = 0) {
-  return Number.isFinite(Number(value)) ? Number(value) : fallback;
-}
-
-function integer(value, fallback = 0) {
-  return Math.round(finite(value, fallback));
-}
-
-function clamp(value, min, max) {
-  return Math.min(max, Math.max(min, value));
-}
-
-function normalizedRect(value = {}) {
-  return {
-    x: finite(value.x),
-    y: finite(value.y),
-    width: Math.max(0, finite(value.width)),
-    height: Math.max(0, finite(value.height)),
-  };
-}
+const num = (v, f = 0) => (Number.isFinite(Number(v)) ? Number(v) : f);
+const int = (v, f = 0) => Math.round(num(v, f));
+const rectOf = (v = {}) => ({ x: num(v.x), y: num(v.y), width: Math.max(0, num(v.width)), height: Math.max(0, num(v.height)) });
 
 function placeOverlay({ anchor = {}, size = {}, viewport = {}, safeInset = SAFE_INSET } = {}) {
-  const inset = Math.max(0, integer(safeInset, SAFE_INSET));
-  const windowWidth = Math.max(1, integer(viewport.width, 1));
-  const windowHeight = Math.max(1, integer(viewport.height, 1));
-  const maxWidth = Math.max(1, windowWidth - inset * 2);
-  const maxHeight = Math.max(1, windowHeight - inset * 2);
-  const width = clamp(Math.max(1, integer(size.width, 320)), 1, maxWidth);
-  const height = clamp(Math.max(1, integer(size.height, 180)), 1, maxHeight);
-  const target = normalizedRect(anchor);
-  const maxX = Math.max(inset, windowWidth - inset - width);
-  const maxY = Math.max(inset, windowHeight - inset - height);
-  const preferredX = target.x + target.width + width <= windowWidth - inset
-    ? target.x
-    : target.x + target.width - width;
-  const preferredY = target.y + target.height + height <= windowHeight - inset
-    ? target.y + target.height + inset
-    : target.y - height - inset;
+  const inset = Math.max(0, int(safeInset, SAFE_INSET));
+  const vw = Math.max(1, int(viewport.width, 1));
+  const vh = Math.max(1, int(viewport.height, 1));
+  const width = clamp(Math.max(1, int(size.width, 320)), 1, Math.max(1, vw - inset * 2));
+  const height = clamp(Math.max(1, int(size.height, 180)), 1, Math.max(1, vh - inset * 2));
+  const t = rectOf(anchor);
+  const px = t.x + t.width + width <= vw - inset ? t.x : t.x + t.width - width;
+  const py = t.y + t.height + height <= vh - inset ? t.y + t.height + inset : t.y - height - inset;
   return {
-    x: clamp(integer(preferredX, inset), inset, maxX),
-    y: clamp(integer(preferredY, inset), inset, maxY),
+    x: clamp(int(px, inset), inset, Math.max(inset, vw - inset - width)),
+    y: clamp(int(py, inset), inset, Math.max(inset, vh - inset - height)),
     width,
     height,
   };
 }
 
-function fallbackUrl() {
-  const document = `<!doctype html><html lang="en"><head><meta charset="UTF-8"><title>ChatGPT overlay unavailable</title><style>html,body{height:100%;margin:0}body{display:grid;place-items:center;background:#111217;color:#f5f5f7;font:15px system-ui,sans-serif}main{max-width:28rem;padding:24px;text-align:center}</style></head><body><main role="alert">${FALLBACK_MESSAGE}</main></body></html>`;
-  return `data:text/html;charset=utf-8,${encodeURIComponent(document)}`;
-}
-
 class OverlayController {
-  constructor({
-    ownerId,
-    container,
-    createView = null,
-    overlayUrl = null,
-    getViewport = () => ({ width: 1, height: 1 }),
-    onAction = () => {},
-    onDismiss = () => {},
-    onVisibilityChange = () => {},
-    getSurfaceState = () => null,
-    getLocale = () => 'system',
-    onState = () => {},
-    now = () => Date.now(),
-    contextNonceTtlMs = CONTEXT_NONCE_TTL_MS,
-  } = {}) {
-    this.ownerId = ownerId;
-    this.container = container;
-    this.createView = createView;
-    this.overlayUrl = overlayUrl;
-    this.getViewport = getViewport;
-    this.onAction = onAction;
-    this.onDismiss = onDismiss;
-    this.onVisibilityChange = onVisibilityChange;
-    this.getSurfaceState = getSurfaceState;
-    this.getLocale = getLocale;
-    this.onState = onState;
-    this.now = now;
-    this.contextNonceTtlMs = Math.max(1, Number(contextNonceTtlMs) || CONTEXT_NONCE_TTL_MS);
+  constructor(opts = {}) {
+    this.ownerId = opts.ownerId;
+    this.container = opts.container;
+    this.createView = opts.createView || null;
+    this.overlayUrl = opts.overlayUrl || null;
+    this.getViewport = opts.getViewport || (() => ({ width: 1, height: 1 }));
+    this.onAction = opts.onAction || (() => {});
+    this.onDismiss = opts.onDismiss || (() => {});
+    this.onVisibilityChange = opts.onVisibilityChange || (() => {});
+    this.getSurfaceState = opts.getSurfaceState || (() => null);
+    this.getLocale = opts.getLocale || (() => 'system');
+    this.onState = opts.onState || (() => {});
+    this.now = opts.now || (() => Date.now());
+    this.contextNonceTtlMs = Math.max(1, Number(opts.contextNonceTtlMs) || CONTEXT_NONCE_TTL_MS);
     this.view = null;
     this.loaded = false;
     this.open = false;
@@ -102,44 +61,27 @@ class OverlayController {
   }
 
   surfaceState() {
-    const state = this.getSurfaceState?.() || this._surfaceState;
-    return state && typeof state === 'object' && !Array.isArray(state) ? state : null;
+    const s = this.getSurfaceState?.() || this._surfaceState;
+    return s && typeof s === 'object' && !Array.isArray(s) ? s : null;
   }
 
   viewBounds(viewport = {}) {
-    const fullBounds = {
-      x: 0,
-      y: 0,
-      width: Math.max(1, integer(viewport.width, 1)),
-      height: Math.max(1, integer(viewport.height, 1)),
-    };
-    if (this.state?.boundsMode !== 'panel' || !this.state.bounds) return fullBounds;
-    const panelBounds = normalizedRect(this.state.bounds);
-    return {
-      x: Math.max(0, integer(panelBounds.x)),
-      y: Math.max(0, integer(panelBounds.y)),
-      width: Math.max(1, integer(panelBounds.width, 1)),
-      height: Math.max(1, integer(panelBounds.height, 1)),
-    };
+    if (this.state?.boundsMode !== 'panel' || !this.state.bounds) {
+      return { x: 0, y: 0, width: Math.max(1, int(viewport.width, 1)), height: Math.max(1, int(viewport.height, 1)) };
+    }
+    const b = rectOf(this.state.bounds);
+    return { x: Math.max(0, int(b.x)), y: Math.max(0, int(b.y)), width: Math.max(1, int(b.width, 1)), height: Math.max(1, int(b.height, 1)) };
   }
 
-  // setBounds forces a compositor relayout: skip it when nothing changed so
-  // hover refreshes don't churn the GPU process.
   applyViewBounds(view, bounds) {
-    const prev = this.appliedViewBounds;
-    if (prev && prev.x === bounds.x && prev.y === bounds.y && prev.width === bounds.width && prev.height === bounds.height) return false;
-    try {
-      view.setBounds?.(bounds);
-    } catch {
-      return false;
-    }
-    this.appliedViewBounds = { x: bounds.x, y: bounds.y, width: bounds.width, height: bounds.height };
+    const p = this.appliedViewBounds;
+    if (p && p.x === bounds.x && p.y === bounds.y && p.width === bounds.width && p.height === bounds.height) return false;
+    try { view.setBounds?.(bounds); } catch { return false; }
+    this.appliedViewBounds = { ...bounds };
     return true;
   }
 
-  ownsWebContents(webContents) {
-    return Boolean(this.view?.webContents && webContents && this.view.webContents.id === webContents.id);
-  }
+  ownsWebContents(wc) { return Boolean(this.view?.webContents && wc && this.view.webContents.id === wc.id); }
 
   ensureView() {
     if (this.view || typeof this.createView !== 'function') return this.view;
@@ -147,32 +89,23 @@ class OverlayController {
     this.view.setVisible?.(false);
     this.view.webContents?.on?.('dom-ready', () => this.handleReady());
     this.view.webContents?.on?.('did-finish-load', () => this.handleReady());
-    this.view.webContents?.on?.('did-fail-load', (...args) => this.handleLoadFailure(...args));
+    this.view.webContents?.on?.('did-fail-load', (...a) => this.handleLoadFailure(...a));
     this.view.webContents?.on?.('render-process-gone', () => { this.loaded = false; this.loadRequested = false; this.loadOnce(); });
     return this.view;
   }
 
-  warmUp() {
-    this.warmed = true;
-    this.loadOnce();
-    return this.view;
-  }
+  warmUp() { this.warmed = true; this.loadOnce(); return this.view; }
 
   handleReady() {
-    const firstReady = !this.loaded;
+    const first = !this.loaded;
     this.loaded = true;
     this.fallback = this.fallbackLoadRequested;
-    if (!firstReady) {
-      this.onState(this);
-      return true;
-    }
+    if (!first) { this.onState(this); return true; }
     this.view?.setVisible?.(false);
     this.view?.webContents?.send?.('overlay:ready');
     this.sendState();
     if (this.open) {
-      if (Array.isArray(this.container?.children) && this.container.children.at(-1) !== this.view) {
-        this.container?.addChildView?.(this.view);
-      }
+      if (Array.isArray(this.container?.children) && this.container.children.at(-1) !== this.view) this.container?.addChildView?.(this.view);
       this.view?.setVisible?.(true);
       if (this.state?.focus !== false) this.view?.webContents?.focus?.();
     }
@@ -180,32 +113,17 @@ class OverlayController {
     return true;
   }
 
-  handleLoadFailure(_event, _errorCode, _errorDescription, _validatedURL, isMainFrame = true) {
+  handleLoadFailure(_e, _code, _desc, _url, isMainFrame = true) {
     if (isMainFrame === false) return false;
-    this.loaded = false;
-    this.fallback = true;
+    this.loaded = false; this.fallback = true;
     this.view?.setVisible?.(false);
-    if (this.open && this.state) {
-      this.state.payload = {
-        ...(this.state.payload && typeof this.state.payload === 'object' ? this.state.payload : {}),
-        fallbackMessage: FALLBACK_MESSAGE,
-      };
+    if (this.open && this.state) this.state.payload = { ...(this.state.payload || {}), fallbackMessage: FALLBACK_MESSAGE };
+    if (!this.fallbackLoadRequested && typeof this.view?.webContents?.loadURL === 'function') {
+      this.fallbackLoadRequested = true;
+      const html = `<!doctype html><html><body style="margin:0;display:grid;place-items:center;height:100vh;background:#111;color:#fff;font:14px system-ui">${FALLBACK_MESSAGE}</body></html>`;
+      try { Promise.resolve(this.view.webContents.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(html)}`)).catch(() => {}); } catch {}
     }
-    this.loadFallbackOnce();
     this.onState(this);
-    return true;
-  }
-
-  loadFallbackOnce() {
-    const view = this.view;
-    const loadURL = view?.webContents?.loadURL;
-    if (this.fallbackLoadRequested || typeof loadURL !== 'function') return false;
-    this.fallbackLoadRequested = true;
-    try {
-      Promise.resolve(loadURL.call(view.webContents, fallbackUrl())).catch(() => {});
-    } catch {
-      // A destroyed view cannot be recovered; it remains hidden and stale content is never shown.
-    }
     return true;
   }
 
@@ -214,30 +132,22 @@ class OverlayController {
     if (this.loadRequested || !view || !this.overlayUrl) return;
     this.loadRequested = true;
     try {
-      if (typeof view.webContents.loadFile === 'function') Promise.resolve(view.webContents.loadFile(this.overlayUrl)).catch(() => {});
-      else if (typeof view.webContents.loadURL === 'function') Promise.resolve(view.webContents.loadURL(this.overlayUrl)).catch(() => {});
-    } catch {
-      this.handleLoadFailure();
-    }
+      const fn = typeof view.webContents.loadFile === 'function' ? 'loadFile' : 'loadURL';
+      Promise.resolve(view.webContents[fn]?.(this.overlayUrl)).catch(() => {});
+    } catch { this.handleLoadFailure(); }
   }
 
   show({ surfaceType = 'menu', payload = {}, bounds = null, invokingWebContents = null, focus = true } = {}) {
     const view = this.ensureView();
     if (!view || !this.container) return null;
-    const selectedSurface = SURFACE_TYPES.has(surfaceType) ? surfaceType : 'menu';
+    const selected = SURFACE_TYPES.has(surfaceType) ? surfaceType : 'menu';
     this.loadOnce();
-    // Same-surface refresh: swap content in place without tearing down the view.
-    const reattach = !(this.open && this.state?.surfaceType === selectedSurface);
+    const reattach = !(this.open && this.state?.surfaceType === selected);
     if (reattach) {
       if (this.open) view.setVisible?.(false);
-      else {
-        this.onVisibilityChange(true);
-        this.container.addChildView(view);
-      }
+      else { this.onVisibilityChange(true); this.container.addChildView(view); }
     }
-    if (Array.isArray(this.container.children) && this.container.children.at(-1) !== view) {
-      this.container.addChildView(view);
-    }
+    if (Array.isArray(this.container.children) && this.container.children.at(-1) !== view) this.container.addChildView(view);
     this.open = true;
     this.version += 1;
     this.nonce = crypto.randomUUID();
@@ -245,21 +155,16 @@ class OverlayController {
     this.contextNonceUsed = false;
     this.contextNonceExpiresAt = this.contextMenu ? Number(this.now?.() || Date.now()) + this.contextNonceTtlMs : 0;
     const viewport = this.getViewport?.() || { width: 1, height: 1 };
-    const panelSize = {
-      width: payload?.panelWidth || payload?.width || 320,
-      height: payload?.panelHeight || payload?.height || 180,
-    };
-    const panelBounds = placeOverlay({ anchor: bounds || {}, size: panelSize, viewport, safeInset: SAFE_INSET });
+    const panelSize = { width: payload?.panelWidth || payload?.width || 320, height: payload?.panelHeight || payload?.height || 180 };
+    const boundsMode = (selected === 'drag-preview' || payload?.boundsMode === 'panel') ? 'panel' : 'viewport';
+    const panelBounds = boundsMode === 'panel' && bounds
+      ? rectOf(bounds)
+      : placeOverlay({ anchor: bounds || {}, size: panelSize, viewport, safeInset: SAFE_INSET });
     this.state = {
-      surfaceType: selectedSurface,
-      payload: this.fallback ? { ...(payload && typeof payload === 'object' ? payload : {}), fallbackMessage: FALLBACK_MESSAGE } : payload,
-      bounds: panelBounds,
-      boundsMode: selectedSurface === 'drag-preview' ? 'panel' : 'viewport',
-      localOffset: { x: 0, y: 0 },
-      anchorBounds: bounds,
-      invokingWebContents,
-      focus: focus !== false,
-      version: this.version,
+      surfaceType: selected,
+      payload: this.fallback ? { ...(payload || {}), fallbackMessage: FALLBACK_MESSAGE } : payload,
+      bounds: panelBounds, boundsMode, localOffset: { x: 0, y: 0 },
+      anchorBounds: bounds, invokingWebContents, focus: focus !== false, version: this.version,
     };
     this.applyViewBounds(view, this.viewBounds(viewport));
     this.sendState();
@@ -273,52 +178,31 @@ class OverlayController {
 
   sendState() {
     if (!this.open || !this.state || !this.loaded) return false;
-    const message = {
-      open: this.open,
-      surfaceType: this.state.surfaceType,
-      payload: this.state.payload,
-      nonce: this.nonce,
-      bounds: this.state.bounds,
-      boundsMode: this.state.boundsMode,
+    const msg = {
+      open: this.open, surfaceType: this.state.surfaceType, payload: this.state.payload,
+      nonce: this.nonce, bounds: this.state.bounds, boundsMode: this.state.boundsMode,
       localOffset: this.state.localOffset || { x: 0, y: 0 },
     };
     const locale = this.getLocale?.();
-    if (locale && locale !== 'system') message.language = locale;
-    if (this.warmed) {
-      message.version = this.state.version;
-      message.fallback = this.fallback;
-    }
-    const surface = this.surfaceState();
-    if (surface) {
-      message.surface = surface;
-      message.theme = surface.theme;
-      message.frostedTier = surface.frostedTier;
-      message.frostedReason = surface.frostedReason;
-      message.frostedState = surface.frostedState;
-      message.frostedPreference = surface.frostedPreference;
-      message.accessibility = surface.accessibility;
-      message.revision = surface.revision;
-    }
-    this.view?.webContents?.send?.('overlay:state', message);
+    if (locale && locale !== 'system') msg.language = locale;
+    if (this.warmed) { msg.version = this.state.version; msg.fallback = this.fallback; }
+    const s = this.surfaceState();
+    if (s) Object.assign(msg, { surface: s, theme: s.theme, accessibility: s.accessibility, revision: s.revision });
+    this.view?.webContents?.send?.('overlay:state', msg);
     return true;
   }
 
   updateViewport() {
     if (!this.open || !this.state || !this.view) return false;
     const viewport = this.getViewport?.() || { width: 1, height: 1 };
-    const panelBounds = placeOverlay({
-      anchor: this.state.anchorBounds || {},
-      size: {
-        width: this.state.payload?.panelWidth || this.state.payload?.width || 320,
-        height: this.state.payload?.panelHeight || this.state.payload?.height || 180,
-      },
-      viewport,
-      safeInset: SAFE_INSET,
-    });
-    this.state.bounds = panelBounds;
-    this.state.localOffset = { x: 0, y: 0 };
-    this.version += 1;
-    this.state.version = this.version;
+    if (this.state.boundsMode !== 'panel') {
+      this.state.bounds = placeOverlay({
+        anchor: this.state.anchorBounds || {},
+        size: { width: this.state.payload?.panelWidth || this.state.payload?.width || 320, height: this.state.payload?.panelHeight || this.state.payload?.height || 180 },
+        viewport, safeInset: SAFE_INSET,
+      });
+    }
+    this.version += 1; this.state.version = this.version;
     this.applyViewBounds(this.view, this.viewBounds(viewport));
     this.sendState();
     this.onState(this);
@@ -327,42 +211,16 @@ class OverlayController {
 
   updateAnchor(bounds = null) {
     if (!this.open || !this.state || !this.view) return false;
-    if (!bounds || typeof bounds !== 'object') {
-      this.dismiss();
-      return false;
-    }
-    const nextAnchor = normalizedRect(bounds);
-    const previousAnchor = this.state.anchorBounds;
-    if (previousAnchor
-      && previousAnchor.x === nextAnchor.x
-      && previousAnchor.y === nextAnchor.y
-      && previousAnchor.width === nextAnchor.width
-      && previousAnchor.height === nextAnchor.height) return false;
-    this.state.anchorBounds = nextAnchor;
-    const viewport = this.getViewport?.() || { width: 1, height: 1 };
-    this.state.bounds = placeOverlay({
-      anchor: this.state.anchorBounds,
-      size: {
-        width: this.state.payload?.panelWidth || this.state.payload?.width || 320,
-        height: this.state.payload?.panelHeight || this.state.payload?.height || 180,
-      },
-      viewport,
-      safeInset: SAFE_INSET,
-    });
-    this.state.localOffset = { x: 0, y: 0 };
-    this.version += 1;
-    this.state.version = this.version;
-    this.applyViewBounds(this.view, this.viewBounds(viewport));
-    this.sendState();
-    this.onState(this);
-    return true;
+    if (!bounds || typeof bounds !== 'object') { this.dismiss(); return false; }
+    const next = rectOf(bounds), prev = this.state.anchorBounds;
+    if (prev && prev.x === next.x && prev.y === next.y && prev.width === next.width && prev.height === next.height) return false;
+    this.state.anchorBounds = next;
+    return this.updateViewport();
   }
 
   setSurfaceState(state = null) {
     this._surfaceState = state && typeof state === 'object' && !Array.isArray(state) ? state : null;
-    if (!this.open) return true;
-    this.sendState();
-    this.onState(this);
+    if (this.open) { this.sendState(); this.onState(this); }
     return true;
   }
 
@@ -372,59 +230,43 @@ class OverlayController {
       return { ok: false, code: 'STALE_CONTEXT_NONCE' };
     }
     if (this.contextMenu && action !== 'dismiss') this.contextNonceUsed = true;
-    const result = this.onAction({ ownerId: this.ownerId, action, payload, state: this.state });
-    if (result && typeof result.then === 'function') return result.then((value) => ({ ok: true, result: value }));
-    return { ok: true, result };
+    const res = this.onAction({ ownerId: this.ownerId, action, payload, state: this.state });
+    return res && typeof res.then === 'function' ? res.then((v) => ({ ok: true, result: v })) : { ok: true, result: res };
   }
 
   dismiss() {
     if (!this.open) return false;
-    const dismissedState = this.state;
-    const invokingWebContents = dismissedState?.invokingWebContents;
-    this.onDismiss(dismissedState);
+    const prev = this.state;
+    this.onDismiss(prev);
     this.view?.setVisible?.(false);
     this.container?.removeChildView?.(this.view);
-    this.open = false;
-    this.nonce = null;
-    this.contextMenu = false;
-    this.contextNonceUsed = false;
-    this.contextNonceExpiresAt = 0;
-    this.state = null;
-    this.version += 1;
-    this.appliedViewBounds = null;
+    this.open = false; this.nonce = null; this.contextMenu = false; this.contextNonceUsed = false;
+    this.contextNonceExpiresAt = 0; this.state = null; this.version += 1; this.appliedViewBounds = null;
     this.onVisibilityChange(false);
-    try { invokingWebContents?.focus?.(); } catch { /* The owning window may already be destroyed during teardown. */ }
+    try { prev?.invokingWebContents?.focus?.(); } catch {}
     this.onState(this);
     return true;
   }
 
   destroy() {
     this.dismiss();
-    this.view?.webContents?.close?.();
-    this.view = null;
-    this.loaded = false;
-    this.loadRequested = false;
-    this.warmed = false;
-    this.fallback = false;
-    this.fallbackLoadRequested = false;
+    try { this.view?.webContents?.close?.(); } catch {}
+    this.view = null; this.loaded = this.loadRequested = this.warmed = this.fallback = this.fallbackLoadRequested = false;
     return true;
   }
 
   getState() {
-    const state = {
-      open: this.open,
-      surfaceType: this.state?.surfaceType || null,
-      bounds: this.state?.bounds || null,
-      boundsMode: this.state?.boundsMode || null,
+    const out = {
+      open: this.open, surfaceType: this.state?.surfaceType || null,
+      bounds: this.state?.bounds || null, boundsMode: this.state?.boundsMode || null,
       localOffset: this.state?.localOffset || { x: 0, y: 0 },
       pending: Boolean(this.open && !this.loaded && !this.fallback),
-      nonce: this.open ? this.nonce : null,
-      version: this.open ? this.state?.version ?? null : null,
+      nonce: this.open ? this.nonce : null, version: this.open ? this.state?.version ?? null : null,
       fallback: Boolean(this.open && this.fallback),
     };
-    const surface = this.surfaceState();
-    if (surface) state.surface = surface;
-    return state;
+    const s = this.surfaceState();
+    if (s) out.surface = s;
+    return out;
   }
 }
 
