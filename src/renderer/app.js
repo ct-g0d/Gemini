@@ -3777,11 +3777,267 @@
   function toggleDevTools() {
     api.openDevTools?.();
   }
-  function scheduleAmbientGlowFromScroll() {}
-  function triggerAtmosphereType() {}
-  function triggerAtmosphereSend() {}
-  function syncAtmosphereExperience() {}
-  function updateAmbientPageGlow() {}
+
+  /* ── Real-Time Ambient Page Glow (Verbatim 127.0.0.1:7891 Engine) ────── */
+  const AMBIENT_ORIGIN_SIGNATURES = [
+    ['wikipedia.org',       [126, 144, 192]],
+    ['helium.computer',     [98, 122, 234]],
+    ['github.com',          [118, 128, 198]],
+    ['developer.mozilla',   [68, 152, 218]],
+    ['news.ycombinator',    [238, 118, 42]],
+    ['nts.live',            [218, 76, 62]],
+    ['youtube.com',         [224, 58, 58]],
+    ['caniuse.com',         [214, 126, 48]],
+    ['doc.rust-lang.org',   [216, 102, 54]],
+    ['w3.org',              [38, 118, 206]],
+  ];
+
+  function parseCssRgb(raw) {
+    if (!raw || raw === 'transparent' || raw === 'none') return null;
+    const m = String(raw).match(/rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)(?:\s*,\s*([\d.]+))?\s*\)/i);
+    if (m) {
+      const a = m[4] !== undefined ? Number(m[4]) : 1;
+      if (a < 0.15) return null;
+      return [Math.round(Number(m[1])), Math.round(Number(m[2])), Math.round(Number(m[3]))];
+    }
+    const hm = String(raw).trim().match(/^#([0-9a-f]{6})$/i);
+    if (hm) {
+      const n = parseInt(hm[1], 16);
+      return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+    }
+    return null;
+  }
+
+  function rgbChroma(rgb) {
+    if (!rgb) return 0;
+    return Math.max(rgb[0], rgb[1], rgb[2]) - Math.min(rgb[0], rgb[1], rgb[2]);
+  }
+
+  function sampleViewportColor(vpEl, tab) {
+    const url = (tab && tab.url) || '';
+    const isDark = root.dataset.theme === 'dark';
+    const isInternal = !url || url.startsWith('helium://');
+    const uiPrimaryRgb = parseCssRgb(getComputedStyle(root).getPropertyValue('--h-primary'));
+    const nearUiPrimary = (rgb) => {
+      if (!uiPrimaryRgb || !rgb || isInternal) return false;
+      return Math.abs(rgb[0] - uiPrimaryRgb[0]) + Math.abs(rgb[1] - uiPrimaryRgb[1]) + Math.abs(rgb[2] - uiPrimaryRgb[2]) < 36;
+    };
+    if (vpEl && vpEl.childElementCount > 0 && !vpEl.classList.contains('is-remote')) {
+      const vpRect = vpEl.getBoundingClientRect();
+      const candidates = vpEl.querySelectorAll('header, [class*="hero"], [class*="banner"], [class*="accent"], svg rect, svg path, svg circle, [class*="card"], [class*="tag"]');
+      let bestRgb = null;
+      let bestScore = 0;
+      const limit = Math.min(candidates.length, 48);
+      for (let i = 0; i < limit; i++) {
+        const el = candidates[i];
+        const r = el.getBoundingClientRect();
+        if (r.width < 6 || r.height < 6) continue;
+        if (r.bottom < vpRect.top - 40 || r.top > vpRect.bottom + 40) continue;
+        const cs = getComputedStyle(el);
+        for (const rgb of [parseCssRgb(el.getAttribute('fill')), parseCssRgb(cs.backgroundColor)]) {
+          if (!rgb || nearUiPrimary(rgb)) continue;
+          const chroma = rgbChroma(rgb);
+          if (chroma < 34) continue;
+          const lum = 0.299 * rgb[0] + 0.587 * rgb[1] + 0.114 * rgb[2];
+          if (lum < 22 || lum > 246) continue;
+          const topWeight = r.top < vpRect.top + vpRect.height * 0.45 ? 1.35 : 0.9;
+          const areaWeight = Math.min(2.2, Math.sqrt(r.width * r.height) / 36);
+          const score = chroma * topWeight * Math.max(0.7, areaWeight);
+          if (score > bestScore) { bestScore = score; bestRgb = rgb; }
+        }
+      }
+      if (bestRgb && bestScore > 46) return bestRgb;
+    }
+    for (const [host, rgb] of AMBIENT_ORIGIN_SIGNATURES) {
+      if (url.includes(host)) return rgb;
+    }
+    if (uiPrimaryRgb && rgbChroma(uiPrimaryRgb) >= 24) return uiPrimaryRgb;
+    return isDark ? [112, 138, 224] : [96, 120, 188];
+  }
+
+  let ambientScrollTimer = null;
+  let lastAmbientSig = '';
+  function updateAmbientPageGlow(force = false) {
+    const p = getAppearance();
+    if (p.ambientPageGlow === false) return;
+    const activeTab = getActiveTab();
+    const split = getSplitState();
+    const showSplit = Boolean(split && activeTab && (activeTab.id === split.leftTabId || activeTab.id === split.rightTabId));
+    const sig = `${activeTab?.id || ''}|${activeTab?.url || ''}|${showSplit ? `${split.leftTabId}:${split.rightTabId}` : ''}|${root.dataset.theme}|${root.dataset.accent}|${p.customHue ?? ''}|${root.dataset.atmosphere}`;
+    if (!force && sig === lastAmbientSig) return;
+    lastAmbientSig = sig;
+
+    let leftRgb;
+    let rightRgb;
+    if (showSplit) {
+      const leftTab = (appState?.tabs || []).find((t) => t.id === split.leftTabId);
+      const rightTab = (appState?.tabs || []).find((t) => t.id === split.rightTabId);
+      leftRgb = sampleViewportColor($('viewport'), leftTab);
+      rightRgb = sampleViewportColor($('viewport-secondary'), rightTab);
+    } else {
+      leftRgb = sampleViewportColor($('viewport'), activeTab);
+      rightRgb = [
+        Math.min(255, Math.max(0, Math.round(leftRgb[0] * 0.92 + 14))),
+        Math.min(255, Math.max(0, Math.round(leftRgb[1] * 0.96 + 8))),
+        Math.min(255, Math.max(0, Math.round(leftRgb[2] * 1.04 + 6))),
+      ];
+    }
+    root.style.setProperty('--h-amb-r', String(leftRgb[0]));
+    root.style.setProperty('--h-amb-g', String(leftRgb[1]));
+    root.style.setProperty('--h-amb-b', String(leftRgb[2]));
+    root.style.setProperty('--h-amb2-r', String(rightRgb[0]));
+    root.style.setProperty('--h-amb2-g', String(rightRgb[1]));
+    root.style.setProperty('--h-amb2-b', String(rightRgb[2]));
+  }
+
+  function scheduleAmbientGlowFromScroll() {
+    if (ambientScrollTimer) clearTimeout(ambientScrollTimer);
+    ambientScrollTimer = setTimeout(() => {
+      ambientScrollTimer = null;
+      updateAmbientPageGlow(true);
+    }, 220);
+  }
+
+  /* ── Browser Atmosphere & Seasonal Chrome Bridge (Verbatim T3 Code Engine) ─ */
+  let atmoRafId = 0;
+  let atmoLastFrameMs = 0;
+  let t3PlusLoadingPromise = null;
+
+  function ensureT3PlusLoaded() {
+    if (api.isOverlay || root.classList.contains('overlay-document')) return Promise.resolve(null);
+    if (window.__heliumT3Themes) return Promise.resolve(window.__heliumT3Themes);
+    if (t3PlusLoadingPromise) return t3PlusLoadingPromise;
+    t3PlusLoadingPromise = new Promise((resolve) => {
+      const sc = document.createElement('script');
+      sc.src = './t3plus/bundle.js';
+      sc.onload = () => resolve(window.__heliumT3Themes || null);
+      sc.onerror = () => { t3PlusLoadingPromise = null; resolve(null); };
+      document.head.appendChild(sc);
+    });
+    return t3PlusLoadingPromise;
+  }
+
+  function triggerAtmosphereType() { /* Handled natively by T3 Code keydown listener in t3plus/bundle.js */ }
+  function triggerAtmosphereSend() { /* Handled natively by T3 Code keydown listener in t3plus/bundle.js */ }
+
+  function drawLunarCardFrame(ctx, w, h, t) {
+    ctx.clearRect(0, 0, w, h);
+    const bg = ctx.createLinearGradient(0, 0, w, h);
+    bg.addColorStop(0, '#8d1414');
+    bg.addColorStop(0.55, '#6c0d0d');
+    bg.addColorStop(1, '#4f0909');
+    ctx.fillStyle = bg;
+    ctx.fillRect(0, 0, w, h);
+    ctx.strokeStyle = 'rgba(242, 196, 90, 0.28)';
+    ctx.lineWidth = 0.85;
+    ctx.strokeRect(4, 4, w - 8, h - 8);
+    ctx.strokeStyle = 'rgba(248, 214, 122, 0.26)';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.arc(w * 0.5 - 2, h * 0.64, 7, Math.PI, 0);
+    ctx.arc(w * 0.5 + 10, h * 0.64, 5, Math.PI, 0);
+    ctx.stroke();
+    const lx = 34 + Math.sin(t * 1.5) * 3.2;
+    const lg = ctx.createRadialGradient(lx, 30, 3, lx, 30, 26);
+    lg.addColorStop(0, 'rgba(255, 214, 118, 0.5)');
+    lg.addColorStop(1, 'rgba(255, 190, 80, 0)');
+    ctx.fillStyle = lg; ctx.beginPath(); ctx.arc(lx, 30, 26, 0, Math.PI * 2); ctx.fill();
+    ctx.strokeStyle = '#f0be54'; ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.moveTo(34, 0); ctx.lineTo(lx, 16); ctx.stroke();
+    ctx.fillStyle = '#d9322b'; ctx.strokeStyle = '#f2c45a';
+    ctx.beginPath(); ctx.ellipse(lx, 28, 10.5, 12.5, 0, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+    ctx.beginPath(); ctx.ellipse(lx, 28, 4.6, 12.2, 0, 0, Math.PI * 2); ctx.stroke();
+    ctx.fillStyle = '#f2c45a';
+    ctx.fillRect(lx - 4.5, 14.5, 9, 2.5);
+    ctx.fillRect(lx - 4.5, 39.5, 9, 2.5);
+    ctx.beginPath(); ctx.moveTo(lx, 42); ctx.lineTo(lx + Math.sin(t * 2.1) * 1.8, 55); ctx.stroke();
+    const fx = w - 34; const fy = h / 2;
+    ctx.save();
+    ctx.translate(fx, fy); ctx.rotate(Math.PI / 4);
+    ctx.fillStyle = '#c82424'; ctx.strokeStyle = '#f2c45a'; ctx.lineWidth = 1.4;
+    ctx.fillRect(-13.5, -13.5, 27, 27); ctx.strokeRect(-13.5, -13.5, 27, 27);
+    ctx.strokeStyle = 'rgba(248, 216, 124, 0.55)'; ctx.lineWidth = 0.6;
+    ctx.strokeRect(-10.5, -10.5, 21, 21);
+    ctx.restore();
+    ctx.fillStyle = '#f8d67a'; ctx.font = '700 14.5px Georgia, serif';
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillText('福', fx, fy + 0.5);
+    ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic';
+  }
+
+  function syncAtmosphereExperience() {
+    if (api.isOverlay || root.classList.contains('overlay-document')) return;
+    const isStealth = document.body.classList.contains('stealth-cover');
+    const p = getAppearance();
+    const themeId = isStealth ? 'off' : (p.atmosphereTheme || 'off');
+    const reduced = root.dataset.reducedMotion === 'true' || matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const topEl = $('atmosphere-top-layer');
+    const skyCanvas = $('atmosphere-sky-canvas');
+    const stageEl = $('atmosphere-sidebar-stage');
+    const canvas = $('atmosphere-sidebar-canvas');
+
+    if (topEl) topEl.innerHTML = '';
+    if (skyCanvas) skyCanvas.hidden = true;
+
+    const t3 = window.__heliumT3Themes;
+    if (t3) {
+      t3.setTheme(themeId);
+      t3.sync();
+    } else if (themeId !== 'off') {
+      ensureT3PlusLoaded().then((loaded) => {
+        if (loaded) syncAtmosphereExperience();
+      });
+    }
+
+    if (themeId !== 'lunar-new-year') {
+      if (atmoRafId) { cancelAnimationFrame(atmoRafId); atmoRafId = 0; }
+      if (stageEl) stageEl.hidden = true;
+      return;
+    }
+
+    if (stageEl) stageEl.hidden = false;
+    const renderCard = (nowMs) => {
+      if (!stageEl || !canvas) return;
+      const dpr = Math.min(2, window.devicePixelRatio || 1);
+      const rect = stageEl.getBoundingClientRect();
+      const cw = Math.max(120, Math.round(rect.width || 200));
+      const ch = 66;
+      if (canvas.width !== Math.round(cw * dpr) || canvas.height !== Math.round(ch * dpr)) {
+        canvas.width = Math.round(cw * dpr);
+        canvas.height = Math.round(ch * dpr);
+      }
+      const ctx = canvas.getContext('2d');
+      if (ctx) {
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        drawLunarCardFrame(ctx, cw, ch, nowMs / 1000);
+      }
+    };
+
+    if (atmoRafId) { cancelAnimationFrame(atmoRafId); atmoRafId = 0; }
+    renderCard(performance.now());
+    if (document.hidden || reduced) return;
+    const tick = (nowMs) => {
+      if (document.hidden || document.body.classList.contains('stealth-cover') || (getAppearance().atmosphereTheme || 'off') !== 'lunar-new-year') {
+        atmoRafId = 0;
+        return;
+      }
+      if (nowMs - atmoLastFrameMs >= 33) {
+        atmoLastFrameMs = nowMs;
+        renderCard(nowMs);
+      }
+      atmoRafId = requestAnimationFrame(tick);
+    };
+    atmoLastFrameMs = 0;
+    atmoRafId = requestAnimationFrame(tick);
+  }
+
+  function showStatusBubble(url) {
+    const el = $('status-bubble');
+    if (!el) return;
+    if (!url) { el.hidden = true; el.textContent = ''; return; }
+    el.textContent = url;
+    el.hidden = false;
+  }
 
   function hideStatusBubble() {
     const el = $('status-bubble');
@@ -3799,6 +4055,7 @@
     if (sBar) sBar.hidden = !isStealth;
     if (isStealth) {
       closePopups(); closeOmnibox(); closeModal(); dismissOverlayMirror();
+      syncAtmosphereExperience();
       return;
     }
     if (wasStealth && !isStealth) {
@@ -3835,6 +4092,8 @@
     renderLocationBar();
     renderBookmarksBar();
     renderContentsArea();
+    syncAtmosphereExperience();
+    updateAmbientPageGlow();
     if (wasStealth && !isStealth) {
       reportElectronViewport(true);
       requestAnimationFrame(() => reportElectronViewport(true));
