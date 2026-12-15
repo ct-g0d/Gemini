@@ -1,172 +1,87 @@
+const crypto = require('node:crypto');
+const fs = require('node:fs');
+const path = require('node:path');
+const { pathToFileURL } = require('node:url');
 const { isFileUrl, isHttpUrl } = require('./navigation.js');
 
 const DEFAULT_POPUP_WIDTH = 800;
 const DEFAULT_POPUP_HEIGHT = 600;
-const MIN_POPUP_WIDTH = 240;
-const MIN_POPUP_HEIGHT = 160;
-const MAX_POPUP_WIDTH = 1600;
-const MAX_POPUP_HEIGHT = 1200;
+const [MIN_POPUP_WIDTH, MIN_POPUP_HEIGHT, MAX_POPUP_WIDTH, MAX_POPUP_HEIGHT] = [240, 160, 1600, 1200];
 
-function clampInt(value, fallback, min, max) {
-  const numeric = Number(value);
-  if (!Number.isFinite(numeric)) return fallback;
-  return Math.min(max, Math.max(min, Math.round(numeric)));
-}
+const safe = (fn) => { try { return fn(); } catch { return undefined; } };
+const clampInt = (v, fb, min, max) => (Number.isFinite(Number(v)) ? Math.min(max, Math.max(min, Math.round(Number(v)))) : fb);
+const hasScheme = (v, prefix) => typeof v === 'string' && v.trim().toLowerCase().startsWith(prefix);
+const wantsPopupWindow = (f = {}) => ['width', 'height', 'x', 'y'].some((k) => Number.isFinite(f[k]) && f[k] > 0);
+const hasPostBody = (d = {}) => Boolean(d?.postBody && typeof d.postBody === 'object' && ((Array.isArray(d.postBody.data) && d.postBody.data.length > 0) || (typeof d.postBody.contentType === 'string' && d.postBody.contentType.trim())));
+const defaultCreateWindow = (options) => new (require('electron').BrowserWindow)(options);
+const addOwned = (map, k, v) => { let s = map.get(k); if (!s) map.set(k, (s = new Set())); s.add(v); };
 
 function parseWindowFeatures(raw) {
   const parsed = { width: null, height: null, x: null, y: null };
   if (typeof raw !== 'string' || !raw) return parsed;
+  const keyMap = { __proto__: null, width: 'width', height: 'height', left: 'x', screenx: 'x', top: 'y', screeny: 'y' };
   for (const part of raw.split(',')) {
-    const separator = part.indexOf('=');
-    if (separator < 0) continue;
-    const key = part.slice(0, separator).trim().toLowerCase();
-    const numeric = Number(part.slice(separator + 1).trim());
-    if (!Number.isFinite(numeric)) continue;
-    if (key === 'width') parsed.width = Math.round(numeric);
-    else if (key === 'height') parsed.height = Math.round(numeric);
-    else if (key === 'left' || key === 'screenx') parsed.x = Math.round(numeric);
-    else if (key === 'top' || key === 'screeny') parsed.y = Math.round(numeric);
+    const sep = part.indexOf('=');
+    const field = sep < 0 ? null : keyMap[part.slice(0, sep).trim().toLowerCase()];
+    const numeric = sep < 0 ? NaN : Number(part.slice(sep + 1).trim());
+    if (field && Number.isFinite(numeric)) parsed[field] = Math.round(numeric);
   }
   return parsed;
-}
-
-function wantsPopupWindow(features = {}) {
-  return ['width', 'height', 'x', 'y'].some((key) => Number.isFinite(features[key]) && features[key] > 0);
-}
-
-function isAboutBlank(value) {
-  return typeof value === 'string' && value.trim().toLowerCase().startsWith('about:');
-}
-
-function isBlobUrl(value) {
-  return typeof value === 'string' && value.trim().toLowerCase().startsWith('blob:');
-}
-
-function isDataUrl(value) {
-  return typeof value === 'string' && value.trim().toLowerCase().startsWith('data:');
-}
-
-function hasPostBody(details = {}) {
-  const postBody = details?.postBody;
-  if (!postBody || typeof postBody !== 'object') return false;
-  if (Array.isArray(postBody.data) && postBody.data.length > 0) return true;
-  return typeof postBody.contentType === 'string' && postBody.contentType.trim().length > 0;
 }
 
 function formatPopupTitle(rawTitle, rawUrl) {
   let host = '';
   let secure = false;
-  if (typeof rawUrl === 'string' && rawUrl) {
-    try {
-      const parsed = new URL(rawUrl);
-      host = parsed.hostname;
-      secure = parsed.protocol === 'https:';
-    } catch {}
-  }
+  if (typeof rawUrl === 'string' && rawUrl) safe(() => { const u = new URL(rawUrl); host = u.hostname; secure = u.protocol === 'https:'; });
   const lock = secure ? '🔒 ' : '';
   const title = typeof rawTitle === 'string' ? rawTitle.trim() : '';
-  if (title && host && !title.toLowerCase().includes(host.toLowerCase())) {
-    return `${lock}${title} — ${host}`;
-  }
-  if (title) return `${lock}${title}`;
-  if (host) return `${lock}${host}`;
-  return 'ChatGPT';
+  if (title && host && !title.toLowerCase().includes(host.toLowerCase())) return `${lock}${title} — ${host}`;
+  return title ? `${lock}${title}` : (host ? `${lock}${host}` : 'ChatGPT');
 }
 
 function buildPopupOptions(features = {}, { iconPath = null, title = 'ChatGPT' } = {}) {
   const options = {
     width: clampInt(features.width, DEFAULT_POPUP_WIDTH, MIN_POPUP_WIDTH, MAX_POPUP_WIDTH),
     height: clampInt(features.height, DEFAULT_POPUP_HEIGHT, MIN_POPUP_HEIGHT, MAX_POPUP_HEIGHT),
-    minWidth: MIN_POPUP_WIDTH,
-    minHeight: MIN_POPUP_HEIGHT,
-    show: false,
-    frame: true,
-    autoHideMenuBar: true,
-    backgroundColor: '#ffffff',
-    title,
+    minWidth: MIN_POPUP_WIDTH, minHeight: MIN_POPUP_HEIGHT, show: false, frame: true, autoHideMenuBar: true, backgroundColor: '#ffffff', title,
   };
-  if (Number.isFinite(features.x) && Number.isFinite(features.y)) {
-    options.x = Math.round(features.x);
-    options.y = Math.round(features.y);
-  }
+  if (Number.isFinite(features.x) && Number.isFinite(features.y)) { options.x = Math.round(features.x); options.y = Math.round(features.y); }
   if (typeof iconPath === 'string' && iconPath) options.icon = iconPath;
   return options;
 }
 
-function defaultCreateWindow(options) {
-  return new (require('electron').BrowserWindow)(options);
-}
-
 class PopupManager {
   constructor({ createWindow = null, iconPath = null, tempDir = null, remotePreloadPath = null, onPopupCreated = null } = {}) {
-    this.createWindow = typeof createWindow === 'function' ? createWindow : defaultCreateWindow;
-    this.iconPath = iconPath;
-    this.tempDirOverride = tempDir;
-    this.remotePreloadPath = typeof remotePreloadPath === 'string' && remotePreloadPath ? remotePreloadPath : null;
-    this.onPopupCreated = typeof onPopupCreated === 'function' ? onPopupCreated : null;
-    this.popups = new Map();
-    this.byOpener = new Map();
-    this.trackedOpeners = new WeakSet();
+    Object.assign(this, {
+      createWindow: typeof createWindow === 'function' ? createWindow : defaultCreateWindow,
+      iconPath, tempDirOverride: tempDir,
+      remotePreloadPath: typeof remotePreloadPath === 'string' && remotePreloadPath ? remotePreloadPath : null,
+      onPopupCreated: typeof onPopupCreated === 'function' ? onPopupCreated : null,
+      popups: new Map(), byOpener: new Map(), trackedOpeners: new WeakSet(),
+    });
   }
 
-  count() {
-    return this.popups.size;
-  }
+  count() { return this.popups.size; }
 
-  handleWindowOpen({ owner = null, tab = null, webContents = null, details = {}, openTab = null } = {}) {
+  handleWindowOpen({ webContents = null, details = {}, openTab = null } = {}) {
     const url = typeof details.url === 'string' ? details.url : '';
     const disposition = details.disposition || 'default';
-    let currentUrl = '';
-    try {
-      currentUrl = webContents?.getURL?.() || '';
-    } catch {
-      currentUrl = '';
-    }
+    const currentUrl = safe(() => webContents?.getURL?.()) || '';
     if (url && isFileUrl(url) && !isFileUrl(currentUrl)) return { action: 'deny' };
-    const openInTab = (target, activate) => {
-      if (typeof openTab !== 'function') return false;
-      try {
-        const referrer = typeof details?.referrer?.url === 'string' && details.referrer.url ? details.referrer.url : '';
-        return (referrer ? openTab(target, activate, { httpReferrer: referrer }) : openTab(target, activate)) || false;
-      } catch {
-        return false;
-      }
-    };
-    // Script-driven blank popups (OAuth, print previews, document.write flows)
-    // require a live opener, so they always become popup windows.
-    if (isAboutBlank(url)) return this.allowPopup({ webContents, details });
-    // Data URLs opened via target=_blank or window.open (e.g. 2FA backup codes,
-    // exported files) are blocked from top-frame navigation by Chromium, so
-    // hand them directly to the opener's download pipeline instead of denying.
-    if (isDataUrl(url)) {
-      if (typeof webContents?.downloadURL === 'function') {
-        try { webContents.downloadURL(url); } catch {}
-      }
-      return { action: 'deny' };
-    }
-    // Blob URLs need the opener's session and blob store; let Chromium open
-    // them in a popup window (which auto-closes if it immediately triggers a
-    // download without rendering a page).
-    if (isBlobUrl(url)) return this.allowPopup({ webContents, details });
+    // Blank/blob popups need a live opener; data URLs trigger direct download.
+    if (hasScheme(url, 'about:') || hasScheme(url, 'blob:')) return this.allowPopup({ webContents, details });
+    if (hasScheme(url, 'data:')) { safe(() => webContents?.downloadURL?.(url)); return { action: 'deny' }; }
     if (!isHttpUrl(url)) return { action: 'deny' };
-    // POST form submissions targeting _blank (e.g. CSRF-protected backup code
-    // downloads) must stay on Chromium's native popup path so details.postBody
-    // is preserved instead of downgraded to a GET tab.
     if (hasPostBody(details)) return this.allowPopup({ webContents, details });
-    if (disposition === 'background-tab') {
-      openInTab(url, false);
-      return { action: 'deny' };
-    }
-    // Sites use NEW_WINDOW for links that must leave the custom tab shell,
-    // even when they omit window dimensions (for example, Grok from X).
-    if (disposition === 'new-window') return this.allowPopup({ webContents, details });
-    if (!wantsPopupWindow(parseWindowFeatures(details.features))) {
-      // Plain window.open() / target=_blank without dimensions behaves like a
-      // new tab, matching Chrome.
-      openInTab(url, true);
-      return { action: 'deny' };
-    }
-    return this.allowPopup({ webContents, details });
+    const openInTab = (activate) => {
+      if (typeof openTab !== 'function') return;
+      const ref = typeof details?.referrer?.url === 'string' && details.referrer.url ? details.referrer.url : '';
+      safe(() => (ref ? openTab(url, activate, { httpReferrer: ref }) : openTab(url, activate)));
+    };
+    if (disposition === 'background-tab') { openInTab(false); return { action: 'deny' }; }
+    if (disposition === 'new-window' || wantsPopupWindow(parseWindowFeatures(details.features))) return this.allowPopup({ webContents, details });
+    openInTab(true);
+    return { action: 'deny' };
   }
 
   allowPopup({ webContents = null, details = {} } = {}) {
@@ -174,204 +89,95 @@ class PopupManager {
     const openerWcId = Number.isInteger(webContents?.id) ? webContents.id : null;
     return {
       action: 'allow',
-      createWindow: (electronOptions = {}) => {
-        const window = this.spawnPopup(electronOptions, chrome, { webContents, openerWcId, initialUrl: details?.url || '' });
-        return window.webContents;
-      },
+      createWindow: (electronOptions = {}) => this.spawnPopup(electronOptions, chrome, { webContents, openerWcId, initialUrl: details?.url || '' }).webContents,
     };
   }
 
   spawnPopup(electronOptions = {}, chrome = {}, { webContents = null, openerWcId = null, initialUrl = '' } = {}) {
-    const mergedWebPreferences = {
-      ...((electronOptions && electronOptions.webPreferences) || {}),
-      nodeIntegration: false,
-      contextIsolation: true,
-      sandbox: true,
-      webSecurity: true,
-    };
+    const webPreferences = { ...(electronOptions?.webPreferences || {}), nodeIntegration: false, contextIsolation: true, sandbox: true, webSecurity: true };
     // Popups never host shell bridges; attach only the remote page preload when configured.
-    delete mergedWebPreferences.preload;
-    if (this.remotePreloadPath) mergedWebPreferences.preload = this.remotePreloadPath;
-    const window = this.createWindow({ ...electronOptions, ...chrome, webPreferences: mergedWebPreferences });
+    delete webPreferences.preload;
+    if (this.remotePreloadPath) webPreferences.preload = this.remotePreloadPath;
+    const window = this.createWindow({ ...electronOptions, ...chrome, webPreferences });
     const popupWc = window?.webContents || null;
-    if (popupWc) {
-      try { this.onPopupCreated?.(popupWc, { url: initialUrl, opener: webContents }); } catch {}
-    }
+    if (popupWc) safe(() => this.onPopupCreated?.(popupWc, { url: initialUrl, opener: webContents }));
     const popupWcId = Number.isInteger(popupWc?.id) ? popupWc.id : null;
     if (popupWcId !== null) {
       this.popups.set(popupWcId, { window, openerWcId });
-      if (Number.isInteger(openerWcId)) {
-        let owned = this.byOpener.get(openerWcId);
-        if (!owned) {
-          owned = new Set();
-          this.byOpener.set(openerWcId, owned);
-        }
-        owned.add(popupWcId);
-      }
+      if (Number.isInteger(openerWcId)) addOwned(this.byOpener, openerWcId, popupWcId);
     }
-    let hasCommittedDocument = false;
-    let downloadTriggered = false;
-    let downloadCloseTimer = null;
+    let hasCommittedDocument = false, downloadTriggered = false, downloadCloseTimer = null;
     const popupSession = popupWc?.session || null;
-    const onPopupDownload = (_event, _item, dlWebContents) => {
-      if (dlWebContents !== popupWc || hasCommittedDocument) return;
+    const onPopupDownload = (_e, _item, dlWc) => {
+      if (dlWc !== popupWc || hasCommittedDocument) return;
       downloadTriggered = true;
       if (downloadCloseTimer) clearTimeout(downloadCloseTimer);
       downloadCloseTimer = setTimeout(() => {
         downloadCloseTimer = null;
-        try {
-          if (!hasCommittedDocument && window && !window.isDestroyed?.()) window.close?.();
-        } catch {}
+        safe(() => { if (!hasCommittedDocument && window && !window.isDestroyed?.()) window.close?.(); });
       }, 250);
       downloadCloseTimer.unref?.();
     };
-    try { popupSession?.on?.('will-download', onPopupDownload); } catch {}
-    const updateTitle = () => {
-      try {
-        if (!window || window.isDestroyed()) return;
-        const pageTitle = popupWc?.getTitle?.() || '';
-        const pageUrl = popupWc?.getURL?.() || '';
-        if (pageUrl && !isAboutBlank(pageUrl)) hasCommittedDocument = true;
-        window.setTitle(formatPopupTitle(pageTitle, pageUrl));
-      } catch {}
-    };
-    try {
-      popupWc?.on?.('page-title-updated', (_event, title) => {
-        try {
-          if (!window || window.isDestroyed()) return;
-          window.setTitle(formatPopupTitle(title, popupWc?.getURL?.() || ''));
-        } catch {}
-      });
-      popupWc?.on?.('did-navigate', updateTitle);
-      popupWc?.on?.('did-navigate-in-page', updateTitle);
-    } catch {}
-    // Nested popups inherit the same policy, rooted at the latest opener.
-    try {
-      popupWc?.setWindowOpenHandler?.((nested) => {
-        try {
-          const response = this.handleWindowOpen({ webContents: popupWc, details: nested || {} });
-          if (response && (response.action === 'allow' || response.action === 'deny')) return response;
-        } catch {
-          // A broken nested request must never break the hosting popup.
-        }
-        return { action: 'deny' };
-      });
-    } catch {
-      // Older Electron builds may reject late handler registration.
-    }
-    try {
-      window?.once?.('ready-to-show', () => {
-        try {
-          if (downloadTriggered && !hasCommittedDocument) return;
-          window?.show?.();
-        } catch {
-          // Showing is best effort; the window remains usable when visible.
-        }
-      });
-    } catch {
-      // Showing is best effort.
-    }
-    const cleanupPopup = () => {
-      if (downloadCloseTimer) {
-        clearTimeout(downloadCloseTimer);
-        downloadCloseTimer = null;
-      }
-      try { popupSession?.removeListener?.('will-download', onPopupDownload); } catch {}
+    const updateTitle = (explicitTitle, markCommitted) => safe(() => {
+      if (!window || window.isDestroyed()) return;
+      const pageUrl = popupWc?.getURL?.() || '';
+      if (markCommitted && pageUrl && !hasScheme(pageUrl, 'about:')) hasCommittedDocument = true;
+      window.setTitle(formatPopupTitle(explicitTitle ?? (popupWc?.getTitle?.() || ''), pageUrl));
+    });
+    safe(() => popupSession?.on?.('will-download', onPopupDownload));
+    safe(() => {
+      popupWc?.on?.('page-title-updated', (_e, title) => updateTitle(title, false));
+      popupWc?.on?.('did-navigate', () => updateTitle(undefined, true));
+      popupWc?.on?.('did-navigate-in-page', () => updateTitle(undefined, true));
+    });
+    safe(() => popupWc?.setWindowOpenHandler?.((nested) => {
+      const res = safe(() => this.handleWindowOpen({ webContents: popupWc, details: nested || {} }));
+      return res?.action === 'allow' || res?.action === 'deny' ? res : { action: 'deny' };
+    }));
+    safe(() => window?.once?.('ready-to-show', () => safe(() => { if (!downloadTriggered || hasCommittedDocument) window?.show?.(); })));
+    const cleanup = () => {
+      if (downloadCloseTimer) { clearTimeout(downloadCloseTimer); downloadCloseTimer = null; }
+      safe(() => popupSession?.removeListener?.('will-download', onPopupDownload));
       this.untrack(popupWcId);
     };
-    try {
-      window?.once?.('closed', cleanupPopup);
-    } catch {
-      cleanupPopup();
-    }
+    try { window?.once?.('closed', cleanup); } catch { cleanup(); }
     this.trackOpener(webContents, openerWcId);
     return window;
   }
 
-  // Standalone utility windows (view source, …): tracked for shutdown, but
-  // with no opener cascade since the user owns their lifetime.
-  openUrlPopup(url, { title = 'ChatGPT', width = DEFAULT_POPUP_WIDTH, height = DEFAULT_POPUP_HEIGHT, session = null } = {}) {
-    if (typeof url !== 'string' || !url) return null;
-    let window = null;
-    try {
-      window = this.spawnPopup(
-        session ? { webPreferences: { session } } : {},
-        buildPopupOptions({ width, height }, { iconPath: this.iconPath, title }),
-        { webContents: null, openerWcId: null },
-      );
-    } catch {
-      return null;
-    }
+  openUtilityPopup(target, { title = 'ChatGPT', width = DEFAULT_POPUP_WIDTH, height = DEFAULT_POPUP_HEIGHT, session = null, toUrl = (v) => v, onClosed = null } = {}) {
+    if (typeof target !== 'string' || !target) return null;
+    const window = safe(() => this.spawnPopup(
+      session ? { webPreferences: { session } } : {},
+      buildPopupOptions({ width, height }, { iconPath: this.iconPath, title }),
+      { webContents: null, openerWcId: null },
+    ));
     if (!window) return null;
-    try {
-      Promise.resolve(window.webContents?.loadURL?.(url)).catch(() => {});
-    } catch {
-      // The window stays open on the default error page.
-    }
+    safe(() => Promise.resolve(window.webContents?.loadURL?.(toUrl(target))).catch(() => {}));
+    if (onClosed) safe(() => window.once('closed', onClosed));
     return window;
   }
 
-  // File-backed utility windows (print preview, reader mode, …). The file is
-  // removed when the window closes; only files under the preview directory
-  // are ever deleted.
-  previewDir() {
-    const path = require('node:path');
-    const base = this.tempDirOverride || require('electron').app.getPath('temp');
-    return path.join(base, 'chatgpt-preview');
-  }
+  openUrlPopup(url, opts = {}) { return this.openUtilityPopup(url, opts); }
+  previewDir() { return path.join(this.tempDirOverride || require('electron').app.getPath('temp'), 'chatgpt-preview'); }
 
   previewPath(filename) {
-    const crypto = require('node:crypto');
-    const path = require('node:path');
-    const safe = String(filename || 'preview').replace(/[^a-zA-Z0-9_.-]+/g, '_').slice(0, 64) || 'preview';
-    return { dir: this.previewDir(), file: path.join(this.previewDir(), `${Date.now()}-${crypto.randomUUID().slice(0, 8)}-${safe}`) };
+    const safeName = String(filename || 'preview').replace(/[^a-zA-Z0-9_.-]+/g, '_').slice(0, 64) || 'preview';
+    const dir = this.previewDir();
+    return { dir, file: path.join(dir, `${Date.now()}-${crypto.randomUUID().slice(0, 8)}-${safeName}`) };
   }
 
   openFilePopup(filePath, { title = 'ChatGPT' } = {}) {
-    if (typeof filePath !== 'string' || !filePath) return null;
-    let window = null;
-    try {
-      window = this.spawnPopup(
-        {},
-        buildPopupOptions({ width: 960, height: 680 }, { iconPath: this.iconPath, title }),
-        { webContents: null, openerWcId: null },
-      );
-    } catch {
-      return null;
-    }
-    if (!window) return null;
-    try {
-      const { pathToFileURL } = require('node:url');
-      Promise.resolve(window.webContents?.loadURL?.(pathToFileURL(filePath).href)).catch(() => {});
-    } catch {
-      // The window stays open on the default error page.
-    }
-    try {
-      window.once('closed', () => {
-        try {
-          const path = require('node:path');
-          const resolved = path.resolve(filePath);
-          const dir = path.resolve(this.previewDir()) + path.sep;
-          if (resolved.startsWith(dir)) require('node:fs').unlinkSync(resolved);
-        } catch {
-          // Preview cleanup is best effort.
-        }
-      });
-    } catch {
-      // Preview cleanup is best effort.
-    }
-    return window;
+    return this.openUtilityPopup(filePath, {
+      title, width: 960, height: 680, toUrl: (p) => pathToFileURL(p).href,
+      onClosed: () => safe(() => { const r = path.resolve(filePath); if (r.startsWith(path.resolve(this.previewDir()) + path.sep)) fs.unlinkSync(r); }),
+    });
   }
 
   trackOpener(webContents, openerWcId) {
-    if (!Number.isInteger(openerWcId)) return;
-    if (!webContents || typeof webContents.once !== 'function' || this.trackedOpeners.has(webContents)) return;
+    if (!Number.isInteger(openerWcId) || typeof webContents?.once !== 'function' || this.trackedOpeners.has(webContents)) return;
     this.trackedOpeners.add(webContents);
-    try {
-      webContents.once('destroyed', () => this.closePopupsOf(openerWcId));
-    } catch {
-      // Opener teardown is best effort; orphaned popups stay user-closable.
-    }
+    safe(() => webContents.once('destroyed', () => this.closePopupsOf(openerWcId)));
   }
 
   untrack(popupWcId) {
@@ -380,56 +186,28 @@ class PopupManager {
     if (!record) return false;
     this.popups.delete(popupWcId);
     const owned = this.byOpener.get(record.openerWcId);
-    if (owned) {
-      owned.delete(popupWcId);
-      if (!owned.size) this.byOpener.delete(record.openerWcId);
-    }
+    if (owned && (owned.delete(popupWcId), !owned.size)) this.byOpener.delete(record.openerWcId);
     return true;
   }
 
   closePopupsOf(openerWcId) {
     const owned = this.byOpener.get(openerWcId);
-    if (!owned || !owned.size) return 0;
+    if (!owned?.size) return 0;
     this.byOpener.delete(openerWcId);
     let closed = 0;
     for (const popupWcId of [...owned]) {
       const record = this.popups.get(popupWcId);
       if (!record) continue;
-      try {
-        record.window?.close?.();
-        closed += 1;
-      } catch {
-        // A popup that refuses to close stays tracked until 'closed' fires.
-        let retry = this.byOpener.get(openerWcId);
-        if (!retry) {
-          retry = new Set();
-          this.byOpener.set(openerWcId, retry);
-        }
-        retry.add(popupWcId);
-      }
+      try { record.window?.close?.(); closed += 1; } catch { addOwned(this.byOpener, openerWcId, popupWcId); }
     }
     return closed;
   }
 
   closeAll() {
     let closed = 0;
-    for (const [, record] of [...this.popups]) {
-      try {
-        record.window?.close?.();
-        closed += 1;
-      } catch {
-        // Shutdown continues through windows that refuse to close.
-      }
-    }
+    for (const [, record] of [...this.popups]) safe(() => { record.window?.close?.(); closed += 1; });
     return closed;
   }
 }
 
-module.exports = {
-  DEFAULT_POPUP_WIDTH,
-  DEFAULT_POPUP_HEIGHT,
-  PopupManager,
-  buildPopupOptions,
-  parseWindowFeatures,
-  wantsPopupWindow,
-};
+module.exports = { DEFAULT_POPUP_WIDTH, DEFAULT_POPUP_HEIGHT, PopupManager, buildPopupOptions, parseWindowFeatures, wantsPopupWindow };

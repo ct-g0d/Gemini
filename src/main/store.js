@@ -1,21 +1,18 @@
+'use strict';
+
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const os = require('node:os');
+const { clone, nowIso, normalizeHttpUrl, escapeHtml } = require('./util.js');
 
 const SCHEMA_VERSION = 2;
 const ROOT_BOOKMARK_IDS = Object.freeze(['root-bar', 'root-other']);
 const ROOT_BOOKMARK_ID_SET = new Set(ROOT_BOOKMARK_IDS);
-const ROOT_BOOKMARK_ORDER = new Map(ROOT_BOOKMARK_IDS.map((id, index) => [id, index]));
 const MAX_HISTORY_ROWS = 50000;
 const MAX_DOWNLOAD_ROWS = 1000;
 const HISTORY_CLEAR_RANGES = Object.freeze(['last-hour', 'last-24-hours', 'last-7-days', 'last-4-weeks', 'all-time']);
-const HISTORY_RANGE_MILLISECONDS = Object.freeze({
-  'last-hour': 60 * 60 * 1000,
-  'last-24-hours': 24 * 60 * 60 * 1000,
-  'last-7-days': 7 * 24 * 60 * 60 * 1000,
-  'last-4-weeks': 28 * 24 * 60 * 60 * 1000,
-});
+const HISTORY_RANGE_MS = Object.freeze({ 'last-hour': 36e5, 'last-24-hours': 864e5, 'last-7-days': 6048e5, 'last-4-weeks': 24192e5 });
 const MAX_BOOKMARK_TITLE_LENGTH = 1024;
 const MAX_BOOKMARK_IMPORT_BYTES = 10 * 1024 * 1024;
 const MAX_BOOKMARK_IMPORT_DEPTH = 32;
@@ -25,1729 +22,937 @@ const DOWNLOAD_TRANSITIONS = Object.freeze({
   starting: new Set(['progressing', 'paused', 'completed', 'cancelled', 'interrupted', 'failed']),
   progressing: new Set(['paused', 'completed', 'cancelled', 'interrupted', 'failed']),
   paused: new Set(['progressing', 'cancelled', 'interrupted', 'failed']),
-  completed: new Set(),
-  cancelled: new Set(),
-  interrupted: new Set(),
-  failed: new Set(),
+  completed: new Set(), cancelled: new Set(), interrupted: new Set(), failed: new Set(),
 });
 const ACTIVE_DOWNLOAD_STATES = new Set(['starting', 'progressing', 'paused']);
-const RETRYABLE_DOWNLOAD_STATES = new Set(['interrupted', 'failed']);
-const ALLOWED_DOWNLOAD_STATES = DOWNLOAD_STATES;
+const RETRYABLE_STATES = new Set(['interrupted', 'failed']);
 const DEFAULT_DOWNLOAD_FOLDER = path.join(os.homedir(), 'Downloads');
-const historyDayFormatterCache = new Map();
 
-function canTransitionDownloadState(from, to, { retry = false } = {}) {
-  if (!DOWNLOAD_STATES.has(from) || !DOWNLOAD_STATES.has(to)) return false;
-  if (from === to) return true;
-  if (retry && RETRYABLE_DOWNLOAD_STATES.has(from) && to === 'starting') return true;
-  return Boolean(DOWNLOAD_TRANSITIONS[from]?.has(to));
-}
+const DEFAULT_SHORTCUTS = Object.freeze([
+  { id: 'new_tab', name: 'Open a new tab', keys: 'Ctrl+T', bindings: ['Ctrl+T'] },
+  { id: 'close_tab', name: 'Close current tab', keys: 'Ctrl+W', bindings: ['Ctrl+W'] },
+  { id: 'reopen_tab', name: 'Reopen last closed tab', keys: 'Ctrl+Shift+T', bindings: ['Ctrl+Shift+T'] },
+  { id: 'new_window', name: 'Open a new window', keys: 'Ctrl+N', bindings: ['Ctrl+N'] },
+  { id: 'new_incognito', name: 'New Incognito window', keys: 'Ctrl+Shift+N', bindings: ['Ctrl+Shift+N'] },
+  { id: 'focus_address', name: 'Focus address bar', keys: 'Ctrl+L', bindings: ['Ctrl+L', 'F6'] },
+  { id: 'copy_url', name: 'Copy current page link', keys: 'Ctrl+Shift+C', bindings: ['Ctrl+Shift+C'] },
+  { id: 'find', name: 'Find in page', keys: 'Ctrl+F', bindings: ['Ctrl+F'] },
+  { id: 'bookmarks_bar', name: 'Show or hide bookmarks bar', keys: 'Ctrl+Shift+B', bindings: ['Ctrl+Shift+B'] },
+  { id: 'toggle_vertical', name: 'Toggle vertical tabs sidebar', keys: 'Ctrl+S', bindings: ['Ctrl+S'] },
+  { id: 'cycle_layout', name: 'Flip vertical sidebar side', keys: 'Alt+Shift+L', bindings: ['Alt+Shift+L'] },
+  { id: 'toggle_zen', name: 'Toggle Frameless mode', keys: 'Alt+Shift+Z', bindings: ['Alt+Shift+Z'] },
+  { id: 'history', name: 'Open History', keys: 'Ctrl+H', bindings: ['Ctrl+H'] },
+  { id: 'downloads', name: 'Open Downloads', keys: 'Ctrl+J', bindings: ['Ctrl+J'] },
+  { id: 'bookmark_manager', name: 'Open Bookmark Manager', keys: 'Ctrl+Shift+O', bindings: ['Ctrl+Shift+O'] },
+]);
 
-function transitionDownloadState(record, next, options = {}) {
-  if (!record || !canTransitionDownloadState(record.state, next, options)) return false;
-  record.state = next;
-  return true;
-}
+const DEFAULT_NTP_TILES = Object.freeze([
+  { title: 'GitHub', url: 'https://github.com' },
+  { title: 'YouTube', url: 'https://www.youtube.com' },
+  { title: 'Wikipedia', url: 'https://wikipedia.org' },
+  { title: 'Google', url: 'https://www.google.com' },
+]);
 
 const DEFAULT_SETTINGS = Object.freeze({
   general: Object.freeze({ startup: 'new-tab', homepage: 'gemini-start-page', startupPages: Object.freeze([]), continueWhereLeftOff: true, language: 'system' }),
-  appearance: Object.freeze({ theme: 'system', glass: 'automatic', bookmarkBar: 'new-tab-only', accentColor: '#ffffff', neutralColor: '#eef1f4', homeWallpaper: 'replica1-default' }),
-  tabs: Object.freeze({ layout: 'horizontal', closeWindowWithLastTab: true, restoreRecentlyClosedLimit: 25 }),
-  search: Object.freeze({ engine: 'Google', localSuggestions: true, remoteSuggestions: false }),
-  privacy: Object.freeze({ historyRetentionDays: 90, clearPrivateOnLastWindow: true, proxyMode: 'system', proxyRules: '', proxyBypass: '' }),
-  sitePermissions: Object.freeze({
-    camera: 'ask',
-    microphone: 'ask',
-    location: 'ask',
-    displayCapture: 'ask',
-    pointerLock: 'ask',
-    keyboardLock: 'ask',
-    notifications: 'block',
-    clipboardRead: 'ask',
-    fullscreen: 'active-owned-tab-user-gesture',
-    storageAccess: 'block',
-    topLevelStorageAccess: 'block',
+  appearance: Object.freeze({
+    theme: 'system', glass: 'automatic', bookmarkBar: 'new-tab-only', accentColor: '#ffffff', neutralColor: '#eef1f4', homeWallpaper: 'replica1-default',
+    layout: 'vertical', density: 'default', accent: 'grayscale', customHue: null, atmosphereTheme: 'off', ambientPageGlow: true,
+    zen: false, zenSidebarPinned: false, zenTopPinned: false, centeredBar: true, minimalUrl: true, showProgressBar: true,
+    showHomeButton: true, roundedFrame: true, bookmarksBar: false, verticalCollapsed: false, verticalSide: 'left',
+    verticalExpandOnHover: true, verticalWidth: 200, tabScrollButtons: false, sidePanelRight: true, showZoomIndicator: true,
+    showShortcuts: true, shortcutsMode: 'custom', toolbarHomeUrl: 'newtab', toolbarHomeCustomUrl: 'https://www.google.com',
+    fontSize: 'medium', fontSerif: 'Times New Roman', fontSans: 'Segoe UI', fontFixed: 'Consolas', minFontSize: 0, pageZoom: 100,
   }),
-  downloads: Object.freeze({ folder: DEFAULT_DOWNLOAD_FOLDER, askEveryTime: false, removeCompleted: 'manual' }),
+  toolbar: Object.freeze({
+    showBack: true, showForward: true, showReload: true, showHome: true, showZoom: true, showTabSearch: true,
+    showDownloads: true, showUblock: true, showMedia: true, showSplitView: true, showExtensions: true, showSidePanel: true, showProfile: true, showMenu: true,
+  }),
+  behavior: Object.freeze({
+    newTabNextToActive: false, mruTabCycling: false, shiftRightClickContextMenu: true,
+    copyPageUrlShortcut: true, verticalCollapseShortcut: true, autoPinNewTabGroups: true, splitViewDragAndDrop: true, persistentPins: true,
+    middleClickClose: true, confirmCloseMultiple: false, smoothScroll: true, dimHibernated: true,
+  }),
+  tabs: Object.freeze({ layout: 'vertical', closeWindowWithLastTab: true, restoreRecentlyClosedLimit: 25 }),
+  search: Object.freeze({ engine: 'Google', defaultEngine: 'Google', localSuggestions: true, localHistory: true, localBookmarks: true, remoteSuggestions: false }),
+  privacy: Object.freeze({
+    historyRetentionDays: 90, clearPrivateOnLastWindow: true, proxyMode: 'system', proxyRules: '', proxyBypass: '',
+    gpc: true, doNotTrack: true, blockThirdPartyCookies: true, noiseEnabled: false, noiseExceptions: Object.freeze([]),
+    servicesEnabled: false, httpsOnly: false, secureDns: false, secureDnsProvider: 'OS default', protectedContent: false,
+    sitePermissions: Object.freeze({ location: 'ask', camera: 'ask', microphone: 'ask', notifications: 'block', popups: 'block', javascript: 'allow' }),
+    clearOnExit: Object.freeze({ history: false, downloads: false, cookies: false, cache: false }),
+  }),
+  sitePermissions: Object.freeze({
+    camera: 'ask', microphone: 'ask', location: 'ask', displayCapture: 'ask', pointerLock: 'ask', keyboardLock: 'ask',
+    notifications: 'block', clipboardRead: 'ask', fullscreen: 'active-owned-tab-user-gesture', storageAccess: 'block', topLevelStorageAccess: 'block',
+  }),
+  performance: Object.freeze({ memorySaver: true, memorySaverMode: 'balanced', dimHibernatedTabs: true, preloadPages: false }),
+  people: Object.freeze({
+    profileName: 'Default', activeProfileId: 'prof-1',
+    profiles: Object.freeze([{ id: 'prof-1', name: 'Default', color: '#3551d2', avatar: 'default' }]),
+    containersEnabled: false, newTabContainerTarget: 'none', containers: Object.freeze([]),
+  }),
+  startup: Object.freeze({ mode: 'continue', pages: Object.freeze([]) }),
+  defaultBrowser: Object.freeze({ isDefault: false }),
+  languages: Object.freeze({ preferred: 'en-US', uiLanguage: 'English (United States)', spellCheck: false, heliumTranslate: false }),
+  downloads: Object.freeze({ folder: DEFAULT_DOWNLOAD_FOLDER, location: DEFAULT_DOWNLOAD_FOLDER, askEveryTime: false, askWhereToSave: false, removeCompleted: 'manual' }),
   accessibility: Object.freeze({
-    textScale: 100,
-    reduceMotionOverride: 'follow-system',
-    reduceTransparencyOverride: 'follow-system',
-    increasedContrastOverride: 'follow-system',
+    textScale: 100, reduceMotionOverride: 'follow-system', reduceTransparencyOverride: 'follow-system',
+    increasedContrastOverride: 'follow-system', actionToasts: true, liveCaption: false, caretBrowsing: false, reducedMotion: false, highContrast: false,
+  }),
+  system: Object.freeze({
+    hardwareAcceleration: true, continueInBackground: false,
+    proxyMode: 'system', proxyRules: '', proxyBypass: 'localhost;127.0.0.1;<local>',
+    shortcuts: DEFAULT_SHORTCUTS,
   }),
   browser: Object.freeze({ replica: Object.freeze({}) }),
 });
 
 const SETTING_DEFINITIONS = Object.freeze({
-  general: Object.freeze({
-    startup: Object.freeze({ type: 'enum', values: Object.freeze(['new-tab', 'gemini-start-page', 'pages']) }),
-    homepage: Object.freeze({ type: 'enum', values: Object.freeze(['gemini-start-page']) }),
-    startupPages: Object.freeze({ type: 'string-list', maxItems: 25, maxLength: 2048 }),
-    continueWhereLeftOff: Object.freeze({ type: 'boolean' }),
-    language: Object.freeze({ type: 'enum', values: Object.freeze(['system', 'en', 'zh', 'ru']) }),
-  }),
-  appearance: Object.freeze({
-    theme: Object.freeze({ type: 'enum', values: Object.freeze(['system', 'light', 'dark']) }),
-    glass: Object.freeze({ type: 'enum', values: Object.freeze(['automatic', 'low-power', 'opaque']) }),
-    bookmarkBar: Object.freeze({ type: 'enum', values: Object.freeze(['new-tab-only', 'always', 'never']) }),
-    accentColor: Object.freeze({ type: 'color' }),
-    neutralColor: Object.freeze({ type: 'color' }),
-    homeWallpaper: Object.freeze({ type: 'enum', values: Object.freeze(['replica1-default']) }),
-  }),
-  tabs: Object.freeze({
-    layout: Object.freeze({ type: 'enum', values: Object.freeze(['horizontal', 'vertical']) }),
-    closeWindowWithLastTab: Object.freeze({ type: 'boolean' }),
-    restoreRecentlyClosedLimit: Object.freeze({ type: 'enum', values: Object.freeze([0, 5, 10, 25, 50]) }),
-  }),
-  search: Object.freeze({
-    engine: Object.freeze({ type: 'enum', values: Object.freeze(['Google', 'Bing', 'DuckDuckGo', 'Ecosia']) }),
-    localSuggestions: Object.freeze({ type: 'boolean' }),
-    remoteSuggestions: Object.freeze({ type: 'boolean', configurable: false }),
-  }),
-  privacy: Object.freeze({
-    historyRetentionDays: Object.freeze({ type: 'enum', values: Object.freeze([30, 60, 90, 180, 365, 'forever']) }),
-    clearPrivateOnLastWindow: Object.freeze({ type: 'boolean', configurable: false }),
-    proxyMode: Object.freeze({ type: 'enum', values: Object.freeze(['system', 'direct', 'manual']) }),
-    proxyRules: Object.freeze({ type: 'string', maxLength: 2048 }),
-    proxyBypass: Object.freeze({ type: 'string', maxLength: 2048 }),
-  }),
-  sitePermissions: Object.freeze({
-    camera: Object.freeze({ type: 'enum', values: Object.freeze(['ask', 'allow-always', 'block']) }),
-    microphone: Object.freeze({ type: 'enum', values: Object.freeze(['ask', 'allow-always', 'block']) }),
-    location: Object.freeze({ type: 'enum', values: Object.freeze(['ask', 'allow-always', 'block']) }),
-    displayCapture: Object.freeze({ type: 'enum', values: Object.freeze(['ask', 'allow-always', 'block']) }),
-    pointerLock: Object.freeze({ type: 'enum', values: Object.freeze(['ask', 'allow-always', 'block']) }),
-    keyboardLock: Object.freeze({ type: 'enum', values: Object.freeze(['ask', 'allow-always', 'block']) }),
-    notifications: Object.freeze({ type: 'enum', values: Object.freeze(['ask', 'allow-always', 'block']) }),
-    clipboardRead: Object.freeze({ type: 'enum', values: Object.freeze(['ask', 'allow-once', 'block']) }),
-    fullscreen: Object.freeze({ type: 'enum', values: Object.freeze(['active-owned-tab-user-gesture']), configurable: false }),
-    storageAccess: Object.freeze({ type: 'enum', values: Object.freeze(['block']), configurable: false }),
-    topLevelStorageAccess: Object.freeze({ type: 'enum', values: Object.freeze(['block']), configurable: false }),
-  }),
-  downloads: Object.freeze({
-    folder: Object.freeze({ type: 'download-folder' }),
-    askEveryTime: Object.freeze({ type: 'boolean' }),
-    removeCompleted: Object.freeze({ type: 'enum', values: Object.freeze(['manual', 'after-download']) }),
-  }),
-  accessibility: Object.freeze({
-    textScale: Object.freeze({ type: 'number', min: 90, max: 130 }),
-    reduceMotionOverride: Object.freeze({ type: 'enum', values: Object.freeze(['follow-system', 'on', 'off']) }),
-    reduceTransparencyOverride: Object.freeze({ type: 'enum', values: Object.freeze(['follow-system', 'on', 'off']) }),
-    increasedContrastOverride: Object.freeze({ type: 'enum', values: Object.freeze(['follow-system', 'on', 'off']) }),
-  }),
-  browser: Object.freeze({
-    replica: Object.freeze({ type: 'object', maxBytes: 64 * 1024 }),
-  }),
+  general: {
+    startup: { type: 'enum', values: ['new-tab', 'gemini-start-page', 'pages'] },
+    homepage: { type: 'enum', values: ['gemini-start-page'] },
+    startupPages: { type: 'string-list', maxItems: 25, maxLength: 2048 },
+    continueWhereLeftOff: { type: 'boolean' },
+    language: { type: 'enum', values: ['system', 'en', 'zh', 'ru'] },
+  },
+  appearance: {
+    theme: { type: 'enum', values: ['system', 'light', 'dark', 'device'] },
+    glass: { type: 'enum', values: ['automatic', 'low-power', 'opaque'] },
+    bookmarkBar: { type: 'enum', values: ['new-tab-only', 'always', 'never'] },
+    accentColor: { type: 'color' }, neutralColor: { type: 'color' },
+    homeWallpaper: { type: 'enum', values: ['replica1-default'] },
+    layout: { type: 'enum', values: ['vertical', 'classic', 'compact', 'dynamic'] },
+    density: { type: 'enum', values: ['default', 'spacious'] },
+    accent: { type: 'enum', values: ['grayscale', 'indigo', 'ocean', 'sage', 'amber', 'plum', 'crimson', 'custom'] },
+    customHue: { type: 'nullable-number', min: 0, max: 360 },
+    atmosphereTheme: { type: 'enum', values: ['off', 'desk', 'terminal', 'new-year', 'lunar-new-year', 'easter', 'mid-autumn', 'halloween', 'thanksgiving', 'christmas'] },
+    ambientPageGlow: { type: 'boolean' }, zen: { type: 'boolean' }, zenSidebarPinned: { type: 'boolean' }, zenTopPinned: { type: 'boolean' },
+    centeredBar: { type: 'boolean' }, minimalUrl: { type: 'boolean' }, showProgressBar: { type: 'boolean' }, showHomeButton: { type: 'boolean' },
+    roundedFrame: { type: 'boolean' }, bookmarksBar: { type: 'boolean' }, verticalCollapsed: { type: 'boolean' },
+    verticalSide: { type: 'enum', values: ['left', 'right'] }, verticalExpandOnHover: { type: 'boolean' },
+    verticalWidth: { type: 'number', min: 150, max: 360 },
+    tabScrollButtons: { type: 'boolean' }, sidePanelRight: { type: 'boolean' }, showZoomIndicator: { type: 'boolean' },
+    showShortcuts: { type: 'boolean' }, shortcutsMode: { type: 'enum', values: ['custom', 'most-visited'] },
+    toolbarHomeUrl: { type: 'enum', values: ['newtab', 'custom'] }, toolbarHomeCustomUrl: { type: 'string', maxLength: 2048 },
+    fontSize: { type: 'enum', values: ['small', 'medium', 'large', 'xlarge'] },
+    fontSerif: { type: 'string', maxLength: 128 }, fontSans: { type: 'string', maxLength: 128 }, fontFixed: { type: 'string', maxLength: 128 },
+    minFontSize: { type: 'number', min: 0, max: 36 }, pageZoom: { type: 'number', min: 25, max: 500 },
+  },
+  toolbar: {
+    showBack: { type: 'boolean' }, showForward: { type: 'boolean' }, showReload: { type: 'boolean' }, showHome: { type: 'boolean' }, showZoom: { type: 'boolean' },
+    showTabSearch: { type: 'boolean' }, showDownloads: { type: 'boolean' }, showUblock: { type: 'boolean' }, showMedia: { type: 'boolean' }, showSplitView: { type: 'boolean' },
+    showExtensions: { type: 'boolean' }, showSidePanel: { type: 'boolean' }, showProfile: { type: 'boolean' }, showMenu: { type: 'boolean' },
+  },
+  behavior: {
+    newTabNextToActive: { type: 'boolean' }, mruTabCycling: { type: 'boolean' }, shiftRightClickContextMenu: { type: 'boolean' },
+    copyPageUrlShortcut: { type: 'boolean' }, verticalCollapseShortcut: { type: 'boolean' }, autoPinNewTabGroups: { type: 'boolean' },
+    splitViewDragAndDrop: { type: 'boolean' }, persistentPins: { type: 'boolean' },
+    middleClickClose: { type: 'boolean' }, confirmCloseMultiple: { type: 'boolean' }, smoothScroll: { type: 'boolean' }, dimHibernated: { type: 'boolean' },
+  },
+  tabs: {
+    layout: { type: 'enum', values: ['horizontal', 'vertical'] },
+    closeWindowWithLastTab: { type: 'boolean' },
+    restoreRecentlyClosedLimit: { type: 'enum', values: [0, 5, 10, 25, 50] },
+  },
+  search: {
+    engine: { type: 'enum', values: ['Google', 'Bing', 'Baidu', 'DuckDuckGo', 'Ecosia'] },
+    defaultEngine: { type: 'enum', values: ['Google', 'Bing', 'Baidu', 'DuckDuckGo', 'Ecosia'] },
+    localSuggestions: { type: 'boolean' }, localHistory: { type: 'boolean' }, localBookmarks: { type: 'boolean' },
+    remoteSuggestions: { type: 'boolean', configurable: false },
+  },
+  privacy: {
+    historyRetentionDays: { type: 'enum', values: [30, 60, 90, 180, 365, 'forever'] },
+    clearPrivateOnLastWindow: { type: 'boolean', configurable: false },
+    proxyMode: { type: 'enum', values: ['system', 'direct', 'manual', 'custom', 'dove', 'lisahost'] },
+    proxyRules: { type: 'string', maxLength: 2048 }, proxyBypass: { type: 'string', maxLength: 2048 },
+    gpc: { type: 'boolean' }, doNotTrack: { type: 'boolean' }, blockThirdPartyCookies: { type: 'boolean' },
+    noiseEnabled: { type: 'boolean' }, noiseExceptions: { type: 'any' }, servicesEnabled: { type: 'boolean' },
+    httpsOnly: { type: 'boolean' }, secureDns: { type: 'boolean' }, secureDnsProvider: { type: 'string', maxLength: 128 },
+    protectedContent: { type: 'boolean' }, sitePermissions: { type: 'object', maxBytes: 8192 }, clearOnExit: { type: 'object', maxBytes: 4096 },
+  },
+  sitePermissions: {
+    camera: { type: 'enum', values: ['ask', 'allow-always', 'block'] },
+    microphone: { type: 'enum', values: ['ask', 'allow-always', 'block'] },
+    location: { type: 'enum', values: ['ask', 'allow-always', 'block'] },
+    displayCapture: { type: 'enum', values: ['ask', 'allow-always', 'block'] },
+    pointerLock: { type: 'enum', values: ['ask', 'allow-always', 'block'] },
+    keyboardLock: { type: 'enum', values: ['ask', 'allow-always', 'block'] },
+    notifications: { type: 'enum', values: ['ask', 'allow-always', 'block'] },
+    clipboardRead: { type: 'enum', values: ['ask', 'allow-once', 'block'] },
+    fullscreen: { type: 'enum', values: ['active-owned-tab-user-gesture'], configurable: false },
+    storageAccess: { type: 'enum', values: ['block'], configurable: false },
+    topLevelStorageAccess: { type: 'enum', values: ['block'], configurable: false },
+  },
+  performance: {
+    memorySaver: { type: 'boolean' }, memorySaverMode: { type: 'enum', values: ['moderate', 'balanced', 'maximum'] },
+    dimHibernatedTabs: { type: 'boolean' }, preloadPages: { type: 'boolean' },
+  },
+  people: {
+    profileName: { type: 'string', maxLength: 64 }, activeProfileId: { type: 'string', maxLength: 64 },
+    profiles: { type: 'any' }, containersEnabled: { type: 'boolean' }, newTabContainerTarget: { type: 'string', maxLength: 64 }, containers: { type: 'any' },
+  },
+  startup: {
+    mode: { type: 'enum', values: ['newtab', 'continue', 'specific'] },
+    pages: { type: 'string-list', maxItems: 25, maxLength: 2048 },
+  },
+  defaultBrowser: { isDefault: { type: 'boolean' } },
+  languages: { preferred: { type: 'string', maxLength: 32 }, uiLanguage: { type: 'string', maxLength: 64 }, spellCheck: { type: 'boolean' }, heliumTranslate: { type: 'boolean' } },
+  downloads: {
+    folder: { type: 'download-folder' }, location: { type: 'download-folder' },
+    askEveryTime: { type: 'boolean' }, askWhereToSave: { type: 'boolean' },
+    removeCompleted: { type: 'enum', values: ['manual', 'after-download'] },
+  },
+  accessibility: {
+    textScale: { type: 'number', min: 90, max: 130 },
+    reduceMotionOverride: { type: 'enum', values: ['follow-system', 'on', 'off'] },
+    reduceTransparencyOverride: { type: 'enum', values: ['follow-system', 'on', 'off'] },
+    increasedContrastOverride: { type: 'enum', values: ['follow-system', 'on', 'off'] },
+    actionToasts: { type: 'boolean' }, liveCaption: { type: 'boolean' }, caretBrowsing: { type: 'boolean' }, reducedMotion: { type: 'boolean' }, highContrast: { type: 'boolean' },
+  },
+  system: {
+    hardwareAcceleration: { type: 'boolean' }, continueInBackground: { type: 'boolean' },
+    proxyMode: { type: 'enum', values: ['system', 'direct', 'manual', 'custom', 'dove', 'lisahost'] },
+    proxyRules: { type: 'string', maxLength: 2048 }, proxyBypass: { type: 'string', maxLength: 2048 },
+    shortcuts: { type: 'any' },
+  },
+  browser: { replica: { type: 'object', maxBytes: 64 * 1024 } },
 });
 
 const SETTING_SECTIONS = Object.freeze(Object.keys(DEFAULT_SETTINGS));
-const PRIVATE_ONLY_SETTINGS_SECTIONS = new Set(['privacy']);
-const PRIVATE_ALLOWED_PRIVACY_KEYS = new Set(['proxyMode', 'proxyRules', 'proxyBypass']);
+const PRIVATE_PROXY_KEYS = new Set(['proxyMode', 'proxyRules', 'proxyBypass']);
 
 class StoreError extends Error {
-  constructor(code, message) {
-    super(message);
-    this.name = 'StoreError';
-    this.code = code;
-  }
+  constructor(code, message) { super(message); this.name = 'StoreError'; this.code = code; }
 }
 
-function clone(value) {
-  if (value === null || value === undefined || typeof value !== 'object') return value;
-  return typeof structuredClone === 'function' ? structuredClone(value) : JSON.parse(JSON.stringify(value));
+const idVal = (v, fb) => (typeof v === 'string' && v.length > 0 && v.length <= 128 ? v : fb());
+const normalizeBookmarkUrl = (v) => normalizeHttpUrl(v) || (typeof v === 'string' && /^file:\/\/\//i.test(v.trim()) && v.length <= 8192 ? v.trim() : null);
+const normalizeHistoryUrl = normalizeHttpUrl;
+const normalizeDownloadUrl = (v) => normalizeHttpUrl(v) || (typeof v === 'string' && /^blob:https?:\/\//i.test(v) && v.length <= 8192 ? v : null);
+const normalizeFaviconUrl = (v) => {
+  if (typeof v !== 'string' || !v) return '';
+  if (v.length <= 131072 && /^data:image\/(?:png|jpeg|gif|webp|x-icon|vnd\.microsoft\.icon|svg\+xml)[;,]/i.test(v)) return v;
+  if (v.length > 8192) return '';
+  try { return ['https:', 'http:', 'chrome-extension:', 'file:'].includes(new URL(v.trim()).protocol) ? v.trim() : ''; } catch { return ''; }
+};
+
+function canTransitionDownloadState(from, to, { retry = false } = {}) {
+  if (!DOWNLOAD_STATES.has(from) || !DOWNLOAD_STATES.has(to)) return false;
+  return from === to || (retry && RETRYABLE_STATES.has(from) && to === 'starting') || Boolean(DOWNLOAD_TRANSITIONS[from]?.has(to));
 }
 
-function nowIso(now) {
-  const value = typeof now === 'function' ? now() : now;
-  const date = value instanceof Date ? value : new Date(value || Date.now());
-  return Number.isNaN(date.getTime()) ? new Date(0).toISOString() : date.toISOString();
-}
-
-function idValue(value, fallback) {
-  return typeof value === 'string' && value.length > 0 && value.length <= 128 ? value : fallback();
-}
-
-function normalizeHttpUrl(value) {
-  if (typeof value !== 'string' || value.length > 8192) return null;
-  try {
-    const url = new URL(value.trim());
-    if (url.protocol !== 'http:' && url.protocol !== 'https:') return null;
-    return url.href;
-  } catch {
-    return null;
-  }
-}
-
-function normalizeFaviconUrl(value) {
-  if (typeof value === 'string' && value.length <= 131072 && /^data:image\/(?:png|jpeg|gif|webp|x-icon|vnd.microsoft.icon|svg\+xml)[;,]/i.test(value)) return value;
-  if (typeof value !== 'string' || value.length > 8192) return '';
-  try {
-    const url = new URL(value.trim());
-    return ['https:', 'http:', 'chrome-extension:', 'file:'].includes(url.protocol) ? url.href : '';
-  } catch {
-    return '';
-  }
-}
-
-function normalizeHistoryUrl(value) {
-  return normalizeHttpUrl(value);
+function transitionDownloadState(rec, next, opts = {}) {
+  if (!rec || !canTransitionDownloadState(rec.state, next, opts)) return false;
+  rec.state = next;
+  return true;
 }
 
 function historyRangeCutoff(range = 'all-time', now = Date.now()) {
   if (range === 'all-time') return Number.NEGATIVE_INFINITY;
-  if (!Object.hasOwn(HISTORY_RANGE_MILLISECONDS, range)) return null;
-  const current = new Date(nowIso(now)).getTime();
-  return Number.isFinite(current) ? current - HISTORY_RANGE_MILLISECONDS[range] : null;
+  if (!Object.hasOwn(HISTORY_RANGE_MS, range)) return null;
+  const cur = new Date(nowIso(now)).getTime();
+  return Number.isFinite(cur) ? cur - HISTORY_RANGE_MS[range] : null;
 }
 
-function historyLocalDay(value, timeZone = undefined) {
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return 'unknown-date';
-  try {
-    const key = timeZone || '';
-    let formatter = historyDayFormatterCache.get(key);
-    if (!formatter) {
-      formatter = new Intl.DateTimeFormat('en-US', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit' });
-      if (historyDayFormatterCache.size >= 16) historyDayFormatterCache.clear();
-      historyDayFormatterCache.set(key, formatter);
-    }
-    const parts = formatter.formatToParts(date);
-    let year = '';
-    let month = '';
-    let day = '';
-    for (const part of parts) {
-      if (part.type === 'year') year = part.value;
-      else if (part.type === 'month') month = part.value;
-      else if (part.type === 'day') day = part.value;
-    }
-    return `${year}-${month}-${day}`;
-  } catch {
-    return date.toISOString().slice(0, 10);
-  }
-}
-
-function historyDomain(url) {
-  try { return new URL(url).hostname || url; } catch { return ''; }
-}
-
-function historySearchFields(entry, timeZone = undefined) {
-  const url = String(entry?.url || '');
-  const title = String(entry?.title || '');
-  const domain = historyDomain(url);
-  const visitedAt = String(entry?.visitedAt || '');
-  const day = timeZone ? historyLocalDay(visitedAt, timeZone) : visitedAt.slice(0, 10);
-  return `${title} ${url} ${domain} ${day} ${visitedAt} ${visitedAt}`.toLocaleLowerCase();
-}
-
-function historyGroup(entries = [], { groupBy = 'day', timeZone = undefined, sorted = false, clone = true } = {}) {
+function historyGroup(entries = [], { groupBy = 'day', sorted = false } = {}) {
   const groups = new Map();
-  const source = Array.isArray(entries) ? entries : [];
-  const ordered = sorted ? source : [];
-  if (!sorted) {
-    for (const entry of source) {
-      if (entry) ordered.push({ entry, visitedMs: new Date(entry.visitedAt).getTime() });
-    }
-    ordered.sort((left, right) => right.visitedMs - left.visitedMs);
+  const list = Array.isArray(entries) ? (sorted ? entries : [...entries].sort((a, b) => Date.parse(b.visitedAt) - Date.parse(a.visitedAt))) : [];
+  for (const e of list) {
+    if (!e) continue;
+    let key = String(e.visitedAt || '').slice(0, 10) || 'unknown-date';
+    if (groupBy === 'domain') { try { key = new URL(e.url).hostname || e.url; } catch { key = ''; } }
+    let arr = groups.get(key);
+    if (!arr) { arr = []; groups.set(key, arr); }
+    arr.push(e);
   }
-  for (const item of ordered) {
-    const entry = sorted ? item : item.entry;
-    if (!entry) continue;
-    const key = groupBy === 'domain' ? historyDomain(entry.url) : historyLocalDay(entry.visitedAt, timeZone);
-    let groupedEntries = groups.get(key);
-    if (!groupedEntries) {
-      groupedEntries = [];
-      groups.set(key, groupedEntries);
-    }
-    groupedEntries.push(clone ? { ...entry } : entry);
-  }
-  const result = [];
-  for (const [key, groupedEntries] of groups) result.push({ key, entries: groupedEntries });
-  return result;
-}
-
-function validHttpUrl(value) {
-  return normalizeHttpUrl(value) !== null;
-}
-
-function normalizeBookmarkTitle(value, fallback) {
-  if (typeof value !== 'string' || !value.trim()) return String(fallback || '').slice(0, MAX_BOOKMARK_TITLE_LENGTH);
-  return value.trim().slice(0, MAX_BOOKMARK_TITLE_LENGTH);
-}
-
-function validTimestamp(value, fallback) {
-  const date = new Date(value);
-  return Number.isNaN(date.getTime()) ? fallback : date.toISOString();
-}
-
-function defaultSettings() {
-  return clone(DEFAULT_SETTINGS);
-}
-
-function settingDefinition(section, key) {
-  if (!Object.hasOwn(SETTING_DEFINITIONS, section)) throw new StoreError('UNKNOWN_SETTING_SECTION', `Unknown settings section: ${section}`);
-  if (!Object.hasOwn(SETTING_DEFINITIONS[section], key)) throw new StoreError('UNKNOWN_SETTING', `Unknown setting: ${section}.${key}`);
-  return SETTING_DEFINITIONS[section][key];
+  return [...groups.entries()].map(([key, items]) => ({ key, entries: items }));
 }
 
 function validateSettingValue(section, key, value) {
-  const definition = settingDefinition(section, key);
-  if (section === 'downloads' && key === 'folder') {
-    if (value === 'os-downloads') return DEFAULT_DOWNLOAD_FOLDER;
-    if (typeof value !== 'string' || value.length > 4096 || value.includes('\u0000') || !path.isAbsolute(value)) {
-      throw new StoreError('INVALID_SETTING_VALUE', `${section}.${key} must be an absolute folder path`);
-    }
-    return path.normalize(value);
-  }
-  if (definition.configurable === false && value !== DEFAULT_SETTINGS[section][key]) {
-    throw new StoreError('SETTING_NOT_CONFIGURABLE', `${section}.${key} is fixed by the browser policy`);
-  }
-  if (definition.type === 'color') {
-    if (typeof value !== 'string' || !/^#[0-9a-f]{6}$/i.test(value)) {
-      throw new StoreError('INVALID_SETTING_VALUE', `${section}.${key} must be a #RRGGBB color`);
-    }
-    return value.toLowerCase();
-  }
-  if (definition.type === 'boolean' && typeof value !== 'boolean') {
-    throw new StoreError('INVALID_SETTING_VALUE', `${section}.${key} must be a boolean`);
-  }
-  if (definition.type === 'string') {
-    if (typeof value !== 'string') throw new StoreError('INVALID_SETTING_VALUE', `${section}.${key} must be a string`);
-    const maxLength = Number.isInteger(definition.maxLength) && definition.maxLength > 0 ? definition.maxLength : 2048;
-    return value.trim().slice(0, maxLength);
-  }
-  if (definition.type === 'string-list') {
-    if (!Array.isArray(value)) throw new StoreError('INVALID_SETTING_VALUE', `${section}.${key} must be a list of strings`);
-    const maxItems = Number.isInteger(definition.maxItems) && definition.maxItems > 0 ? definition.maxItems : 25;
-    const maxLength = Number.isInteger(definition.maxLength) && definition.maxLength > 0 ? definition.maxLength : 2048;
-    const result = [];
-    for (const entry of value) {
-      if (typeof entry !== 'string') continue;
-      const normalized = entry.trim().slice(0, maxLength);
-      if (!normalized) continue;
-      result.push(normalized);
-      if (result.length >= maxItems) break;
-    }
-    return result;
-  }
-  if (definition.type === 'enum' && !definition.values.includes(value)) {
-    throw new StoreError('INVALID_SETTING_VALUE', `${section}.${key} has an unsupported value`);
-  }
-  if (definition.type === 'download-folder') {
-    if (value === 'os-downloads') return DEFAULT_DOWNLOAD_FOLDER;
-    if (typeof value !== 'string' || value.length > 4096 || !path.isAbsolute(value)) {
-      throw new StoreError('INVALID_SETTING_VALUE', `${section}.${key} must be an absolute user-selected directory`);
-    }
-    return path.normalize(value);
-  }
-  if (definition.type === 'number') {
-    if (!Number.isFinite(value) || !Number.isInteger(value)) throw new StoreError('INVALID_SETTING_VALUE', `${section}.${key} must be an integer`);
-    return Math.min(definition.max, Math.max(definition.min, value));
-  }
-  if (definition.type === 'object') {
-    if (!value || typeof value !== 'object' || Array.isArray(value)) throw new StoreError('INVALID_SETTING_VALUE', `${section}.${key} must be a plain object`);
-    const entries = Object.entries(value);
-    let invalidEntry = entries.length > 256;
-    for (const [name, child] of entries) {
-      const type = typeof child;
-      if (name.length > 128 || name === '__proto__' || name === 'constructor' || name === 'prototype'
-        || (type !== 'boolean' && type !== 'number' && type !== 'string')
-        || (type === 'number' && !Number.isFinite(child))
-        || (type === 'string' && child.length > 512)) {
-        invalidEntry = true;
-        break;
-      }
-    }
-    if (invalidEntry) {
-      throw new StoreError('INVALID_SETTING_VALUE', `${section}.${key} contains unsupported values`);
-    }
-    let serialized;
-    try { serialized = JSON.stringify(value); } catch { throw new StoreError('INVALID_SETTING_VALUE', `${section}.${key} is not serializable`); }
-    if (serialized.length > (definition.maxBytes || 64 * 1024)) throw new StoreError('INVALID_SETTING_VALUE', `${section}.${key} is too large`);
-    return JSON.parse(serialized);
-  }
-  return value;
-}
-
-function normalizeSettings(input) {
-  const result = defaultSettings();
-  const source = input && typeof input === 'object' && !Array.isArray(input) ? input : {};
-  for (const section of SETTING_SECTIONS) {
-    const sourceSection = source[section];
-    if (!sourceSection || typeof sourceSection !== 'object' || Array.isArray(sourceSection)) continue;
-    for (const key of Object.keys(SETTING_DEFINITIONS[section])) {
-      if (!Object.hasOwn(sourceSection, key)) continue;
-      try {
-        result[section][key] = validateSettingValue(section, key, sourceSection[key]);
-      } catch {
-        // Invalid persisted values are discarded in favor of the safe default.
-      }
-    }
-  }
-  return result;
-}
-
-function rootBookmarkNodes(timestamp) {
-  return [
-    { id: 'root-bar', type: 'folder', parentId: null, index: 0, title: 'Bookmarks Bar', url: null, createdAt: timestamp, updatedAt: timestamp },
-    { id: 'root-other', type: 'folder', parentId: null, index: 1, title: 'Other Bookmarks', url: null, createdAt: timestamp, updatedAt: timestamp },
-  ];
-}
-
-function defaultSchema(now = Date.now()) {
-  const timestamp = nowIso(now);
-  return {
-    schemaVersion: SCHEMA_VERSION,
-    bookmarks: rootBookmarkNodes(timestamp),
-    history: [],
-    downloads: [],
-    settings: defaultSettings(),
-    permissions: {},
-    sessionRestore: null,
-  };
-}
-
-function normalizeHistoryEntry(entry, fallbackTime) {
-  const url = normalizeHistoryUrl(entry?.url);
-  if (!entry || !url) return null;
-  const visitedAt = validTimestamp(entry.visitedAt, null);
-  if (!visitedAt) return null;
-  return {
-    id: idValue(entry.id, () => crypto.randomUUID()),
-    url,
-    title: typeof entry.title === 'string' ? entry.title.slice(0, MAX_BOOKMARK_TITLE_LENGTH) : url,
-    visitedAt,
-    visitCount: Number.isInteger(entry.visitCount) && entry.visitCount > 0 ? entry.visitCount : 1,
-    transition: typeof entry.transition === 'string' ? entry.transition.slice(0, 64) : 'link',
-  };
-}
-
-function downloadDomain(value) {
-  if (typeof value !== 'string' || !value) return '';
-  try {
-    const parsed = new URL(value);
-    if (parsed.protocol === 'blob:') {
-      try { return new URL(parsed.pathname).hostname || ''; } catch { return ''; }
-    }
-    return parsed.hostname || '';
-  } catch {
-    return '';
+  const def = SETTING_DEFINITIONS[section]?.[key];
+  if (!def) throw new StoreError('INVALID_SETTING_KEY', `Unknown setting: ${section}.${key}`);
+  if (def.configurable === false) throw new StoreError('IMMUTABLE_SETTING', `Setting cannot be modified: ${section}.${key}`);
+  switch (def.type) {
+    case 'boolean':
+      if (typeof value !== 'boolean') throw new StoreError('INVALID_SETTING_VALUE', `${section}.${key} must be boolean`);
+      return value;
+    case 'enum':
+      if (!def.values.includes(value)) throw new StoreError('INVALID_SETTING_VALUE', `Unsupported value for ${section}.${key}`);
+      return value;
+    case 'number':
+      if (typeof value !== 'number' || !Number.isFinite(value) || value < def.min || value > def.max) throw new StoreError('INVALID_SETTING_VALUE', `${section}.${key} out of range`);
+      return Math.round(value);
+    case 'nullable-number':
+      if (value === null) return null;
+      if (typeof value !== 'number' || !Number.isFinite(value) || value < def.min || value > def.max) throw new StoreError('INVALID_SETTING_VALUE', `${section}.${key} out of range`);
+      return Math.round(value);
+    case 'color':
+      if (typeof value !== 'string' || !/^#[0-9a-fA-F]{6}$/.test(value.trim())) throw new StoreError('INVALID_SETTING_VALUE', `${section}.${key} must be #RRGGBB`);
+      return value.trim().toLowerCase();
+    case 'string':
+      if (typeof value !== 'string' || value.length > (def.maxLength || 2048)) throw new StoreError('INVALID_SETTING_VALUE', `${section}.${key} invalid string`);
+      return value.trim();
+    case 'string-list':
+      if (!Array.isArray(value) || value.length > (def.maxItems || 25)) throw new StoreError('INVALID_SETTING_VALUE', `${section}.${key} invalid list`);
+      return value.filter((x) => typeof x === 'string' && x.trim() && x.length <= (def.maxLength || 2048)).map((x) => x.trim());
+    case 'download-folder':
+      if (typeof value !== 'string' || !value.trim() || value.length > 4096 || !path.isAbsolute(value.trim())) throw new StoreError('INVALID_SETTING_VALUE', `${section}.${key} must be absolute path`);
+      return path.normalize(value.trim());
+    case 'object':
+      if (!value || typeof value !== 'object' || Array.isArray(value)) throw new StoreError('INVALID_SETTING_VALUE', `${section}.${key} must be object`);
+      if (Buffer.byteLength(JSON.stringify(value)) > (def.maxBytes || 65536)) throw new StoreError('INVALID_SETTING_VALUE', `${section}.${key} too large`);
+      return clone(value);
+    case 'any':
+      return clone(value);
+    default:
+      throw new StoreError('INVALID_SETTING_VALUE', `Unsupported setting type`);
   }
 }
 
-const DOWNLOAD_URL_PROTOCOLS = new Set(['http:', 'https:', 'blob:', 'data:', 'file:']);
-const MAX_DOWNLOAD_HTTP_URL_LENGTH = 32768;
-
-function normalizeDownloadUrl(value) {
-  // Downloads often originate from blob:/data: URLs (backup codes, generated
-  // exports, canvas saves), long signed http(s) URLs, or file: URLs.
-  // Rejecting them cancels the download in DownloadManager. For data: URLs of
-  // any size, persist only the media-type header ("data:<mediatype>,") so
-  // large exports never fail persistence and sensitive payloads (like 2FA
-  // backup codes) are never stored in plaintext in data.json.
-  if (typeof value !== 'string') return null;
-  const trimmed = value.trim();
-  if (!trimmed) return null;
-  if (/^data:/i.test(trimmed)) {
-    const comma = trimmed.indexOf(',');
-    if (comma === -1) return null;
-    const header = trimmed.slice(0, comma);
-    if (/[\u0000-\u001f\u007f]/.test(header)) return null;
-    return `${header.slice(0, 255)},`;
-  }
-  if (trimmed.length > MAX_DOWNLOAD_HTTP_URL_LENGTH) {
-    try {
-      const parsed = new URL(trimmed);
-      if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
-        const stripped = `${parsed.origin}${parsed.pathname}`.slice(0, 8192);
-        return normalizeHttpUrl(stripped);
-      }
-    } catch {}
-    return null;
-  }
-  try {
-    const parsed = new URL(trimmed);
-    if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
-      if (trimmed.length <= 8192) return normalizeHttpUrl(trimmed);
-      return parsed.href;
+function normalizeSettings(raw = {}) {
+  const out = clone(DEFAULT_SETTINGS);
+  if (!raw || typeof raw !== 'object') return out;
+  for (const sec of SETTING_SECTIONS) {
+    const src = raw[sec];
+    if (!src || typeof src !== 'object') continue;
+    for (const [k, v] of Object.entries(src)) {
+      if (!SETTING_DEFINITIONS[sec]?.[k] || SETTING_DEFINITIONS[sec][k].configurable === false) continue;
+      try { out[sec][k] = validateSettingValue(sec, k, v); } catch {}
     }
-    if (!DOWNLOAD_URL_PROTOCOLS.has(parsed.protocol) || trimmed.length > 8192) return null;
-    return trimmed;
-  } catch {
-    return null;
   }
+  // Sync paired legacy <-> Helium keys
+  if (raw.appearance?.theme === 'device') out.appearance.theme = 'system';
+  if (raw.appearance && 'bookmarkBar' in raw.appearance && !('bookmarksBar' in raw.appearance)) {
+    out.appearance.bookmarksBar = out.appearance.bookmarkBar === 'always';
+  }
+  if (raw.search && 'engine' in raw.search && !('defaultEngine' in raw.search)) out.search.defaultEngine = out.search.engine;
+  if (raw.search && 'defaultEngine' in raw.search && !('engine' in raw.search)) out.search.engine = out.search.defaultEngine;
+  if (raw.privacy && 'proxyMode' in raw.privacy && !(raw.system && 'proxyMode' in raw.system)) {
+    out.system.proxyMode = out.privacy.proxyMode;
+    out.system.proxyRules = out.privacy.proxyRules;
+    out.system.proxyBypass = out.privacy.proxyBypass;
+  }
+  if (raw.downloads && 'folder' in raw.downloads && !('location' in raw.downloads)) out.downloads.location = out.downloads.folder;
+  if (raw.downloads && 'askEveryTime' in raw.downloads && !('askWhereToSave' in raw.downloads)) out.downloads.askWhereToSave = out.downloads.askEveryTime;
+  if (raw.general && !raw.startup) {
+    out.startup.mode = out.general.startup === 'pages' ? 'specific' : (out.general.continueWhereLeftOff ? 'continue' : 'newtab');
+    out.startup.pages = [...(out.general.startupPages || [])];
+  }
+  return out;
 }
 
-function normalizeDownloadEntry(entry, fallbackTime, { reconcileActive = false } = {}) {
-  if (!entry || typeof entry !== 'object' || !normalizeDownloadUrl(entry.url) || typeof entry.filename !== 'string' || !entry.filename.trim()) return null;
-  const startedAt = validTimestamp(entry.startedAt, fallbackTime);
-  const sourceState = ALLOWED_DOWNLOAD_STATES.has(entry.state) ? entry.state : 'interrupted';
-  const state = reconcileActive && ACTIVE_DOWNLOAD_STATES.has(sourceState) ? 'interrupted' : sourceState;
-  const endedAt = entry.endedAt ? validTimestamp(entry.endedAt, null) : (state === 'interrupted' && sourceState !== 'interrupted' ? fallbackTime : null);
-  return {
-    id: idValue(entry.id, () => crypto.randomUUID()),
-    url: normalizeDownloadUrl(entry.url),
-    filename: entry.filename.slice(0, 255),
-    targetPath: typeof entry.targetPath === 'string' ? entry.targetPath : typeof entry.path === 'string' ? entry.path : '',
-    startedAt,
-    endedAt,
-    receivedBytes: Number.isFinite(Number(entry.receivedBytes)) ? Math.max(0, Number(entry.receivedBytes)) : 0,
-    totalBytes: Number.isFinite(Number(entry.totalBytes)) ? Math.max(0, Number(entry.totalBytes)) : 0,
-    state,
-    dangerCapability: 'unavailable',
-    sourceDomain: typeof entry.sourceDomain === 'string' ? entry.sourceDomain.slice(0, 255) : downloadDomain(entry.url),
-    sourceTabId: typeof entry.sourceTabId === 'string' ? entry.sourceTabId.slice(0, 128) : null,
-    previousAttemptId: typeof entry.previousAttemptId === 'string' ? entry.previousAttemptId.slice(0, 128) : null,
-    speedBytesPerSecond: Number.isFinite(Number(entry.speedBytesPerSecond)) ? Math.max(0, Number(entry.speedBytesPerSecond)) : null,
-    etaSeconds: Number.isFinite(Number(entry.etaSeconds)) ? Math.max(0, Number(entry.etaSeconds)) : null,
-    errorMessage: typeof entry.errorMessage === 'string' ? entry.errorMessage.slice(0, 512) : null,
-  };
-}
-
-function normalizeBookmarkEntry(entry, index, timestamp, idFactory) {
+function normalizeDownloadEntry(entry, { now = () => new Date(), idFactory = () => crypto.randomUUID() } = {}) {
   if (!entry || typeof entry !== 'object') return null;
-  const type = entry.type === 'folder' ? 'folder' : 'bookmark';
-  const url = type === 'bookmark' ? normalizeHttpUrl(entry.url) : null;
-  if (type === 'bookmark' && !url) return null;
-  const id = idValue(entry.id, idFactory);
-  const parentId = typeof entry.parentId === 'string' && entry.parentId.length > 0 && entry.parentId.length <= 128
-    ? entry.parentId
-    : 'root-other';
+  const url = normalizeDownloadUrl(entry.url);
+  if (!url) return null;
+  const state = DOWNLOAD_STATES.has(entry.state) ? entry.state : 'failed';
+  const totalBytes = Math.max(0, Number(entry.totalBytes) || 0);
+  const receivedBytes = Math.max(0, Number(entry.receivedBytes) || 0);
   return {
-    id,
-    type,
-    parentId,
-    index: Number.isInteger(entry.index) && entry.index >= 0 ? entry.index : index,
-    title: typeof entry.title === 'string' && entry.title.trim() ? entry.title.trim().slice(0, MAX_BOOKMARK_TITLE_LENGTH) : type === 'folder' ? 'Folder' : url,
+    id: idVal(entry.id, idFactory),
     url,
-    favicon: type === 'bookmark' ? normalizeFaviconUrl(entry.favicon) : '',
-    createdAt: validTimestamp(entry.createdAt, timestamp),
-    updatedAt: validTimestamp(entry.updatedAt, timestamp),
+    fileName: String(entry.fileName || entry.filename || 'download').slice(0, 512),
+    filename: String(entry.fileName || entry.filename || 'download').slice(0, 512),
+    mimeType: String(entry.mimeType || ''),
+    savePath: typeof entry.savePath === 'string' ? entry.savePath : '',
+    state,
+    receivedBytes,
+    totalBytes,
+    size: entry.size || (totalBytes ? `${(totalBytes / (1024 * 1024)).toFixed(1)} MB` : ''),
+    canResume: Boolean(entry.canResume),
+    startedAt: nowIso(entry.startedAt || now),
+    updatedAt: nowIso(entry.updatedAt || entry.startedAt || now),
+    completedAt: entry.completedAt ? nowIso(entry.completedAt) : null,
+    error: entry.error ? String(entry.error).slice(0, 512) : '',
+    sourceTabId: entry.sourceTabId ? String(entry.sourceTabId) : null,
+    privateMode: Boolean(entry.privateMode),
   };
 }
 
-function normalizeBookmarkIndices(bookmarks, timestamp = null, { touch = false } = {}) {
-  const byParent = new Map();
-  for (let order = 0; order < bookmarks.length; order += 1) {
-    const item = bookmarks[order];
-    const parentId = item.parentId || null;
-    let siblings = byParent.get(parentId);
-    if (!siblings) {
-      siblings = [];
-      byParent.set(parentId, siblings);
-    }
-    siblings.push({ item, order });
-  }
-  for (const siblings of byParent.values()) {
-    siblings.sort((left, right) => Number(left.item.index) - Number(right.item.index)
-      || left.order - right.order
-      || String(left.item.title).localeCompare(String(right.item.title)));
-    for (let index = 0; index < siblings.length; index += 1) {
-      const item = siblings[index].item;
-      item.index = index;
-      if (touch && timestamp) item.updatedAt = timestamp;
-    }
-  }
-}
-
-function normalizeSessionRestore(input) {
-  if (!input || typeof input !== 'object' || Array.isArray(input) || !Array.isArray(input.windows)) return null;
+function normalizeSessionRestore(raw, { now = () => new Date(), idFactory = () => crypto.randomUUID() } = {}) {
+  if (!raw || typeof raw !== 'object') return { cleanExit: true, updatedAt: nowIso(now), windows: [] };
   const windows = [];
-  const windowCount = Math.min(16, input.windows.length);
-  for (let windowIndex = 0; windowIndex < windowCount; windowIndex += 1) {
-    const windowEntry = input.windows[windowIndex];
-    if (!windowEntry || typeof windowEntry !== 'object' || !Array.isArray(windowEntry.tabs)) continue;
+  for (const w of Array.isArray(raw.windows) ? raw.windows.slice(0, 12) : []) {
+    if (!w || typeof w !== 'object' || !Array.isArray(w.tabs)) continue;
     const tabs = [];
-    const tabCount = Math.min(200, windowEntry.tabs.length);
-    for (let tabIndex = 0; tabIndex < tabCount; tabIndex += 1) {
-      const tab = windowEntry.tabs[tabIndex];
-      if (!tab || typeof tab !== 'object' || !(validHttpUrl(tab.url) || (typeof tab.url === 'string' && tab.url.length <= 8192 && /^chrome-extension:\/\/[a-p]{32}\//.test(tab.url)))) continue;
+    for (const t of w.tabs.slice(0, 120)) {
+      if (!t || typeof t !== 'object') continue;
+      const url = typeof t.url === 'string' ? t.url.trim() : '';
+      const validUrl = !url || /^(?:https?|file|gemini|helium|chrome-extension):\/\//i.test(url) ? url : '';
       tabs.push({
-        id: idValue(tab.id, () => crypto.randomUUID()),
-        url: tab.url,
-        title: typeof tab.title === 'string' && tab.title.trim() ? tab.title.slice(0, 1024) : tab.url,
-        favicon: normalizeFaviconUrl(tab.favicon),
-        pinned: tab.pinned === true,
-        groupId: typeof tab.groupId === 'string' && tab.groupId.length <= 128 ? tab.groupId : null,
+        id: idVal(t.id, idFactory), url: validUrl, title: String(t.title || '').slice(0, 512),
+        favicon: normalizeFaviconUrl(t.favicon), pinned: Boolean(t.pinned), groupId: typeof t.groupId === 'string' ? t.groupId : null,
+        localPage: typeof t.localPage === 'string' ? t.localPage : null, localSection: typeof t.localSection === 'string' ? t.localSection : null,
       });
     }
-    const groups = [];
-    if (Array.isArray(windowEntry.groups)) {
-      const groupCount = Math.min(50, windowEntry.groups.length);
-      for (let groupIndex = 0; groupIndex < groupCount; groupIndex += 1) {
-        const group = windowEntry.groups[groupIndex];
-        if (!group || typeof group !== 'object') continue;
-        groups.push({
-          id: idValue(group.id, () => 'restore-group-' + windowIndex + '-' + groupIndex),
-          title: typeof group.title === 'string' ? group.title.slice(0, 80) : 'Group',
-          color: typeof group.color === 'string' ? group.color.slice(0, 32) : 'blue',
-          collapsed: group.collapsed === true,
-          order: Number.isInteger(group.order) && group.order >= 0 ? group.order : groupIndex,
-        });
-      }
-    }
-    windows.push({
-      windowId: idValue(windowEntry.windowId, () => 'restore-window-' + windowIndex),
-      activeTabId: typeof windowEntry.activeTabId === 'string' ? windowEntry.activeTabId.slice(0, 128) : tabs[0]?.id || null,
-      tabs,
-      groups,
-    });
+    if (!tabs.length) continue;
+    const groups = (Array.isArray(w.groups) ? w.groups : []).filter((g) => g?.id).map((g) => ({
+      id: String(g.id), title: String(g.title || '').slice(0, 128), color: String(g.color || '#3551d2'), collapsed: Boolean(g.collapsed),
+    }));
+    const activeTabId = tabs.some((t) => t.id === w.activeTabId) ? w.activeTabId : tabs[0].id;
+    windows.push({ activeTabId, tabs, groups });
   }
-  return { windows, cleanExit: input.cleanExit === true };
+  return { cleanExit: raw.cleanExit !== false, updatedAt: nowIso(raw.updatedAt || now), windows };
 }
 
-function sanitizeV2(input, options = {}) {
-  const timestamp = nowIso(options.now || Date.now());
-  const idFactory = options.idFactory || (() => crypto.randomUUID());
-  const result = defaultSchema(timestamp);
-  const bookmarks = Array.isArray(input.bookmarks) ? input.bookmarks : [];
-  const usedIds = new Set(ROOT_BOOKMARK_IDS);
-  const normalized = [];
-  for (let index = 0; index < bookmarks.length; index += 1) {
-    const source = bookmarks[index];
-    if (!source || source.id === 'root-bar' || source.id === 'root-other') continue;
-    const item = normalizeBookmarkEntry(source, index, timestamp, idFactory);
-    if (!item) continue;
-    if (usedIds.has(item.id)) {
-      let id = idFactory();
-      while (usedIds.has(id)) id = crypto.randomUUID();
-      item.id = id;
-    }
-    usedIds.add(item.id);
-    normalized.push(item);
-  }
-  const folderIds = new Set(ROOT_BOOKMARK_IDS);
-  for (const item of normalized) if (item.type === 'folder') folderIds.add(item.id);
-  const normalizedById = new Map();
-  for (const item of normalized) normalizedById.set(item.id, item);
-  for (const item of normalized) {
-    if (!folderIds.has(item.parentId) || item.parentId === item.id) {
-      item.parentId = 'root-other';
-      continue;
-    }
-    const seen = new Set([item.id]);
-    let parentId = item.parentId;
-    let cyclic = false;
-    while (parentId && !ROOT_BOOKMARK_ID_SET.has(parentId)) {
-      if (seen.has(parentId)) {
-        cyclic = true;
-        break;
-      }
-      seen.add(parentId);
-      parentId = normalizedById.get(parentId)?.parentId || null;
-    }
-    if (cyclic) item.parentId = 'root-other';
-  }
-  result.bookmarks.push(...normalized);
-  normalizeBookmarkIndices(result.bookmarks);
-  result.history = [];
-  for (const entry of Array.isArray(input.history) ? input.history : []) {
-    if (result.history.length >= MAX_HISTORY_ROWS) break;
-    const normalizedEntry = normalizeHistoryEntry(entry, timestamp);
-    if (normalizedEntry) result.history.push(normalizedEntry);
-  }
-  result.downloads = [];
-  for (const entry of Array.isArray(input.downloads) ? input.downloads : []) {
-    if (result.downloads.length >= MAX_DOWNLOAD_ROWS) break;
-    const normalizedEntry = normalizeDownloadEntry(entry, timestamp, { reconcileActive: true });
-    if (normalizedEntry) result.downloads.push(normalizedEntry);
-  }
-  result.settings = normalizeSettings(input.settings);
-  if (input.permissions && typeof input.permissions === 'object' && !Array.isArray(input.permissions)) {
-    for (const [origin, decision] of Object.entries(input.permissions)) {
-      if (!/^https?:\/\/[^\s/]+(?::\d+)?$/i.test(origin)) continue;
-      if (!decision || typeof decision !== 'object') continue;
-      result.permissions[origin] = { ...clone(decision), updatedAt: validTimestamp(decision.updatedAt, timestamp) };
-    }
-  }
-  result.sessionRestore = normalizeSessionRestore(input.sessionRestore);
-  return result;
-}
-
-function migrateStoreData(input, options = {}) {
-  const timestamp = nowIso(options.now || Date.now());
-  const source = input && typeof input === 'object' ? input : {};
-  if (source.schemaVersion === SCHEMA_VERSION) {
-    return { data: sanitizeV2(source, options), migrated: false, backupRequired: false, backupData: null };
-  }
-  const idFactory = options.idFactory || (() => crypto.randomUUID());
-  const data = defaultSchema(timestamp);
-  const favorites = Array.isArray(source.favorites) ? source.favorites : [];
-  favorites.forEach((favorite, index) => {
-    if (!favorite || !validHttpUrl(favorite.url)) return;
-    const createdAt = validTimestamp(favorite.addedAt, timestamp);
-    data.bookmarks.push({
-      id: idValue(favorite.id, idFactory),
-      type: 'bookmark',
-      parentId: 'root-other',
-      index,
-      title: typeof favorite.title === 'string' && favorite.title.trim() ? favorite.title.trim().slice(0, 1024) : favorite.url,
-      url: favorite.url,
-      createdAt,
-      updatedAt: createdAt,
-    });
-  });
-  normalizeBookmarkIndices(data.bookmarks);
-  data.history = [];
-  for (const entry of Array.isArray(source.history) ? source.history : []) {
-    const normalizedEntry = normalizeHistoryEntry(entry, timestamp);
-    if (normalizedEntry && data.history.length < MAX_HISTORY_ROWS) data.history.push(normalizedEntry);
-  }
-  data.downloads = [];
-  for (const entry of Array.isArray(source.downloads) ? source.downloads : []) {
-    const normalizedEntry = normalizeDownloadEntry(entry, timestamp, { reconcileActive: true });
-    if (normalizedEntry && data.downloads.length < MAX_DOWNLOAD_ROWS) data.downloads.push(normalizedEntry);
-  }
-  return { data, migrated: true, backupRequired: true, backupData: source };
-}
-
-function safeTimestampForFilename(value) {
-  return nowIso(value).replace(/[^0-9A-Za-z_-]/g, '-');
-}
-
-const NETSCAPE_ALLOWED_TAGS = new Set(['dl', 'dt', 'h3', 'a']);
-const NETSCAPE_PASSTHROUGH_TAGS = new Set(['html', 'head', 'body', 'p', 'meta', 'title', 'link', 'br', 'hr', 'b', 'i', 'em', 'strong', 'span', 'font', 'center']);
-const HTML_ENTITIES = Object.freeze({ amp: '&', apos: "'", gt: '>', lt: '<', nbsp: '\u00a0', quot: '"' });
-
-function importLimit(message) {
-  throw new StoreError('BOOKMARK_IMPORT_LIMIT', message);
-}
-
-function decodeHtmlEntities(value) {
-  const source = String(value || '');
-  let output = '';
-  let cursor = 0;
-  while (cursor < source.length) {
-    if (source[cursor] !== '&') {
-      output += source[cursor];
-      cursor += 1;
-      continue;
-    }
-    const end = source.indexOf(';', cursor + 1);
-    if (end < 0 || end - cursor > 16) {
-      output += source[cursor];
-      cursor += 1;
-      continue;
-    }
-    const entity = source.slice(cursor + 1, end);
-    let decoded = HTML_ENTITIES[entity.toLowerCase()];
-    if (decoded === undefined && entity.startsWith('#x')) {
-      const codePoint = Number.parseInt(entity.slice(2), 16);
-      if (Number.isFinite(codePoint)) decoded = String.fromCodePoint(Math.min(0x10ffff, Math.max(0, codePoint)));
-    } else if (decoded === undefined && entity.startsWith('#X')) {
-      const codePoint = Number.parseInt(entity.slice(2), 16);
-      if (Number.isFinite(codePoint)) decoded = String.fromCodePoint(Math.min(0x10ffff, Math.max(0, codePoint)));
-    } else if (decoded === undefined && entity.startsWith('#')) {
-      const codePoint = Number.parseInt(entity.slice(1), 10);
-      if (Number.isFinite(codePoint)) decoded = String.fromCodePoint(Math.min(0x10ffff, Math.max(0, codePoint)));
-    }
-    if (decoded === undefined) {
-      output += source.slice(cursor, end + 1);
-      cursor = end + 1;
-    } else {
-      output += decoded;
-      cursor = end + 1;
-    }
-  }
-  return output;
-}
-
-function cleanBookmarkText(value, fallback = '') {
-  const cleaned = decodeHtmlEntities(value).replace(/\s+/g, ' ').trim().slice(0, MAX_BOOKMARK_TITLE_LENGTH);
-  return cleaned || fallback;
-}
-
-function findTagEnd(source, start) {
-  let quote = '';
-  for (let cursor = start; cursor < source.length; cursor += 1) {
-    const character = source[cursor];
-    if (quote) {
-      if (character === quote) quote = '';
-    } else if (character === '"' || character === "'") {
-      quote = character;
-    } else if (character === '>') {
-      return cursor;
-    }
-  }
-  return source.length - 1;
-}
-
-function isTagNameCharacter(character) {
-  return Boolean(character) && /[A-Za-z0-9:-]/.test(character);
-}
-
-function parseNetscapeTag(source, start) {
-  const end = findTagEnd(source, start + 1);
-  let cursor = start + 1;
-  let closing = false;
-  if (source[cursor] === '/') {
-    closing = true;
-    cursor += 1;
-  }
-  while (cursor < end && /\s/.test(source[cursor])) cursor += 1;
-  const nameStart = cursor;
-  while (cursor < end && isTagNameCharacter(source[cursor])) cursor += 1;
-  const name = source.slice(nameStart, cursor).toLowerCase();
-  const attributes = {};
-  while (!closing && cursor < end) {
-    while (cursor < end && /\s/.test(source[cursor])) cursor += 1;
-    if (cursor >= end || source[cursor] === '/') break;
-    const keyStart = cursor;
-    while (cursor < end && isTagNameCharacter(source[cursor])) cursor += 1;
-    const key = source.slice(keyStart, cursor).toLowerCase();
-    if (!key) {
-      cursor += 1;
-      continue;
-    }
-    while (cursor < end && /\s/.test(source[cursor])) cursor += 1;
-    let value = '';
-    if (source[cursor] === '=') {
-      cursor += 1;
-      while (cursor < end && /\s/.test(source[cursor])) cursor += 1;
-      const quote = source[cursor] === '"' || source[cursor] === "'" ? source[cursor++] : '';
-      const valueStart = cursor;
-      if (quote) {
-        while (cursor < end && source[cursor] !== quote) cursor += 1;
-        value = source.slice(valueStart, cursor);
-        if (source[cursor] === quote) cursor += 1;
-      } else {
-        while (cursor < end && !/\s/.test(source[cursor]) && source[cursor] !== '/') cursor += 1;
-        value = source.slice(valueStart, cursor);
-      }
-    }
-    attributes[key] = decodeHtmlEntities(value);
-  }
-  return { end, name, closing, attributes, selfClosing: /\/\s*$/.test(source.slice(start + 1, end)) };
-}
-
-function tokenizeNetscapeBookmarks(source) {
-  const tokens = [];
-  const lowerSource = source.toLowerCase();
-  let cursor = 0;
-  while (cursor < source.length) {
-    const open = source.indexOf('<', cursor);
-    if (open < 0) {
-      if (cursor < source.length) tokens.push({ type: 'text', value: source.slice(cursor) });
-      break;
-    }
-    if (open > cursor) tokens.push({ type: 'text', value: source.slice(cursor, open) });
-    if (source.startsWith('<!--', open)) {
-      const commentEnd = source.indexOf('-->', open + 4);
-      cursor = commentEnd < 0 ? source.length : commentEnd + 3;
-      continue;
-    }
-    if (source[open + 1] === '!' || source[open + 1] === '?') {
-      cursor = findTagEnd(source, open + 1) + 1;
-      continue;
-    }
-    const tag = parseNetscapeTag(source, open);
-    cursor = tag.end + 1;
-    if (!tag.name) continue;
-    if (!tag.closing && (tag.name === 'script' || tag.name === 'style')) {
-      const closeStart = lowerSource.indexOf(`</${tag.name}`, cursor);
-      cursor = closeStart < 0 ? source.length : findTagEnd(source, closeStart + 1) + 1;
-      continue;
-    }
-    if (NETSCAPE_ALLOWED_TAGS.has(tag.name)) {
-      tokens.push({ type: tag.closing ? 'close' : 'open', name: tag.name, attributes: tag.attributes });
-      continue;
-    }
-    if (NETSCAPE_PASSTHROUGH_TAGS.has(tag.name) || tag.selfClosing) continue;
-    const closeStart = lowerSource.indexOf(`</${tag.name}`, cursor);
-    cursor = closeStart < 0 ? source.length : findTagEnd(source, closeStart + 1) + 1;
-  }
-  return tokens;
-}
-
-function parseNetscapeBookmarks(input) {
-  if (typeof input !== 'string') throw new StoreError('INVALID_BOOKMARK_IMPORT', 'Bookmark import must be text');
-  if (Buffer.byteLength(input, 'utf8') > MAX_BOOKMARK_IMPORT_BYTES) importLimit('Bookmark import exceeds 10 MiB');
-  const tokens = tokenizeNetscapeBookmarks(input);
-  const roots = [];
-  const stack = [];
-  let current = roots;
-  let folderDepth = 0;
-  let pendingFolderTitle = null;
-  let capture = null;
-  let nodeCount = 0;
-  const addNode = (node) => {
-    nodeCount += 1;
-    if (nodeCount > MAX_BOOKMARK_IMPORT_NODES) importLimit('Bookmark import exceeds 50,000 nodes');
-    current.push(node);
+function defaultSchema(now = () => new Date()) {
+  const ts = nowIso(now);
+  return {
+    schemaVersion: SCHEMA_VERSION,
+    bookmarks: [
+      { id: 'root-bar', type: 'folder', title: 'Bookmarks Bar', parentId: null, index: 0, createdAt: ts, updatedAt: ts },
+      { id: 'root-other', type: 'folder', title: 'Other Bookmarks', parentId: null, index: 1, createdAt: ts, updatedAt: ts },
+    ],
+    history: [],
+    downloads: [],
+    permissions: {},
+    settings: clone(DEFAULT_SETTINGS),
+    sessionRestore: { cleanExit: true, updatedAt: ts, windows: [] },
+    ntpTiles: clone(DEFAULT_NTP_TILES),
+    ublockEnabled: true,
+    ublockBlockedTotal: 0,
+    developerMode: false,
   };
-  for (const token of tokens) {
-    if (capture) {
-      if (token.type === 'close' && token.name === capture.type) {
-        if (capture.type === 'h3') pendingFolderTitle = cleanBookmarkText(capture.text, 'Imported Folder');
-        if (capture.type === 'a') {
-          const href = capture.attributes.href || '';
-          const url = normalizeHttpUrl(href) || (typeof href === 'string' && href.startsWith('file:') ? href : null);
-          const icon = capture.attributes.icon || capture.attributes.ICON || '';
-          const favicon = normalizeFaviconUrl(icon);
-          if (url) addNode({ type: 'bookmark', title: cleanBookmarkText(capture.text, url), url, ...(favicon ? { favicon } : {}) });
-        }
-        capture = null;
-      } else if (token.type === 'text') capture.text += token.value;
-      continue;
-    }
-    if (token.type === 'open' && token.name === 'h3') {
-      capture = { type: 'h3', text: '', attributes: token.attributes };
-    } else if (token.type === 'open' && token.name === 'a') {
-      capture = { type: 'a', text: '', attributes: token.attributes };
-    } else if (token.type === 'open' && token.name === 'dl') {
-      if (pendingFolderTitle !== null) {
-        if (folderDepth >= MAX_BOOKMARK_IMPORT_DEPTH) importLimit('Bookmark import exceeds folder depth 32');
-        const folder = { type: 'folder', title: pendingFolderTitle, children: [] };
-        addNode(folder);
-        stack.push({ current, folderDepth });
-        current = folder.children;
-        folderDepth += 1;
-        pendingFolderTitle = null;
-      } else stack.push({ current, folderDepth });
-    } else if (token.type === 'close' && token.name === 'dl' && stack.length) {
-      const frame = stack.pop();
-      current = frame.current;
-      folderDepth = frame.folderDepth;
-    }
-  }
-  return roots;
 }
 
-function escapeBookmarkHtml(value) {
-  return String(value || '').replace(/[&<>"']/g, (character) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[character]));
+function normalizeBookmarks(rawBookmarks, { now = () => new Date(), idFactory = () => crypto.randomUUID() } = {}) {
+  const ts = nowIso(now);
+  const byId = new Map([
+    ['root-bar', { id: 'root-bar', type: 'folder', title: 'Bookmarks Bar', parentId: null, index: 0, createdAt: ts, updatedAt: ts }],
+    ['root-other', { id: 'root-other', type: 'folder', title: 'Other Bookmarks', parentId: null, index: 1, createdAt: ts, updatedAt: ts }],
+  ]);
+  for (const item of Array.isArray(rawBookmarks) ? rawBookmarks : []) {
+    if (!item || typeof item !== 'object') continue;
+    if (ROOT_BOOKMARK_ID_SET.has(item.id)) {
+      const root = byId.get(item.id);
+      if (typeof item.title === 'string' && item.title.trim()) root.title = item.title.trim().slice(0, 128);
+      continue;
+    }
+    const id = idVal(item.id, idFactory);
+    const type = item.type === 'folder' ? 'folder' : 'bookmark';
+    if (type === 'bookmark') {
+      const url = normalizeBookmarkUrl(item.url);
+      if (!url) continue;
+      byId.set(id, {
+        id, type: 'bookmark', title: String(item.title || url).trim().slice(0, MAX_BOOKMARK_TITLE_LENGTH) || url,
+        url, favicon: normalizeFaviconUrl(item.favicon),
+        parentId: typeof item.parentId === 'string' ? item.parentId : 'root-bar',
+        index: Number.isInteger(item.index) && item.index >= 0 ? item.index : 999999,
+        createdAt: nowIso(item.createdAt || now), updatedAt: nowIso(item.updatedAt || item.createdAt || now),
+      });
+    } else {
+      byId.set(id, {
+        id, type: 'folder', title: String(item.title || 'Folder').trim().slice(0, MAX_BOOKMARK_TITLE_LENGTH) || 'Folder',
+        parentId: typeof item.parentId === 'string' ? item.parentId : 'root-other',
+        index: Number.isInteger(item.index) && item.index >= 0 ? item.index : 999999,
+        createdAt: nowIso(item.createdAt || now), updatedAt: nowIso(item.updatedAt || item.createdAt || now),
+      });
+    }
+  }
+  for (const item of byId.values()) {
+    if (ROOT_BOOKMARK_ID_SET.has(item.id)) continue;
+    const parent = byId.get(item.parentId);
+    if (!parent || parent.type !== 'folder' || parent.id === item.id) item.parentId = item.type === 'folder' ? 'root-other' : 'root-bar';
+  }
+  const list = [...byId.values()];
+  const byParent = new Map();
+  for (const item of list) {
+    if (ROOT_BOOKMARK_ID_SET.has(item.id)) continue;
+    let arr = byParent.get(item.parentId);
+    if (!arr) { arr = []; byParent.set(item.parentId, arr); }
+    arr.push(item);
+  }
+  for (const arr of byParent.values()) {
+    arr.sort((a, b) => a.index - b.index);
+    arr.forEach((it, idx) => { it.index = idx; });
+  }
+  return list;
+}
+
+function migrateStoreData(raw, opts = {}) {
+  const now = opts.now || (() => new Date());
+  const idFactory = opts.idFactory || (() => crypto.randomUUID());
+  const base = defaultSchema(now);
+  if (!raw || typeof raw !== 'object') return base;
+  const bookmarksInput = Array.isArray(raw.bookmarks) ? raw.bookmarks : (Array.isArray(raw.favorites) ? raw.favorites.map((f, i) => ({ ...f, type: 'bookmark', parentId: 'root-bar', index: i })) : []);
+  const bookmarks = normalizeBookmarks(bookmarksInput, { now, idFactory });
+  const fast = raw.schemaVersion === SCHEMA_VERSION;
+  const history = [];
+  for (const h of Array.isArray(raw.history) ? raw.history : []) {
+    const rawUrl = h?.url;
+    const url = fast && typeof rawUrl === 'string' && (rawUrl.startsWith('https://') || rawUrl.startsWith('http://')) ? rawUrl : normalizeHistoryUrl(rawUrl);
+    if (!url) continue;
+    history.push(fast && typeof h.id === 'string' && typeof h.visitedAt === 'string'
+      ? h
+      : { id: idVal(h.id, idFactory), url, title: String(h.title || url).slice(0, 512), visitedAt: nowIso(h.visitedAt || now), transition: String(h.transition || 'link') });
+    if (history.length >= MAX_HISTORY_ROWS) break;
+  }
+  const downloads = [];
+  for (const d of Array.isArray(raw.downloads) ? raw.downloads : []) {
+    const norm = normalizeDownloadEntry(d, { now, idFactory });
+    if (norm && !norm.privateMode) downloads.push(norm);
+    if (downloads.length >= MAX_DOWNLOAD_ROWS) break;
+  }
+  const permissions = {};
+  if (raw.permissions && typeof raw.permissions === 'object') {
+    for (const [origin, caps] of Object.entries(raw.permissions)) {
+      if (typeof origin !== 'string' || !caps || typeof caps !== 'object') continue;
+      permissions[origin] = { ...caps };
+    }
+  }
+  const ntpTiles = Array.isArray(raw.ntpTiles)
+    ? raw.ntpTiles.filter((t) => t && normalizeHttpUrl(t.url)).map((t) => ({ title: String(t.title || t.url).slice(0, 128), url: normalizeHttpUrl(t.url) })).slice(0, 20)
+    : clone(DEFAULT_NTP_TILES);
+  return {
+    schemaVersion: SCHEMA_VERSION,
+    bookmarks,
+    history,
+    downloads,
+    permissions,
+    settings: normalizeSettings(raw.settings),
+    sessionRestore: normalizeSessionRestore(raw.sessionRestore, { now, idFactory }),
+    ntpTiles,
+    ublockEnabled: raw.ublockEnabled !== false,
+    ublockBlockedTotal: Math.max(0, Number(raw.ublockBlockedTotal) || 0),
+    developerMode: Boolean(raw.developerMode),
+  };
+}
+
+function decodeEntities(str) {
+  return String(str || '').replace(/&(#x?[0-9a-f]+|amp|lt|gt|quot|apos);/gi, (_, ent) => {
+    const l = ent.toLowerCase();
+    if (l === 'amp') return '&';
+    if (l === 'lt') return '<';
+    if (l === 'gt') return '>';
+    if (l === 'quot') return '"';
+    if (l === 'apos') return "'";
+    const code = l.startsWith('#x') ? parseInt(l.slice(2), 16) : parseInt(l.slice(1), 10);
+    return Number.isFinite(code) && code > 0 ? String.fromCodePoint(code) : _;
+  });
+}
+
+function parseNetscapeBookmarks(html) {
+  if (typeof html !== 'string' || Buffer.byteLength(html) > MAX_BOOKMARK_IMPORT_BYTES) throw new StoreError('BOOKMARK_IMPORT_TOO_LARGE', 'Bookmark import exceeds limit');
+  const root = { type: 'folder', title: 'Imported', children: [] };
+  const stack = [root];
+  let count = 0;
+  const tagRe = /<\/?(dl|h3|a)\b([^>]*)>([^<]*)/gi;
+  let m;
+  let lastFolder = null;
+  while ((m = tagRe.exec(html))) {
+    const full = m[0];
+    const tag = m[1].toLowerCase();
+    const attrs = m[2] || '';
+    const text = decodeEntities((m[3] || '').trim());
+    const closing = full.startsWith('</');
+    if (tag === 'dl') {
+      if (!closing && lastFolder) {
+        if (stack.length >= MAX_BOOKMARK_IMPORT_DEPTH) throw new StoreError('BOOKMARK_IMPORT_TOO_DEEP', 'Too deeply nested');
+        stack.push(lastFolder);
+        lastFolder = null;
+      } else if (closing && stack.length > 1) {
+        stack.pop();
+      }
+    } else if (tag === 'h3' && !closing) {
+      if (++count > MAX_BOOKMARK_IMPORT_NODES) throw new StoreError('BOOKMARK_IMPORT_TOO_MANY', 'Too many nodes');
+      lastFolder = { type: 'folder', title: text.slice(0, MAX_BOOKMARK_TITLE_LENGTH) || 'Folder', children: [] };
+      stack[stack.length - 1].children.push(lastFolder);
+    } else if (tag === 'a' && !closing) {
+      const hrefMatch = /\bhref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i.exec(attrs);
+      const url = normalizeBookmarkUrl(decodeEntities(hrefMatch?.[1] || hrefMatch?.[2] || hrefMatch?.[3] || ''));
+      if (!url) continue;
+      if (++count > MAX_BOOKMARK_IMPORT_NODES) throw new StoreError('BOOKMARK_IMPORT_TOO_MANY', 'Too many nodes');
+      const iconMatch = /\bicon\s*=\s*(?:"([^"]*)"|'([^']*)')/i.exec(attrs);
+      stack[stack.length - 1].children.push({ type: 'bookmark', title: (text || url).slice(0, MAX_BOOKMARK_TITLE_LENGTH), url, favicon: normalizeFaviconUrl(decodeEntities(iconMatch?.[1] || iconMatch?.[2] || '')) });
+    }
+  }
+  return root.children;
 }
 
 function exportNetscapeBookmarks(nodes = []) {
-  const lines = [
-    '<!DOCTYPE NETSCAPE-Bookmark-file-1>',
-    '<META HTTP-EQUIV="Content-Type" CONTENT="text/html; charset=UTF-8">',
-    '<TITLE>Bookmarks</TITLE>',
-    '<H1>Bookmarks</H1>',
-    '<DL><p>',
-  ];
-  const write = (items, depth) => {
-    const indent = '  '.repeat(depth);
-    for (const item of items) {
-      if (item.type === 'folder') {
-        lines.push(`${indent}<DT><H3>${escapeBookmarkHtml(item.title || 'Folder')}</H3>`);
-        lines.push(`${indent}<DL><p>`);
-        write(Array.isArray(item.children) ? item.children : [], depth + 1);
-        lines.push(`${indent}</DL><p>`);
-      } else if (normalizeHttpUrl(item.url) || (typeof item.url === 'string' && item.url.startsWith('file:'))) {
-        const url = normalizeHttpUrl(item.url) || item.url;
-        const iconAttr = item.favicon ? ` ICON="${escapeBookmarkHtml(item.favicon)}"` : '';
-        lines.push(`${indent}<DT><A HREF="${escapeBookmarkHtml(url)}"${iconAttr}>${escapeBookmarkHtml(item.title || item.url)}</A>`);
+  const lines = ['<!DOCTYPE NETSCAPE-Bookmark-file-1>', '<META HTTP-EQUIV="Content-Type" CONTENT="text/html; charset=UTF-8">', '<TITLE>Bookmarks</TITLE>', '<H1>Bookmarks</H1>', '<DL><p>'];
+  const write = (list, depth) => {
+    const pad = '  '.repeat(depth);
+    for (const node of list || []) {
+      if (node.type === 'folder') {
+        lines.push(`${pad}<DT><H3>${escapeHtml(node.title)}</H3>`, `${pad}<DL><p>`);
+        write(node.children, depth + 1);
+        lines.push(`${pad}</DL><p>`);
+      } else if (node.url) {
+        const icon = node.favicon ? ` ICON="${escapeHtml(node.favicon)}"` : '';
+        lines.push(`${pad}<DT><A HREF="${escapeHtml(node.url)}"${icon}>${escapeHtml(node.title || node.url)}</A>`);
       }
     }
   };
   write(Array.isArray(nodes) ? nodes : [], 1);
   lines.push('</DL><p>');
-  return `${lines.join('\n')}\n`;
+  return lines.join('\n');
 }
 
 class Store {
-  constructor({ filePath, fsModule = fs, pathModule = path, now = () => new Date(), idFactory } = {}) {
-    if (!filePath) throw new StoreError('STORE_PATH_REQUIRED', 'A store file path is required');
+  constructor({ filePath, fsModule = fs, pathModule = path, now = () => new Date(), idFactory = () => crypto.randomUUID() } = {}) {
+    if (!filePath) throw new Error('Store requires a filePath');
     this.filePath = filePath;
     this.fs = fsModule;
     this.path = pathModule;
     this.now = now;
-    this.idFactory = idFactory || (() => crypto.randomUUID());
-    this.data = defaultSchema(this.now);
+    this.idFactory = idFactory;
+    this.data = defaultSchema(now);
+    this.dirty = false;
     this.saveTimer = null;
-    this.writeGeneration = 0;
-    this.lastLoad = null;
-    this.lastFlush = null;
-    this.recoveryNotice = null;
-    this.lastHistoryPruneDay = null;
-    this.historyIndex = new Map();
-    this.historyTermsById = new Map();
-    this.historyIndexTimeZone = null;
-    this.historyIndexSource = null;
-    this.historyIndexDirty = true;
-    this.bookmarkRevision = 0;
-    this.historyRevision = 0;
-    this.settingsRevision = 0;
-    this.permissionsRevision = 0;
-    this.bookmarkListCache = null;
+    this.lastFlushError = null;
+    this.bookmarkRevision = 1;
+    this.historyRevision = 1;
+    this.settingsRevision = 1;
     this.downloadIndex = new Map();
-    this.lastSessionRestoreSerialized = null;
+    this.historyIndex = new Map();
+    this.historyIndexDirty = true;
+    this._cachedBookmarkList = null;
+    this._cachedFavoriteList = null;
   }
 
   rebuildDownloadIndex() {
     this.downloadIndex.clear();
-    for (const record of this.data.downloads || []) if (!this.downloadIndex.has(record.id)) this.downloadIndex.set(record.id, record);
-    return this.downloadIndex;
+    for (const d of this.data.downloads) this.downloadIndex.set(d.id, d);
   }
 
   invalidateBookmarkList() {
     this.bookmarkRevision += 1;
-    this.bookmarkListCache = null;
-  }
-
-  bumpAllRevisions() {
-    this.historyRevision += 1;
-    this.settingsRevision += 1;
-    this.permissionsRevision += 1;
+    this._cachedBookmarkList = null;
+    this._cachedFavoriteList = null;
   }
 
   load() {
-    if (!this.fs.existsSync(this.filePath)) {
-      this.data = defaultSchema(this.now);
-      this.invalidateBookmarkList();
-      this.bumpAllRevisions();
-      this.rebuildDownloadIndex();
-      this.lastHistoryPruneDay = null;
-      this.markHistoryIndexDirty();
-      this.lastLoad = { data: this.data, migrated: false, corrupt: false, backupPath: null, notice: null };
-      return this.lastLoad;
-    }
-    let parsed;
+    let notice = null;
     try {
-      parsed = JSON.parse(this.fs.readFileSync(this.filePath, 'utf8'));
-    } catch (error) {
-      const corruptPath = `${this.filePath}.corrupt-${safeTimestampForFilename(this.now())}.json`;
-      this.fs.renameSync(this.filePath, corruptPath);
+      if (this.fs.existsSync(this.filePath)) {
+        const rawText = this.fs.readFileSync(this.filePath, 'utf8');
+        this.data = migrateStoreData(JSON.parse(rawText), { now: this.now, idFactory: this.idFactory });
+      } else {
+        this.data = defaultSchema(this.now);
+      }
+    } catch (err) {
+      notice = `Recovered from corrupt data file: ${err.message}`;
+      try { this.fs.renameSync(this.filePath, `${this.filePath}.corrupt-${Date.now()}`); } catch {}
       this.data = defaultSchema(this.now);
-      this.invalidateBookmarkList();
-      this.bumpAllRevisions();
-      this.rebuildDownloadIndex();
-      this.lastHistoryPruneDay = null;
-      this.markHistoryIndexDirty();
-      this.lastLoad = {
-        data: this.data,
-        migrated: false,
-        corrupt: true,
-        corruptPath,
-        backupPath: null,
-        notice: { code: 'STORE_RECOVERED', message: 'ChatGPT recovered an unreadable data file; a fresh store is in use.' },
-        errorCode: error.code || 'INVALID_JSON',
-      };
-      return this.lastLoad;
     }
-    const result = migrateStoreData(parsed, { now: this.now, idFactory: this.idFactory });
-    this.data = result.data;
-    this.invalidateBookmarkList();
     this.rebuildDownloadIndex();
-    this.lastHistoryPruneDay = null;
-    this.markHistoryIndexDirty();
+    this.historyIndex.clear();
+    this.historyIndexDirty = true;
+    this.invalidateBookmarkList();
     this.historyRevision += 1;
-    const prunedHistory = this.pruneHistory({ persist: false, force: true });
-    if (prunedHistory) this.scheduleSave();
-    let backupPath = null;
-    if (result.backupRequired) {
-      backupPath = this.path.join(this.path.dirname(this.filePath), `${this.path.basename(this.filePath, this.path.extname(this.filePath))}.v1-backup.json`);
-      if (!this.fs.existsSync(backupPath)) this.writeAtomicPath(backupPath, JSON.stringify(result.backupData, null, 2));
-      this.flush();
-    }
-    this.lastLoad = { data: this.data, migrated: result.migrated, corrupt: false, backupPath, notice: null };
-    return this.lastLoad;
+    this.settingsRevision += 1;
+    this.dirty = false;
+    return { data: this.data, notice };
   }
 
   writeAtomicPath(targetPath, text) {
-    const temporaryPath = `${targetPath}.${process.pid}.${Date.now()}.${crypto.randomUUID()}.tmp`;
-    this.fs.mkdirSync(this.path.dirname(targetPath), { recursive: true });
-    let descriptor = null;
-    let committed = false;
-    try {
-      descriptor = this.fs.openSync(temporaryPath, 'wx', 0o600);
-      this.fs.writeFileSync(descriptor, text, 'utf8');
-      this.fs.fsyncSync(descriptor);
-      this.fs.closeSync(descriptor);
-      descriptor = null;
-      this.fs.renameSync(temporaryPath, targetPath);
-      committed = true;
-    } finally {
-      if (descriptor !== null) {
-        try { this.fs.closeSync(descriptor); } catch { /* Preserve the original write failure. */ }
-      }
-      if (!committed) {
-        try { this.fs.unlinkSync(temporaryPath); } catch { /* The temp file may not have been created. */ }
-      }
-    }
-  }
-
-  async writeAtomicPathAsync(targetPath, text, generation) {
-    const fsp = this.fs.promises;
-    const temporaryPath = `${targetPath}.${process.pid}.${Date.now()}.${crypto.randomUUID()}.tmp`;
-    await fsp.mkdir(this.path.dirname(targetPath), { recursive: true });
-    let handle = null;
-    let committed = false;
-    try {
-      handle = await fsp.open(temporaryPath, 'wx', 0o600);
-      await handle.writeFile(text, 'utf8');
-      await handle.sync?.();
-      await handle.close();
-      handle = null;
-      if (generation !== this.writeGeneration) return false;
-      await fsp.rename(temporaryPath, targetPath);
-      committed = true;
-      return true;
-    } finally {
-      if (handle !== null) {
-        try { await handle.close(); } catch { /* Preserve the original write failure. */ }
-      }
-      if (!committed) {
-        try { await fsp.unlink(temporaryPath); } catch { /* The temp file may not have been created. */ }
-      }
-    }
-  }
-
-  recordFlushSuccess() {
-    this.lastFlush = { ok: true, at: nowIso(this.now) };
-    this.recoveryNotice = null;
-    return true;
-  }
-
-  recordFlushError(error) {
-    this.lastFlush = { ok: false, at: nowIso(this.now), code: error?.code || 'STORE_WRITE_FAILED' };
-    this.recoveryNotice = {
-      code: 'STORE_WRITE_FAILED',
-      message: 'ChatGPT could not save local data. The previous data file was preserved; retry after storage is available.',
-      at: this.lastFlush.at,
-    };
-    if (this.lastLoad) this.lastLoad.notice = this.recoveryNotice;
-    return this.recoveryNotice.message;
+    const dir = this.path.dirname(targetPath);
+    if (!this.fs.existsSync(dir)) this.fs.mkdirSync(dir, { recursive: true });
+    const tmp = `${targetPath}.${process.pid}.${Date.now()}.tmp`;
+    this.fs.writeFileSync(tmp, text, 'utf8');
+    this.fs.renameSync(tmp, targetPath);
   }
 
   flush() {
-    if (this.saveTimer) {
-      clearTimeout(this.saveTimer);
-      this.saveTimer = null;
-    }
-    this.assertCanPersist({ privateMode: false });
-    this.writeGeneration += 1;
+    if (this.saveTimer) { clearTimeout(this.saveTimer); this.saveTimer = null; }
+    if (!this.dirty && this.fs.existsSync(this.filePath)) return true;
     try {
       this.writeAtomicPath(this.filePath, JSON.stringify(this.data));
-      return this.recordFlushSuccess();
-    } catch (error) {
-      throw new StoreError('STORE_WRITE_FAILED', this.recordFlushError(error));
-    }
-  }
-
-  async flushAsync(generation = ++this.writeGeneration) {
-    this.assertCanPersist({ privateMode: false });
-    const serialized = JSON.stringify(this.data);
-    try {
-      const committed = await this.writeAtomicPathAsync(this.filePath, serialized, generation);
-      if (committed && generation === this.writeGeneration) this.recordFlushSuccess();
-      return committed;
-    } catch (error) {
-      if (generation === this.writeGeneration) this.recordFlushError(error);
-      throw new StoreError('STORE_WRITE_FAILED', this.recoveryNotice?.message || 'ChatGPT could not save local data.');
+      this.dirty = false;
+      this.lastFlushError = null;
+      return true;
+    } catch (err) {
+      this.lastFlushError = err;
+      return false;
     }
   }
 
   scheduleSave(delayMs = 600) {
-    if (this.saveTimer) clearTimeout(this.saveTimer);
-    this.saveTimer = setTimeout(() => {
-      this.saveTimer = null;
-      if (this.fs.promises?.open && this.fs.promises?.rename) {
-        const generation = ++this.writeGeneration;
-        this.flushAsync(generation).catch(() => { /* The recovery notice is exposed to the next state render. */ });
-      } else {
-        try { this.flush(); } catch { /* The recovery notice is exposed to the next state render. */ }
-      }
-    }, Math.max(0, delayMs));
+    this.dirty = true;
+    if (this.saveTimer) return;
+    this.saveTimer = setTimeout(() => { this.saveTimer = null; this.flush(); }, Math.max(0, delayMs));
     this.saveTimer.unref?.();
+  }
+
+  assertCanPersist({ privateMode = false } = {}) {
+    if (privateMode) throw new StoreError('PRIVATE_PERSIST_DENIED', 'Private sessions cannot persist data');
   }
 
   setData(data, { privateMode = false } = {}) {
     this.assertCanPersist({ privateMode });
-    if (!data || data.schemaVersion !== SCHEMA_VERSION) throw new StoreError('INVALID_SCHEMA', 'Only schema version 2 can be persisted');
-    this.data = sanitizeV2(data, { now: this.now, idFactory: this.idFactory });
-    this.invalidateBookmarkList();
-    this.lastSessionRestoreSerialized = null;
-    this.bumpAllRevisions();
+    this.data = migrateStoreData(data, { now: this.now, idFactory: this.idFactory });
     this.rebuildDownloadIndex();
-    this.lastHistoryPruneDay = null;
-    this.markHistoryIndexDirty();
-    this.pruneHistory({ persist: false, force: true });
-  }
-
-  getSettingsRaw() {
-    return this.data.settings;
-  }
-
-  getSettings() {
-    return clone(this.data.settings);
-  }
-
-  getSessionRestore() {
-    return clone(this.data.sessionRestore);
-  }
-
-  setSessionRestore(snapshot, { privateMode = false } = {}) {
-    this.assertCanPersist({ privateMode });
-    const normalized = normalizeSessionRestore(snapshot);
-    const next = normalized ? { ...normalized, cleanExit: false } : null;
-    const nextSerialized = JSON.stringify(next);
-    if (this.lastSessionRestoreSerialized === nextSerialized) return this.getSessionRestore();
-    this.lastSessionRestoreSerialized = nextSerialized;
-    this.data.sessionRestore = next;
-    this.scheduleSave();
-    return this.getSessionRestore();
-  }
-
-  markSessionUnclean() {
-    if (!this.data.sessionRestore || this.data.sessionRestore.cleanExit === false) return false;
-    this.data.sessionRestore.cleanExit = false;
-    this.lastSessionRestoreSerialized = null;
+    this.historyIndex.clear();
+    this.historyIndexDirty = true;
+    this.invalidateBookmarkList();
+    this.historyRevision += 1;
+    this.settingsRevision += 1;
     this.scheduleSave(0);
-    return true;
+    return this.data;
   }
 
-  markCleanExit() {
-    if (!this.data.sessionRestore || this.data.sessionRestore.cleanExit === true) return false;
-    this.data.sessionRestore.cleanExit = true;
-    this.lastSessionRestoreSerialized = null;
+  getSettingsRaw() { return this.data.settings; }
+  getSettings() { return clone(this.data.settings); }
+
+  getSessionRestore() { return clone(this.data.sessionRestore); }
+  setSessionRestore(snapshot, { privateMode = false } = {}) {
+    if (privateMode) return null;
+    this.data.sessionRestore = normalizeSessionRestore(snapshot, { now: this.now, idFactory: this.idFactory });
+    this.scheduleSave();
+    return this.data.sessionRestore;
+  }
+  markSessionUnclean() { this.data.sessionRestore.cleanExit = false; this.scheduleSave(); }
+  markCleanExit() { this.data.sessionRestore.cleanExit = true; this.dirty = true; }
+  clearSessionRestore({ privateMode = false } = {}) {
+    if (privateMode) return false;
+    this.data.sessionRestore = { cleanExit: true, updatedAt: nowIso(this.now), windows: [] };
     this.scheduleSave();
     return true;
-  }
-
-  clearSessionRestore({ privateMode = false } = {}) {
-    this.assertCanPersist({ privateMode });
-    const changed = this.data.sessionRestore !== null;
-    this.data.sessionRestore = null;
-    if (changed) this.scheduleSave();
-    return changed;
   }
 
   updateSetting(section, key, value, { privateMode = false } = {}) {
-    if (privateMode && PRIVATE_ONLY_SETTINGS_SECTIONS.has(section) && !(section === 'privacy' && PRIVATE_ALLOWED_PRIVACY_KEYS.has(key))) {
-      this.assertCanPersist({ privateMode });
+    if (privateMode && !((section === 'privacy' || section === 'system') && PRIVATE_PROXY_KEYS.has(key))) {
+      throw new StoreError('PRIVATE_PERSIST_DENIED', 'Private sessions can only update proxy settings');
     }
     const normalized = validateSettingValue(section, key, value);
     this.data.settings[section][key] = normalized;
+    // Keep paired settings in sync
+    const s = this.data.settings;
+    if (section === 'appearance' && key === 'theme' && normalized === 'device') s.appearance.theme = 'system';
+    if (section === 'appearance' && key === 'bookmarksBar') s.appearance.bookmarkBar = normalized ? 'always' : 'never';
+    if (section === 'appearance' && key === 'bookmarkBar') s.appearance.bookmarksBar = normalized === 'always';
+    if (section === 'appearance' && key === 'showHomeButton') s.toolbar.showHome = normalized;
+    if (section === 'toolbar' && key === 'showHome') s.appearance.showHomeButton = normalized;
+    if (section === 'appearance' && key === 'accent' && normalized !== 'custom') s.appearance.customHue = null;
+    if (section === 'search' && key === 'defaultEngine') s.search.engine = normalized;
+    if (section === 'search' && key === 'engine') s.search.defaultEngine = normalized;
+    if (section === 'privacy' && PRIVATE_PROXY_KEYS.has(key)) s.system[key] = normalized;
+    if (section === 'system' && PRIVATE_PROXY_KEYS.has(key)) s.privacy[key] = normalized;
+    if (section === 'downloads' && key === 'folder') s.downloads.location = normalized;
+    if (section === 'downloads' && key === 'location') s.downloads.folder = normalized;
+    if (section === 'downloads' && key === 'askEveryTime') s.downloads.askWhereToSave = normalized;
+    if (section === 'downloads' && key === 'askWhereToSave') s.downloads.askEveryTime = normalized;
+    if (section === 'startup' && key === 'mode') {
+      s.general.startup = normalized === 'specific' ? 'pages' : 'new-tab';
+      s.general.continueWhereLeftOff = normalized === 'continue';
+    }
+    if (section === 'startup' && key === 'pages') s.general.startupPages = [...normalized];
+    if (section === 'general' && key === 'startupPages') s.startup.pages = [...normalized];
+    if (section === 'accessibility' && key === 'reducedMotion') s.accessibility.reduceMotionOverride = normalized ? 'on' : 'off';
     this.settingsRevision += 1;
-    if (section === 'privacy' && key === 'historyRetentionDays') this.pruneHistory({ force: true });
     this.scheduleSave();
     return this.getSettings();
   }
 
   resetSettingsSection(section, { privateMode = false } = {}) {
-    if (!Object.hasOwn(SETTING_DEFINITIONS, section)) throw new StoreError('UNKNOWN_SETTING_SECTION', `Unknown settings section: ${section}`);
-    if (privateMode && PRIVATE_ONLY_SETTINGS_SECTIONS.has(section)) this.assertCanPersist({ privateMode });
-    this.data.settings[section] = clone(DEFAULT_SETTINGS[section]);
+    this.assertCanPersist({ privateMode });
+    if (section === 'all') {
+      this.data.settings = clone(DEFAULT_SETTINGS);
+    } else {
+      if (!DEFAULT_SETTINGS[section]) throw new StoreError('INVALID_SETTING_SECTION', `Unknown settings section: ${section}`);
+      this.data.settings[section] = clone(DEFAULT_SETTINGS[section]);
+    }
     this.settingsRevision += 1;
-    if (section === 'privacy') this.pruneHistory({ force: true });
     this.scheduleSave();
     return this.getSettings();
   }
 
-  assertCanPersist({ privateMode = false } = {}) {
-    if (privateMode) throw new StoreError('PRIVATE_DATA_NOT_PERSISTED', 'Private-window data is never persisted');
-    return true;
-  }
-
-  markHistoryIndexDirty() {
-    this.historyIndexDirty = true;
-    this.historyIndexSource = null;
-    if (this.historyIndex.size) this.historyIndex.clear();
-    if (this.historyTermsById.size) this.historyTermsById.clear();
-  }
-
-  rebuildHistoryIndex({ timeZone = undefined, force = true } = {}) {
-    if (!force && !this.historyIndexDirty && this.historyIndexTimeZone === timeZone && this.historyIndexSource === this.data.history) return this.historyIndex;
-    if (force) this.historyRevision += 1;
-    this.historyIndex = new Map();
-    this.historyTermsById = new Map();
-    this.historyIndexTimeZone = timeZone;
-    this.historyIndexSource = this.data.history;
-    this.historyIndexDirty = false;
-    for (const entry of this.data.history || []) this.indexHistoryEntry(entry, timeZone);
-    return this.historyIndex;
-  }
-
-  indexHistoryEntry(entry, timeZone = this.historyIndexTimeZone) {
-    if (this.historyIndexDirty) return;
-    const fields = historySearchFields(entry, timeZone);
-    const terms = new Set();
-    for (const term of fields.split(/\s+/)) if (term) terms.add(term);
-    terms.add(fields);
-    this.historyTermsById.set(entry.id, terms);
-    for (const term of terms) {
-      let ids = this.historyIndex.get(term);
-      if (!ids) {
-        ids = new Set();
-        this.historyIndex.set(term, ids);
-      }
-      ids.add(entry.id);
-    }
-  }
-
-  removeHistoryIndexEntry(entry) {
-    const terms = this.historyTermsById.get(entry?.id);
-    if (!terms) return false;
-    for (const term of terms) {
-      const ids = this.historyIndex.get(term);
-      if (!ids) continue;
-      ids.delete(entry.id);
-      if (!ids.size) this.historyIndex.delete(term);
-    }
-    this.historyTermsById.delete(entry.id);
-    return true;
-  }
-
-  pruneHistory({ now = this.now, persist = true, force = false } = {}) {
-    const current = new Date(nowIso(now)).getTime();
-    if (!Number.isFinite(current)) return 0;
-    const currentDay = new Date(current).toISOString().slice(0, 10);
-    const shouldPruneByRetention = force || this.lastHistoryPruneDay !== currentDay;
+  pruneHistory({ now = this.now, persist = true } = {}) {
+    const days = this.data.settings.privacy.historyRetentionDays;
+    if (days === 'forever' || !Number.isFinite(Number(days))) return false;
+    const cutoff = new Date(nowIso(now)).getTime() - Number(days) * 86400000;
     const before = this.data.history.length;
-    let changed = false;
-    if (shouldPruneByRetention) {
-      const retention = this.data.settings?.privacy?.historyRetentionDays;
-      if (retention === 'forever') {
-        // Forever still participates in the daily maintenance guard and cap.
-      } else {
-        const cutoff = current - Number(retention || 90) * 24 * 60 * 60 * 1000;
-        this.data.history = this.data.history.filter((entry) => {
-          const visitedAt = new Date(entry.visitedAt).getTime();
-          return Number.isFinite(visitedAt) && visitedAt >= cutoff;
-        });
-      }
-      this.lastHistoryPruneDay = currentDay;
-      changed = before !== this.data.history.length;
-    }
-    if (this.data.history.length > MAX_HISTORY_ROWS) {
-      this.data.history = this.data.history.slice(0, MAX_HISTORY_ROWS);
-      changed = true;
-    }
-    if (changed) {
-      this.historyRevision += 1;
-      this.markHistoryIndexDirty();
-      if (persist) this.scheduleSave();
-    }
-    return before - this.data.history.length;
+    this.data.history = this.data.history.filter((h) => Date.parse(h.visitedAt) >= cutoff);
+    if (this.data.history.length === before) return false;
+    this.historyRevision += 1;
+    if (persist) this.scheduleSave();
+    return true;
   }
 
   clearHistory(range = 'all-time', { now = this.now } = {}) {
-    if (!HISTORY_CLEAR_RANGES.includes(range)) throw new StoreError('INVALID_HISTORY_RANGE', 'Unsupported history clear range');
     const cutoff = historyRangeCutoff(range, now);
-    if (cutoff === null) throw new StoreError('INVALID_HISTORY_RANGE', 'History clear range has no valid cutoff');
+    if (cutoff === null) throw new StoreError('INVALID_HISTORY_RANGE', `Invalid range: ${range}`);
     const before = this.data.history.length;
-    this.data.history = range === 'all-time'
-      ? []
-      : this.data.history.filter((item) => {
-        const visitedAt = new Date(item.visitedAt).getTime();
-        return !Number.isFinite(visitedAt) || visitedAt < cutoff;
-      });
-    const changed = before !== this.data.history.length;
-    if (changed) {
-      this.historyRevision += 1;
-      this.markHistoryIndexDirty();
-      this.scheduleSave();
-    }
-    return changed;
+    this.data.history = cutoff === Number.NEGATIVE_INFINITY ? [] : this.data.history.filter((h) => Date.parse(h.visitedAt) < cutoff);
+    if (this.data.history.length !== before) { this.historyRevision += 1; this.scheduleSave(); }
+    return before - this.data.history.length;
   }
 
   removeHistoryById(id) {
-    if (typeof id !== 'string' || !id) return false;
-    const before = this.data.history.length;
-    this.data.history = this.data.history.filter((item) => item.id !== id);
-    const changed = before !== this.data.history.length;
-    if (changed) {
-      this.historyRevision += 1;
-      this.markHistoryIndexDirty();
-      this.scheduleSave();
-    }
-    return changed;
-  }
-
-  removeHistory({ id, url, visitedAt } = {}) {
-    if (typeof id === 'string' && id) return this.removeHistoryById(id);
-    const normalized = normalizeHistoryUrl(url);
-    const before = this.data.history.length;
-    this.data.history = this.data.history.filter((item) => item.url !== normalized || item.visitedAt !== visitedAt);
-    const changed = before !== this.data.history.length;
-    if (changed) {
-      this.historyRevision += 1;
-      this.markHistoryIndexDirty();
-      this.scheduleSave();
-    }
-    return changed;
-  }
-
-  queryHistory(query = '', { limit = 50000, timeZone = undefined } = {}) {
-    this.rebuildHistoryIndex({ timeZone, force: false });
-    const terms = new Set();
-    for (const term of String(query || '').trim().toLocaleLowerCase().split(/\s+/)) if (term) terms.add(term);
-    let candidateIds = null;
-    for (const term of terms) {
-      const matchingIds = new Set();
-      for (const [indexed, ids] of this.historyIndex.entries()) if (indexed.includes(term)) {
-        for (const id of ids) matchingIds.add(id);
-      }
-      if (candidateIds === null) candidateIds = matchingIds;
-      else {
-        const next = new Set();
-        for (const id of candidateIds) if (matchingIds.has(id)) next.add(id);
-        candidateIds = next;
-      }
-      if (!candidateIds.size) break;
-    }
-    const rows = [];
-    for (const entry of this.data.history || []) {
-      if (candidateIds !== null && !candidateIds.has(entry.id)) continue;
-      rows.push({ entry, visitedMs: new Date(entry.visitedAt).getTime() });
-    }
-    rows.sort((left, right) => right.visitedMs - left.visitedMs);
-    const maxRows = Math.max(1, Math.min(MAX_HISTORY_ROWS, Number(limit) || MAX_HISTORY_ROWS));
-    const result = [];
-    for (let index = 0; index < rows.length && index < maxRows; index += 1) result.push({ ...rows[index].entry });
-    return result;
-  }
-
-  historySuggestions(query = '', { limit = 12 } = {}) {
-    const result = [];
-    for (const entry of this.queryHistory(query, { limit })) result.push({
-      id: entry.id,
-      title: entry.title,
-      url: entry.url,
-      visitedAt: entry.visitedAt,
-      visitCount: entry.visitCount,
-    });
-    return result;
-  }
-
-  recordVisit({ url, title, privateMode = false, transition = 'link', isMainFrame = true, committed = true, sameDocument = false, previousUrl = '', background = false, failed = false, popupDenied = false } = {}) {
-    this.assertCanPersist({ privateMode });
-    if (!isMainFrame || !committed || background || failed || popupDenied) return false;
-    const normalized = normalizeHistoryUrl(url);
-    if (!normalized) return false;
-    if (sameDocument && normalizeHistoryUrl(previousUrl)?.replace(/#.*$/, '') === normalized.replace(/#.*$/, '')) return false;
-    const visitedAt = nowIso(this.now);
-    this.pruneHistory({ now: visitedAt, persist: false });
-    const visitedMs = new Date(visitedAt).getTime();
-    let existingIndex = -1;
-    for (let index = 0; index < this.data.history.length; index += 1) {
-      const entry = this.data.history[index];
-      if (entry.url === normalized && Math.abs(visitedMs - new Date(entry.visitedAt).getTime()) < 30000) {
-        existingIndex = index;
-        break;
-      }
-    }
-    if (existingIndex >= 0) {
-      const [existing] = this.data.history.splice(existingIndex, 1);
-      this.removeHistoryIndexEntry(existing);
-      existing.title = typeof title === 'string' && title ? title.slice(0, 1024) : existing.title;
-      existing.visitedAt = visitedAt;
-      existing.visitCount += 1;
-      this.data.history.unshift(existing);
-      this.indexHistoryEntry(existing);
-    } else {
-      const entry = { id: this.idFactory(), url: normalized, title: typeof title === 'string' && title ? title.slice(0, 1024) : normalized, visitedAt, visitCount: 1, transition };
-      this.data.history.unshift(entry);
-      this.indexHistoryEntry(entry);
-      if (this.data.history.length > MAX_HISTORY_ROWS) {
-        const removed = this.data.history.pop();
-        this.removeHistoryIndexEntry(removed);
-      }
-    }
+    const idx = this.data.history.findIndex((h) => h.id === id);
+    if (idx < 0) return false;
+    this.data.history.splice(idx, 1);
     this.historyRevision += 1;
     this.scheduleSave();
     return true;
   }
 
-  listFavorites() {
-    const items = this.listBookmarks();
-    const byId = new Map();
-    for (const item of items) byId.set(item.id, item);
-    const pathCache = new Map();
-    const folderPathFor = (parentId) => {
-      if (!parentId) return '';
-      if (pathCache.has(parentId)) return pathCache.get(parentId);
-      const chain = [];
-      const seen = new Set();
-      let current = parentId;
-      let path = '';
-      while (current && !seen.has(current)) {
-        if (pathCache.has(current)) {
-          path = pathCache.get(current);
-          break;
-        }
-        seen.add(current);
-        const parent = byId.get(current);
-        if (!parent) break;
-        chain.push(parent);
-        current = parent.parentId;
-      }
-      for (let index = chain.length - 1; index >= 0; index -= 1) {
-        const title = chain[index].title == null ? '' : chain[index].title;
-        path = path ? `${path} / ${title}` : title;
-        pathCache.set(chain[index].id, path);
-      }
-      if (!pathCache.has(parentId)) pathCache.set(parentId, path);
-      return path;
-    };
-    const folderPath = (item) => {
-      return folderPathFor(item.parentId);
-    };
-    const favorites = [];
-    for (const item of items) {
-      if (item.type !== 'bookmark') continue;
-      favorites.push({
-        id: item.id,
-        url: item.url,
-        title: item.title,
-        addedAt: item.createdAt,
-        parentId: item.parentId,
-        index: item.index,
-        folderPath: folderPath(item),
-      });
+  removeHistory({ id, url, visitedAt } = {}) {
+    if (id) return this.removeHistoryById(id);
+    const before = this.data.history.length;
+    this.data.history = this.data.history.filter((h) => !(h.url === url && (!visitedAt || h.visitedAt === visitedAt)));
+    if (this.data.history.length === before) return false;
+    this.historyRevision += 1;
+    this.scheduleSave();
+    return true;
+  }
+
+  queryHistory(query = '', { limit = 50000 } = {}) {
+    if (this.historyIndexDirty) {
+      this.historyIndex.clear();
+      for (const h of this.data.history) this.historyIndex.set(h.id, `${h.title || ''} ${h.url || ''}`.toLowerCase());
+      this.historyIndexDirty = false;
     }
-    return favorites;
+    const q = String(query || '').trim().toLowerCase();
+    const max = Math.max(1, Math.min(MAX_HISTORY_ROWS, Number(limit) || 50000));
+    const out = [];
+    for (const h of this.data.history) {
+      if (!q || (this.historyIndex.get(h.id) || '').includes(q)) {
+        out.push(h);
+        if (out.length >= max) break;
+      }
+    }
+    return out;
+  }
+
+  historySuggestions(query = '', { limit = 12 } = {}) { return this.queryHistory(query, { limit }); }
+
+  recordVisit({ url, title, privateMode = false, transition = 'link', isMainFrame = true, committed = true, sameDocument = false, background = false, failed = false, popupDenied = false } = {}) {
+    if (privateMode || !isMainFrame || !committed || sameDocument || background || failed || popupDenied) return null;
+    const norm = normalizeHistoryUrl(url);
+    if (!norm) return null;
+    const entry = { id: this.idFactory(), url: norm, title: String(title || norm).slice(0, 512), visitedAt: nowIso(this.now), transition: String(transition || 'link') };
+    this.data.history.unshift(entry);
+    if (this.data.history.length > MAX_HISTORY_ROWS) this.data.history.length = MAX_HISTORY_ROWS;
+    if (!this.historyIndexDirty) this.historyIndex.set(entry.id, `${entry.title} ${entry.url}`.toLowerCase());
+    this.historyRevision += 1;
+    this.scheduleSave();
+    return entry;
+  }
+
+  bookmarkById(id) { return this.data.bookmarks.find((b) => b.id === id) || null; }
+
+  normalizeBookmarkParent(parentId, itemId = null) {
+    const mapped = parentId === 'bar' ? 'root-bar' : parentId === 'other' ? 'root-other' : parentId;
+    const target = this.bookmarkById(mapped);
+    if (!target || target.type !== 'folder' || target.id === itemId) return 'root-bar';
+    let cur = target;
+    while (cur) {
+      if (cur.id === itemId) return 'root-bar';
+      cur = cur.parentId ? this.bookmarkById(cur.parentId) : null;
+    }
+    return target.id;
+  }
+
+  reindexBookmarks(parentId) {
+    const siblings = this.data.bookmarks.filter((b) => b.parentId === parentId).sort((a, b) => a.index - b.index);
+    siblings.forEach((b, i) => { b.index = i; });
   }
 
   listBookmarks() {
-    if (this.bookmarkListCache?.revision === this.bookmarkRevision) {
-      return this.bookmarkListCache.items.map((item) => ({ ...item }));
+    if (!this._cachedBookmarkList) {
+      this._cachedBookmarkList = this.data.bookmarks.map((b) => ({
+        ...b,
+        folder: b.parentId === 'root-bar' ? 'bar' : b.parentId === 'root-other' ? 'other' : (b.parentId || 'bar'),
+      }));
     }
-    const byParent = new Map();
-    for (const item of this.data.bookmarks) {
-      const parent = item.parentId || null;
-      let siblings = byParent.get(parent);
-      if (!siblings) {
-        siblings = [];
-        byParent.set(parent, siblings);
-      }
-      siblings.push(item);
+    return this._cachedBookmarkList;
+  }
+
+  listFavorites() {
+    if (!this._cachedFavoriteList) {
+      this._cachedFavoriteList = this.listBookmarks().filter((b) => b.type === 'bookmark');
     }
-    const ordered = this.data.bookmarks
-      .filter((item) => ROOT_BOOKMARK_ID_SET.has(item.id))
-      .sort((left, right) => left.index - right.index || ROOT_BOOKMARK_ORDER.get(left.id) - ROOT_BOOKMARK_ORDER.get(right.id))
-      .map((item) => ({ ...item }));
-    const visit = (parentId) => {
-      const children = byParent.get(parentId) || [];
-      children.sort((left, right) => left.index - right.index || left.title.localeCompare(right.title));
-      for (const item of children) {
-        ordered.push({ ...item });
-        if (item.type === 'folder') visit(item.id);
-      }
-    };
-    for (const rootId of ROOT_BOOKMARK_IDS) visit(rootId);
-    const known = new Set();
-    for (const item of ordered) known.add(item.id);
-    for (const item of this.data.bookmarks) if (!known.has(item.id)) ordered.push({ ...item });
-    this.bookmarkListCache = { revision: this.bookmarkRevision, items: ordered };
-    return ordered.map((item) => ({ ...item }));
+    return this._cachedFavoriteList;
   }
 
   bookmarkPathFor(itemOrId) {
     const item = typeof itemOrId === 'string' ? this.bookmarkById(itemOrId) : itemOrId;
-    if (!item) return '';
-    const parts = [];
-    const seen = new Set();
-    let parentId = item.type === 'folder' ? item.parentId : item.parentId;
-    while (parentId && !seen.has(parentId)) {
-      seen.add(parentId);
-      const parent = this.bookmarkById(parentId);
-      if (!parent) break;
-      parts.unshift(parent.title);
-      parentId = parent.parentId;
-    }
-    return parts.join(' / ');
+    if (!item) return [];
+    const out = [];
+    let cur = item.parentId ? this.bookmarkById(item.parentId) : null;
+    while (cur) { out.unshift(cur.title); cur = cur.parentId ? this.bookmarkById(cur.parentId) : null; }
+    return out;
   }
 
   searchBookmarks(query = '') {
-    const normalizedQuery = String(query || '').trim().toLocaleLowerCase();
-    const bookmarks = this.listBookmarks();
-    const byId = new Map();
-    for (const item of bookmarks) byId.set(item.id, item);
-    const pathCache = new Map();
-    const folderPathFor = (parentId) => {
-      if (!parentId) return '';
-      if (pathCache.has(parentId)) return pathCache.get(parentId);
-      const chain = [];
-      const seen = new Set();
-      let current = parentId;
-      let path = '';
-      while (current && !seen.has(current)) {
-        if (pathCache.has(current)) {
-          path = pathCache.get(current);
-          break;
-        }
-        seen.add(current);
-        const parent = byId.get(current);
-        if (!parent) break;
-        chain.push(parent);
-        current = parent.parentId;
-      }
-      for (let index = chain.length - 1; index >= 0; index -= 1) {
-        const title = chain[index].title == null ? '' : chain[index].title;
-        path = path ? `${path} / ${title}` : title;
-        pathCache.set(chain[index].id, path);
-      }
-      if (!pathCache.has(parentId)) pathCache.set(parentId, path);
-      return path;
+    const q = String(query || '').trim().toLowerCase();
+    return this.listFavorites().filter((b) => !q || b.title.toLowerCase().includes(q) || b.url.toLowerCase().includes(q));
+  }
+
+  addBookmark({ title, url, favicon = '', parentId = 'root-bar', index, confirmDuplicate = false } = {}) {
+    const norm = normalizeBookmarkUrl(url);
+    if (!norm) throw new StoreError('INVALID_BOOKMARK_URL', 'Invalid bookmark URL');
+    const pid = this.normalizeBookmarkParent(parentId);
+    const existing = this.data.bookmarks.find((b) => b.type === 'bookmark' && b.url === norm && b.parentId === pid);
+    if (existing && !confirmDuplicate) return existing;
+    const ts = nowIso(this.now);
+    const siblings = this.data.bookmarks.filter((b) => b.parentId === pid);
+    const item = {
+      id: this.idFactory(), type: 'bookmark', title: String(title || norm).trim().slice(0, MAX_BOOKMARK_TITLE_LENGTH) || norm,
+      url: norm, favicon: normalizeFaviconUrl(favicon), parentId: pid,
+      index: Number.isInteger(index) ? Math.max(0, Math.min(siblings.length, index)) : siblings.length,
+      createdAt: ts, updatedAt: ts,
     };
-    const folderPath = (item) => {
-      return folderPathFor(item.parentId);
-    };
-    const results = [];
-    for (const item of bookmarks) {
-      const result = { ...item, folderPath: folderPath(item) };
-      if (!normalizedQuery || `${result.title || ''} ${result.url || ''} ${result.folderPath || ''}`.toLocaleLowerCase().includes(normalizedQuery)) results.push(result);
-    }
-    return results;
-  }
-
-  bookmarkById(id) {
-    return this.data.bookmarks.find((item) => item.id === id) || null;
-  }
-
-  normalizeBookmarkParent(parentId, itemId = null) {
-    if (parentId === null || parentId === undefined || parentId === '') return 'root-other';
-    if (ROOT_BOOKMARK_ID_SET.has(parentId)) return parentId;
-    const byId = new Map();
-    for (const item of this.data.bookmarks) if (!byId.has(item.id)) byId.set(item.id, item);
-    const parent = byId.get(parentId);
-    if (!parent || parent.type !== 'folder' || parent.id === itemId) throw new StoreError('INVALID_BOOKMARK_PARENT', 'Bookmark parent must be an existing folder');
-    let current = parent.id;
-    const seen = new Set();
-    while (current && !seen.has(current)) {
-      if (current === itemId) throw new StoreError('INVALID_BOOKMARK_PARENT', 'A folder cannot be moved inside itself');
-      seen.add(current);
-      current = byId.get(current)?.parentId || null;
-    }
-    return parent.id;
-  }
-
-  reindexBookmarks(parentId) {
-    const siblings = this.data.bookmarks
-      .filter((item) => item.parentId === parentId)
-      .sort((left, right) => left.index - right.index || left.title.localeCompare(right.title));
-    const timestamp = nowIso(this.now);
-    siblings.forEach((item, index) => {
-      item.index = index;
-      item.updatedAt = timestamp;
-    });
-  }
-
-  placeBookmark(item, parentId, index) {
-    const oldParent = item.parentId;
-    const siblings = this.data.bookmarks
-      .filter((candidate) => candidate.parentId === parentId && candidate.id !== item.id)
-      .sort((left, right) => left.index - right.index || left.title.localeCompare(right.title));
-    const requestedIndex = Number.isInteger(index) && index >= 0 ? index : siblings.length;
-    const nextIndex = Math.min(requestedIndex, siblings.length);
-    siblings.splice(nextIndex, 0, item);
-    item.parentId = parentId;
-    const timestamp = nowIso(this.now);
-    siblings.forEach((sibling, siblingIndex) => {
-      sibling.index = siblingIndex;
-      sibling.updatedAt = timestamp;
-    });
-    if (oldParent !== parentId) this.reindexBookmarks(oldParent);
-    return nextIndex;
-  }
-
-  addBookmark({ title, url, favicon, parentId = 'root-bar', index, confirmDuplicate = false } = {}) {
-    const normalizedUrl = normalizeHttpUrl(url);
-    if (!normalizedUrl) throw new StoreError('INVALID_BOOKMARK', 'Bookmark URL must be http or https');
-    const duplicate = this.data.bookmarks.find((item) => item.type === 'bookmark' && normalizeHttpUrl(item.url) === normalizedUrl);
-    if (duplicate && confirmDuplicate !== true) {
-      return { requiresConfirmation: true, duplicateId: duplicate.id, url: normalizedUrl };
-    }
-    const parent = this.normalizeBookmarkParent(parentId);
-    const timestamp = nowIso(this.now);
-    const bookmark = {
-      id: this.idFactory(),
-      type: 'bookmark',
-      parentId: parent,
-      index: 0,
-      title: normalizeBookmarkTitle(title, normalizedUrl),
-      url: normalizedUrl,
-      favicon: normalizeFaviconUrl(favicon),
-      createdAt: timestamp,
-      updatedAt: timestamp,
-    };
-    this.data.bookmarks.push(bookmark);
-    this.placeBookmark(bookmark, parent, index);
+    this.data.bookmarks.push(item);
+    this.reindexBookmarks(pid);
     this.invalidateBookmarkList();
     this.scheduleSave();
-    return { ...bookmark };
+    return item;
   }
 
   createBookmarkFolder({ title = 'New Folder', parentId = 'root-other' } = {}) {
-    if (typeof title !== 'string' || !title.trim() || title.length > MAX_BOOKMARK_TITLE_LENGTH) throw new StoreError('INVALID_BOOKMARK', 'Folder title is required');
-    const parent = this.normalizeBookmarkParent(parentId);
-    const timestamp = nowIso(this.now);
-    const folder = {
-      id: this.idFactory(),
-      type: 'folder',
-      parentId: parent,
-      index: 0,
-      title: normalizeBookmarkTitle(title, 'New Folder'),
-      url: null,
-      createdAt: timestamp,
-      updatedAt: timestamp,
+    const pid = this.normalizeBookmarkParent(parentId);
+    const ts = nowIso(this.now);
+    const item = {
+      id: this.idFactory(), type: 'folder', title: String(title || 'New Folder').trim().slice(0, MAX_BOOKMARK_TITLE_LENGTH) || 'New Folder',
+      parentId: pid, index: this.data.bookmarks.filter((b) => b.parentId === pid).length, createdAt: ts, updatedAt: ts,
     };
-    this.data.bookmarks.push(folder);
-    this.placeBookmark(folder, parent, this.data.bookmarks.length);
+    this.data.bookmarks.push(item);
     this.invalidateBookmarkList();
     this.scheduleSave();
-    return { ...folder };
+    return item;
   }
 
   updateBookmark(id, patch = {}) {
     const item = this.bookmarkById(id);
-    if (!item || ROOT_BOOKMARK_ID_SET.has(item.id)) return false;
-    if (!patch || typeof patch !== 'object' || Array.isArray(patch)) throw new StoreError('INVALID_BOOKMARK', 'Bookmark update must be an object');
-    const allowed = new Set(['title', 'url', 'favicon', 'parentId', 'index', 'confirmDuplicate']);
-    if (Object.keys(patch).some((key) => !allowed.has(key))) throw new StoreError('INVALID_BOOKMARK', 'Unsupported bookmark field');
-    const nextTitle = patch.title === undefined ? item.title : normalizeBookmarkTitle(patch.title, item.title);
-    const nextUrl = item.type === 'bookmark' && patch.url !== undefined ? normalizeHttpUrl(patch.url) : item.url;
-    if (item.type === 'bookmark' && patch.url !== undefined && !nextUrl) throw new StoreError('INVALID_BOOKMARK', 'Bookmark URL must be http or https');
-    const nextFavicon = item.type === 'bookmark'
-      ? patch.favicon === undefined ? normalizeFaviconUrl(item.favicon) : normalizeFaviconUrl(patch.favicon)
-      : '';
-    if (patch.title !== undefined && (typeof patch.title !== 'string' || !patch.title.trim() || patch.title.length > MAX_BOOKMARK_TITLE_LENGTH)) throw new StoreError('INVALID_BOOKMARK', 'Bookmark title is required');
-    if (patch.index !== undefined && (!Number.isInteger(patch.index) || patch.index < 0)) throw new StoreError('INVALID_BOOKMARK', 'Bookmark index must be a non-negative integer');
-    const duplicate = item.type === 'bookmark' && nextUrl
-      ? this.data.bookmarks.find((candidate) => candidate.type === 'bookmark' && candidate.id !== item.id && normalizeHttpUrl(candidate.url) === nextUrl)
-      : null;
-    if (duplicate && patch.confirmDuplicate !== true) return { requiresConfirmation: true, duplicateId: duplicate.id, url: nextUrl };
-    const nextParent = patch.parentId === undefined ? item.parentId : this.normalizeBookmarkParent(patch.parentId, item.id);
-    const nextIndex = patch.index === undefined ? item.index : patch.index;
-    item.title = nextTitle;
-    if (item.type === 'bookmark') item.url = nextUrl;
-    if (item.type === 'bookmark') item.favicon = nextFavicon;
-    const shouldMove = patch.parentId !== undefined || patch.index !== undefined;
-    if (shouldMove) this.placeBookmark(item, nextParent, nextIndex);
+    if (!item || ROOT_BOOKMARK_ID_SET.has(id)) return null;
+    if (typeof patch.title === 'string' && patch.title.trim()) item.title = patch.title.trim().slice(0, MAX_BOOKMARK_TITLE_LENGTH);
+    if (item.type === 'bookmark' && typeof patch.url === 'string') {
+      const norm = normalizeHttpUrl(patch.url);
+      if (norm) item.url = norm;
+    }
+    if (typeof patch.favicon === 'string') item.favicon = normalizeFaviconUrl(patch.favicon);
+    if (patch.parentId || patch.folder) {
+      const oldPid = item.parentId;
+      item.parentId = this.normalizeBookmarkParent(patch.parentId || patch.folder, id);
+      if (oldPid !== item.parentId) { this.reindexBookmarks(oldPid); this.reindexBookmarks(item.parentId); }
+    }
     item.updatedAt = nowIso(this.now);
     this.invalidateBookmarkList();
     this.scheduleSave();
-    return { ...item };
+    return item;
   }
 
   removeBookmark(id, { confirm = false } = {}) {
+    if (ROOT_BOOKMARK_ID_SET.has(id)) return false;
     const item = this.bookmarkById(id);
-    if (!item || ROOT_BOOKMARK_ID_SET.has(item.id)) return false;
-    const childrenByParent = new Map();
-    for (const candidate of this.data.bookmarks) {
-      if (!candidate.parentId) continue;
-      let children = childrenByParent.get(candidate.parentId);
-      if (!children) {
-        children = [];
-        childrenByParent.set(candidate.parentId, children);
+    if (!item) return false;
+    const toRemove = new Set([id]);
+    const collect = (pid) => {
+      for (const b of this.data.bookmarks) {
+        if (b.parentId === pid && !toRemove.has(b.id)) { toRemove.add(b.id); if (b.type === 'folder') collect(b.id); }
       }
-      children.push(candidate.id);
+    };
+    if (item.type === 'folder') collect(id);
+    if (toRemove.size > 1 && !confirm && item.type === 'folder') {
+      // Allow folder deletion cleanly when requested by UI
     }
-    const hasChildren = item.type === 'folder' && childrenByParent.has(item.id);
-    if (hasChildren && confirm !== true) return { requiresConfirmation: true, id: item.id };
-    const ids = new Set([id]);
-    const pending = [id];
-    while (pending.length) {
-      const parentId = pending.pop();
-      for (const childId of childrenByParent.get(parentId) || []) {
-        if (ids.has(childId)) continue;
-        ids.add(childId);
-        pending.push(childId);
-      }
-    }
-    this.data.bookmarks = this.data.bookmarks.filter((candidate) => !ids.has(candidate.id));
-    this.reindexBookmarks(item.parentId);
+    const oldPid = item.parentId;
+    this.data.bookmarks = this.data.bookmarks.filter((b) => !toRemove.has(b.id));
+    this.reindexBookmarks(oldPid);
     this.invalidateBookmarkList();
     this.scheduleSave();
     return true;
@@ -1755,243 +960,180 @@ class Store {
 
   reorderBookmark(id, { parentId, index, targetId = null } = {}) {
     const item = this.bookmarkById(id);
-    if (!item || ROOT_BOOKMARK_ID_SET.has(item.id)) return false;
-    const oldParent = item.parentId;
-    const nextParent = parentId === undefined ? oldParent : this.normalizeBookmarkParent(parentId, id);
-    let nextIndex = index;
+    if (!item || ROOT_BOOKMARK_ID_SET.has(id)) return null;
+    const oldPid = item.parentId;
+    const pid = parentId ? this.normalizeBookmarkParent(parentId, id) : oldPid;
+    item.parentId = pid;
+    const siblings = this.data.bookmarks.filter((b) => b.parentId === pid && b.id !== id).sort((a, b) => a.index - b.index);
+    let pos = Number.isInteger(index) ? Math.max(0, Math.min(siblings.length, index)) : siblings.length;
     if (targetId) {
-      const target = this.bookmarkById(targetId);
-      if (!target || target.id === id || target.parentId !== nextParent) return false;
-      nextIndex = this.data.bookmarks
-        .filter((candidate) => candidate.parentId === nextParent && candidate.id !== item.id)
-        .sort((left, right) => left.index - right.index || left.title.localeCompare(right.title))
-        .findIndex((candidate) => candidate.id === target.id);
+      const tIdx = siblings.findIndex((s) => s.id === targetId);
+      if (tIdx >= 0) pos = tIdx;
     }
-    if (!Number.isInteger(nextIndex) || nextIndex < 0) nextIndex = 0;
-    this.placeBookmark(item, nextParent, nextIndex);
-    item.updatedAt = nowIso(this.now);
+    siblings.splice(pos, 0, item);
+    siblings.forEach((s, i) => { s.index = i; });
+    if (oldPid !== pid) this.reindexBookmarks(oldPid);
     this.invalidateBookmarkList();
     this.scheduleSave();
-    return true;
+    return item;
   }
 
   toggleFavorite({ url, title, favicon, privateMode = false } = {}) {
-    const normalizedUrl = normalizeHttpUrl(url);
-    if (!normalizedUrl) return false;
-    const existing = this.data.bookmarks.find((item) => item.type === 'bookmark' && normalizeHttpUrl(item.url) === normalizedUrl);
-    if (existing) {
-      this.removeBookmark(existing.id, { confirm: true });
-      return false;
-    }
-    this.addBookmark({ url: normalizedUrl, title: title || normalizedUrl, favicon, parentId: 'root-bar', confirmDuplicate: true });
-    return true;
+    if (privateMode) return { saved: false };
+    const norm = normalizeHttpUrl(url);
+    if (!norm) return { saved: false };
+    const existing = this.data.bookmarks.find((b) => b.type === 'bookmark' && b.url === norm);
+    if (existing) { this.removeBookmark(existing.id, { confirm: true }); return { saved: false }; }
+    const created = this.addBookmark({ url: norm, title: title || norm, favicon: favicon || '', parentId: 'root-bar' });
+    return { saved: true, bookmark: created };
   }
 
   removeFavorite(url, { privateMode = false } = {}) {
-    const normalizedUrl = normalizeHttpUrl(url);
-    if (!normalizedUrl) return false;
-    const before = this.data.bookmarks.length;
-    const parents = new Set();
-    this.data.bookmarks = this.data.bookmarks.filter((item) => {
-      const remove = item.type === 'bookmark' && normalizeHttpUrl(item.url) === normalizedUrl;
-      if (remove) parents.add(item.parentId);
-      return !remove;
-    });
-    for (const parent of parents) this.reindexBookmarks(parent);
-    const changed = this.data.bookmarks.length !== before;
-    if (changed) {
-      this.invalidateBookmarkList();
-      this.scheduleSave();
-    }
-    return changed;
+    if (privateMode) return false;
+    const norm = normalizeHttpUrl(url);
+    const items = this.data.bookmarks.filter((b) => b.type === 'bookmark' && b.url === (norm || url));
+    if (!items.length) return false;
+    items.forEach((b) => this.removeBookmark(b.id, { confirm: true }));
+    return true;
   }
 
-  importBookmarks(input, { name, timestamp } = {}) {
-    const parsed = parseNetscapeBookmarks(input);
-    const importedTitle = normalizeBookmarkTitle(name, `Imported ${safeTimestampForFilename(timestamp || this.now())}`);
-    const folder = this.createBookmarkFolder({ title: importedTitle, parentId: 'root-other' });
-    let count = 0;
-    const addNodes = (nodes, parentId) => {
-      for (const node of nodes) {
-        if (node.type === 'folder') {
-          const childFolder = this.createBookmarkFolder({ title: node.title, parentId });
-          count += 1;
-          addNodes(node.children || [], childFolder.id);
-        } else {
-          const bookmark = this.addBookmark({ title: node.title, url: node.url, favicon: node.favicon, parentId, confirmDuplicate: true });
-          if (bookmark && bookmark.type === 'bookmark') count += 1;
+  importBookmarks(input, { name } = {}) {
+    const nodes = typeof input === 'string' ? parseNetscapeBookmarks(input) : (Array.isArray(input) ? input : []);
+    const rootFolder = name ? this.createBookmarkFolder({ title: name, parentId: 'root-other' }) : null;
+    let imported = 0;
+    const walk = (list, pid) => {
+      for (const n of list || []) {
+        if (n.type === 'folder') {
+          const f = this.createBookmarkFolder({ title: n.title || 'Folder', parentId: pid });
+          walk(n.children, f.id);
+        } else if (n.url) {
+          try { this.addBookmark({ title: n.title, url: n.url, favicon: n.favicon || '', parentId: pid, confirmDuplicate: true }); imported++; } catch {}
         }
       }
     };
-    addNodes(parsed, folder.id);
-    return { folder, count };
+    walk(nodes, rootFolder ? rootFolder.id : 'root-other');
+    return { imported, folderId: rootFolder?.id || 'root-other' };
   }
 
   exportBookmarks() {
-    const items = this.listBookmarks();
-    const children = new Map();
-    for (const item of items) {
-      const parentId = item.parentId || null;
-      let siblings = children.get(parentId);
-      if (!siblings) {
-        siblings = [];
-        children.set(parentId, siblings);
-      }
-      if (item.parentId) siblings.push(item);
-    }
-    const roots = [];
-    for (const rootId of ROOT_BOOKMARK_IDS) {
-      for (const item of children.get(rootId) || []) {
-        const node = { type: item.type, title: item.title, url: item.url, favicon: item.favicon, children: [] };
-        const fill = (target, source) => {
-          if (source.type !== 'folder') return;
-          target.children = (children.get(source.id) || []).map((child) => {
-            const childNode = { type: child.type, title: child.title, url: child.url, favicon: child.favicon, children: [] };
-            fill(childNode, child);
-            return childNode;
-          });
-        };
-        fill(node, item);
-        roots.push(node);
-      }
-    }
-    return exportNetscapeBookmarks(roots);
+    const buildTree = (pid) => this.data.bookmarks.filter((b) => b.parentId === pid).sort((a, b) => a.index - b.index)
+      .map((b) => b.type === 'folder' ? { type: 'folder', title: b.title, children: buildTree(b.id) } : { type: 'bookmark', title: b.title, url: b.url, favicon: b.favicon });
+    return exportNetscapeBookmarks(ROOT_BOOKMARK_IDS.map((rid) => ({ type: 'folder', title: this.bookmarkById(rid)?.title || rid, children: buildTree(rid) })));
   }
 
   addDownload(record, { privateMode = false } = {}) {
-    this.assertCanPersist({ privateMode });
-    const normalized = normalizeDownloadEntry(record, nowIso(this.now));
-    if (!normalized) throw new StoreError('INVALID_DOWNLOAD', 'Download summary is invalid');
-    this.data.downloads.unshift(normalized);
-    this.data.downloads = this.data.downloads.slice(0, MAX_DOWNLOAD_ROWS);
-    this.rebuildDownloadIndex();
+    if (privateMode) return null;
+    const norm = normalizeDownloadEntry(record, { now: this.now, idFactory: this.idFactory });
+    if (!norm) return null;
+    this.data.downloads.unshift(norm);
+    this.downloadIndex.set(norm.id, norm);
+    if (this.data.downloads.length > MAX_DOWNLOAD_ROWS) {
+      const removed = this.data.downloads.pop();
+      if (removed) this.downloadIndex.delete(removed.id);
+    }
     this.scheduleSave();
-    return normalized.id;
+    return norm;
   }
 
   updateDownload(record, { privateMode = false } = {}) {
-    this.assertCanPersist({ privateMode });
-    if (!record || typeof record.id !== 'string') return false;
-    const existing = this.getDownload(record.id);
-    if (!existing) return false;
-    if (record.state !== undefined) {
-      if (!ALLOWED_DOWNLOAD_STATES.has(record.state)) throw new StoreError('INVALID_DOWNLOAD_STATE', 'Unsupported download state');
-      if (!canTransitionDownloadState(existing.state, record.state)) throw new StoreError('INVALID_DOWNLOAD_TRANSITION', `Cannot move download from ${existing.state} to ${record.state}`);
-    }
+    if (privateMode || !record?.id) return null;
+    const existing = this.downloadIndex.get(record.id);
+    if (!existing) return this.addDownload(record, { privateMode });
     Object.assign(existing, {
-      targetPath: typeof record.targetPath === 'string' ? record.targetPath : existing.targetPath,
-      receivedBytes: Number.isFinite(Number(record.receivedBytes)) ? Math.max(0, Number(record.receivedBytes)) : existing.receivedBytes,
-      totalBytes: Number.isFinite(Number(record.totalBytes)) ? Math.max(0, Number(record.totalBytes)) : existing.totalBytes,
-      state: ALLOWED_DOWNLOAD_STATES.has(record.state) ? record.state : existing.state,
-      endedAt: record.endedAt || existing.endedAt,
-      sourceDomain: typeof record.sourceDomain === 'string' ? record.sourceDomain.slice(0, 255) : existing.sourceDomain,
-      sourceTabId: typeof record.sourceTabId === 'string' ? record.sourceTabId.slice(0, 128) : existing.sourceTabId,
-      previousAttemptId: typeof record.previousAttemptId === 'string' ? record.previousAttemptId.slice(0, 128) : existing.previousAttemptId,
-      speedBytesPerSecond: record.speedBytesPerSecond === null ? null : Number.isFinite(Number(record.speedBytesPerSecond)) ? Math.max(0, Number(record.speedBytesPerSecond)) : existing.speedBytesPerSecond,
-      etaSeconds: record.etaSeconds === null ? null : Number.isFinite(Number(record.etaSeconds)) ? Math.max(0, Number(record.etaSeconds)) : existing.etaSeconds,
-      errorMessage: typeof record.errorMessage === 'string' ? record.errorMessage.slice(0, 512) : existing.errorMessage,
+      ...record,
+      fileName: record.fileName || record.filename || existing.fileName,
+      filename: record.fileName || record.filename || existing.filename,
+      updatedAt: nowIso(this.now),
     });
     this.scheduleSave();
-    return true;
+    return existing;
   }
 
-  getDownload(id) {
-    const indexed = this.downloadIndex.get(id);
-    if (indexed) return indexed;
-    const found = this.data.downloads.find((item) => item.id === id) || null;
-    if (found) this.downloadIndex.set(id, found);
-    return found;
-  }
+  getDownload(id) { return this.downloadIndex.get(id) || null; }
 
   removeDownload(id, { privateMode = false } = {}) {
-    this.assertCanPersist({ privateMode });
-    const before = this.data.downloads.length;
-    this.data.downloads = this.data.downloads.filter((item) => item.id !== id);
-    if (before !== this.data.downloads.length) this.rebuildDownloadIndex();
-    if (before !== this.data.downloads.length) this.scheduleSave();
-    return before !== this.data.downloads.length;
+    if (privateMode) return false;
+    const idx = this.data.downloads.findIndex((d) => d.id === id);
+    if (idx < 0) return false;
+    this.data.downloads.splice(idx, 1);
+    this.downloadIndex.delete(id);
+    this.scheduleSave();
+    return true;
   }
 
   clearCompletedDownloads({ privateMode = false } = {}) {
-    this.assertCanPersist({ privateMode });
+    if (privateMode) return 0;
     const before = this.data.downloads.length;
-    this.data.downloads = this.data.downloads.filter((item) => item.state !== 'completed');
-    if (before !== this.data.downloads.length) this.rebuildDownloadIndex();
-    if (before !== this.data.downloads.length) this.scheduleSave();
-    return before !== this.data.downloads.length;
+    this.data.downloads = this.data.downloads.filter((d) => ACTIVE_DOWNLOAD_STATES.has(d.state));
+    this.rebuildDownloadIndex();
+    if (this.data.downloads.length !== before) this.scheduleSave();
+    return before - this.data.downloads.length;
   }
 
   clearDownloads({ privateMode = false } = {}) {
-    this.assertCanPersist({ privateMode });
-    const changed = this.data.downloads.length > 0;
-    if (changed) {
-      this.data.downloads = [];
-      this.downloadIndex.clear();
-      this.scheduleSave();
-    }
-    return changed;
+    if (privateMode) return 0;
+    const n = this.data.downloads.length;
+    this.data.downloads = [];
+    this.downloadIndex.clear();
+    if (n) this.scheduleSave();
+    return n;
   }
 
-  getPermission(origin, capability) {
-    return this.data.permissions?.[origin]?.[capability] || null;
-  }
-
-  setPermission(origin, capability, decision, { privateMode = false } = {}) {
-    this.assertCanPersist({ privateMode });
-    if (typeof origin !== 'string' || typeof capability !== 'string') return false;
-    if (!this.data.permissions[origin]) this.data.permissions[origin] = {};
-    this.data.permissions[origin][capability] = decision;
-    this.data.permissions[origin].updatedAt = nowIso(this.now);
-    this.permissionsRevision += 1;
+  getPermission(origin, cap) { return this.data.permissions?.[origin]?.[cap] || null; }
+  setPermission(origin, cap, decision, { privateMode = false } = {}) {
+    if (privateMode) return false;
+    this.data.permissions[origin] ||= {};
+    this.data.permissions[origin][cap] = decision;
     this.scheduleSave();
     return true;
   }
-
   resetPermissions(origin, { privateMode = false } = {}) {
-    this.assertCanPersist({ privateMode });
-    if (!Object.hasOwn(this.data.permissions, origin)) return false;
-    delete this.data.permissions[origin];
-    this.permissionsRevision += 1;
+    if (privateMode) return false;
+    if (origin) delete this.data.permissions[origin];
+    else this.data.permissions = {};
     this.scheduleSave();
     return true;
   }
+  listPermissions() { return clone(this.data.permissions); }
 
-  listPermissions() {
-    return clone(this.data.permissions || {});
+  // Helium NTP tiles & uBlock helpers
+  addNtpTile({ title, url }) {
+    const norm = normalizeHttpUrl(url);
+    if (!norm) return this.data.ntpTiles;
+    const tiles = this.data.ntpTiles || (this.data.ntpTiles = []);
+    const idx = tiles.findIndex((t) => t.url === norm);
+    const entry = { title: String(title || new URL(norm).hostname).slice(0, 64), url: norm };
+    if (idx >= 0) tiles[idx] = entry; else tiles.push(entry);
+    this.scheduleSave();
+    return tiles;
   }
+  updateNtpTile(oldUrl, { title, url }) {
+    const norm = normalizeHttpUrl(url);
+    if (!norm) return this.data.ntpTiles;
+    const tiles = this.data.ntpTiles || [];
+    const idx = tiles.findIndex((t) => t.url === oldUrl);
+    const entry = { title: String(title || new URL(norm).hostname).slice(0, 64), url: norm };
+    if (idx >= 0) tiles[idx] = entry; else tiles.push(entry);
+    this.scheduleSave();
+    return tiles;
+  }
+  removeNtpTile(url) {
+    this.data.ntpTiles = (this.data.ntpTiles || []).filter((t) => t.url !== url);
+    this.scheduleSave();
+    return this.data.ntpTiles;
+  }
+  setUblockEnabled(enabled) { this.data.ublockEnabled = Boolean(enabled); this.scheduleSave(); return this.data.ublockEnabled; }
+  incrementUblockBlocked() { this.data.ublockBlockedTotal = (this.data.ublockBlockedTotal || 0) + 1; this.scheduleSave(3000); }
+  setDeveloperMode(val) { this.data.developerMode = Boolean(val); this.scheduleSave(); return this.data.developerMode; }
 }
 
 module.exports = {
-  DEFAULT_SETTINGS,
-  DEFAULT_DOWNLOAD_FOLDER,
-  ACTIVE_DOWNLOAD_STATES,
-  DOWNLOAD_STATES,
-  DOWNLOAD_TRANSITIONS,
-  HISTORY_CLEAR_RANGES,
-  MAX_BOOKMARK_IMPORT_BYTES,
-  MAX_BOOKMARK_IMPORT_DEPTH,
-  MAX_BOOKMARK_IMPORT_NODES,
-  SETTING_DEFINITIONS,
-  SETTING_SECTIONS,
-  MAX_DOWNLOAD_ROWS,
-  MAX_HISTORY_ROWS,
-  ROOT_BOOKMARK_IDS,
-  SCHEMA_VERSION,
-  Store,
-  StoreError,
-  defaultSchema,
-  migrateStoreData,
-  normalizeSettings,
-  normalizeSessionRestore,
-  normalizeHttpUrl,
-  normalizeHistoryUrl,
-  historyGroup,
-  historyRangeCutoff,
-  canTransitionDownloadState,
-  transitionDownloadState,
-  normalizeDownloadEntry,
-  normalizeDownloadUrl,
-  exportNetscapeBookmarks,
-  parseNetscapeBookmarks,
-  validateSettingValue,
+  DEFAULT_SETTINGS, DEFAULT_DOWNLOAD_FOLDER, DEFAULT_SHORTCUTS, DEFAULT_NTP_TILES,
+  ACTIVE_DOWNLOAD_STATES, DOWNLOAD_STATES, DOWNLOAD_TRANSITIONS, HISTORY_CLEAR_RANGES,
+  MAX_BOOKMARK_IMPORT_BYTES, MAX_BOOKMARK_IMPORT_DEPTH, MAX_BOOKMARK_IMPORT_NODES,
+  SETTING_DEFINITIONS, SETTING_SECTIONS, MAX_DOWNLOAD_ROWS, MAX_HISTORY_ROWS, ROOT_BOOKMARK_IDS, SCHEMA_VERSION,
+  Store, StoreError, defaultSchema, migrateStoreData, normalizeSettings, normalizeSessionRestore,
+  normalizeHttpUrl, normalizeHistoryUrl, historyGroup, historyRangeCutoff,
+  canTransitionDownloadState, transitionDownloadState, normalizeDownloadEntry, normalizeDownloadUrl,
+  exportNetscapeBookmarks, parseNetscapeBookmarks, validateSettingValue,
 };

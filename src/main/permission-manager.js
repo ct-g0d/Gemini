@@ -1,239 +1,113 @@
-const PERMISSION_ALLOWLIST = new Set([
-  'media',
-  'geolocation',
-  'notifications',
-  'clipboard-read',
-  'clipboard-sanitized-write',
-  'display-capture',
-  'fullscreen',
-  'pointerLock',
-  'keyboardLock',
-]);
+const crypto = require('node:crypto');
 
+const PERMISSION_ALLOWLIST = new Set(['media', 'geolocation', 'notifications', 'clipboard-read', 'clipboard-sanitized-write', 'display-capture', 'fullscreen', 'pointerLock', 'keyboardLock']);
 const ALWAYS_ALLOWED = new Set(['microphone', 'camera', 'geolocation', 'notifications']);
 const NEVER_PERSISTED = new Set(['clipboard-read', 'clipboard-sanitized-write', 'display-capture', 'fullscreen', 'pointerLock', 'keyboardLock']);
 const KNOWN_CAPABILITIES = new Set([...PERMISSION_ALLOWLIST, ...ALWAYS_ALLOWED]);
 const DECISIONS = new Set(['allow-once', 'allow-always', 'block']);
-const DEFAULT_PROMPT_TIMEOUT_MS = 30000;
-const SETTING_BY_CAPABILITY = Object.freeze({
-  geolocation: 'location',
-  'display-capture': 'displayCapture',
-  'clipboard-read': 'clipboardRead',
-  'clipboard-sanitized-write': 'clipboardRead',
-});
+const VALID_SETTINGS = new Set(['ask', ...DECISIONS]);
+const ACTIVE_GATED = new Set(['display-capture', 'pointerLock', 'keyboardLock']);
+const FAST_ACTIVE_SUBFRAMES = new Set(['storage-access', 'top-level-storage-access', 'persistent-storage', 'fullscreen']);
+const NAV_EVENTS = ['did-start-navigation', 'did-navigate', 'did-navigate-in-page'];
+const SETTING_BY_CAPABILITY = Object.freeze({ geolocation: 'location', 'display-capture': 'displayCapture', 'clipboard-read': 'clipboardRead', 'clipboard-sanitized-write': 'clipboardRead' });
+const MEDIA_LABELS = { microphone: 'Microphone', camera: 'Camera', geolocation: 'Location', notifications: 'Notifications' };
+const MEDIA_ALIASES = { __proto__: null, audio: 'audio', microphone: 'audio', mic: 'audio', video: 'video', camera: 'video' };
 
 function normalizeOrigin(value) {
   if (typeof value !== 'string' || value.length > 8192) return null;
-  try {
-    const url = new URL(value);
-    if (url.protocol === 'file:') return 'file://';
-    if (url.protocol !== 'http:' && url.protocol !== 'https:') return null;
-    return url.origin;
-  } catch {
-    return null;
-  }
+  try { const u = new URL(value); return u.protocol === 'file:' ? 'file://' : (u.protocol === 'http:' || u.protocol === 'https:' ? u.origin : null); } catch { return null; }
 }
+const pickOrigin = (origin, d) => origin || d?.requestingOrigin || d?.securityOrigin || d?.requestingUrl;
+const hasUserGesture = (d = {}) => d.userGesture === true || d.hasUserGesture === true;
+const isMainFrame = (d = {}) => d.isMainFrame !== false;
+const displaySourceId = (s) => (typeof s?.id === 'string' ? s.id.slice(0, 256) : '');
+const canPersist = (c) => ALWAYS_ALLOWED.has(c) && !NEVER_PERSISTED.has(c);
 
 function mediaTypes(details = {}) {
   let raw = details.mediaTypes ?? details.mediaType;
-  if (raw === undefined && (details.audioRequested === true || details.videoRequested === true)) {
-    raw = [];
-    if (details.audioRequested === true) raw.push('audio');
-    if (details.videoRequested === true) raw.push('video');
+  if (raw === undefined && (details.audioRequested || details.videoRequested)) {
+    raw = [...(details.audioRequested === true ? ['audio'] : []), ...(details.videoRequested === true ? ['video'] : [])];
   }
-  const values = Array.isArray(raw) ? raw : [raw];
   const normalized = new Set();
-  for (const value of values) {
+  for (const value of Array.isArray(raw) ? raw : [raw]) {
     if (typeof value !== 'string') return null;
     for (const part of value.toLowerCase().split(/[+,\s_-]+/)) {
-      if (!part) continue;
-      if (part === 'audio' || part === 'microphone' || part === 'mic') normalized.add('audio');
-      else if (part === 'video' || part === 'camera') normalized.add('video');
-      else if (part !== 'media') return null;
+      if (!part || part === 'media') continue;
+      if (!MEDIA_ALIASES[part]) return null;
+      normalized.add(MEDIA_ALIASES[part]);
     }
   }
-  if (!normalized.size) return null;
-  return [...normalized].sort((left, right) => left === 'audio' ? -1 : right === 'audio' ? 1 : 0);
+  return normalized.size ? [...normalized].sort((a, b) => (a === 'audio' ? -1 : b === 'audio' ? 1 : 0)) : null;
 }
 
-function mediaCapabilities(permission, details = {}) {
-  if (permission !== 'media') return [permission];
-  const types = mediaTypes(details);
-  if (!types) return null;
-  return types.map((type) => type === 'audio' ? 'microphone' : 'camera');
-}
-
-function hasUserGesture(details = {}) {
-  return details.userGesture === true || details.hasUserGesture === true;
-}
-
-function isMainFrame(details = {}) {
-  return details.isMainFrame !== false;
-}
-
-function isSecureOrigin(origin) {
-  return typeof origin === 'string' && origin.startsWith('https://');
-}
-
-function displaySourceId(source) {
-  return typeof source?.id === 'string' ? source.id.slice(0, 256) : '';
-}
+const mediaCapabilities = (p, d = {}) => (p !== 'media' ? [p] : mediaTypes(d)?.map((t) => (t === 'audio' ? 'microphone' : 'camera')) || null);
 
 function displaySourcePayload(source) {
-  const id = displaySourceId(source);
-  const name = typeof source?.name === 'string' ? source.name.trim().slice(0, 256) : 'Screen or window';
   let thumbnail = '';
-  try {
-    if (source?.thumbnail && typeof source.thumbnail.toDataURL === 'function') thumbnail = source.thumbnail.toDataURL();
-  } catch { /* Native thumbnails may disappear while the picker is opening. */ }
-  return {
-    id,
-    name: name || 'Screen or window',
-    thumbnail: typeof thumbnail === 'string' && thumbnail.length <= 48000 ? thumbnail : '',
-  };
+  try { if (typeof source?.thumbnail?.toDataURL === 'function') thumbnail = source.thumbnail.toDataURL(); } catch {}
+  return { id: displaySourceId(source), name: (typeof source?.name === 'string' ? source.name.trim().slice(0, 256) : '') || 'Screen or window', thumbnail: typeof thumbnail === 'string' && thumbnail.length <= 48000 ? thumbnail : '' };
 }
 
 class PermissionManager {
-  constructor({
-    privateMode = false,
-    store = null,
-    ownerResolver = () => null,
-    prompt = null,
-    promptTimeoutMs = DEFAULT_PROMPT_TIMEOUT_MS,
-    setTimeoutFn = setTimeout,
-    clearTimeoutFn = clearTimeout,
-    now = () => Date.now(),
-    idFactory = () => require('node:crypto').randomUUID(),
-    onState = () => {},
-    desktopCapturer = null,
-    sourcePicker = null,
-  } = {}) {
-    this.privateMode = privateMode;
-    this.store = store;
-    this.ownerResolver = ownerResolver;
-    this.prompt = prompt || ((request) => this.defaultPrompt(request));
-    this.promptTimeoutMs = Math.max(1, Number.isFinite(Number(promptTimeoutMs)) ? Number(promptTimeoutMs) : DEFAULT_PROMPT_TIMEOUT_MS);
-    this.setTimeout = setTimeoutFn;
-    this.clearTimeout = clearTimeoutFn;
-    this.now = now;
-    this.idFactory = idFactory;
-    this.onState = typeof onState === 'function' ? onState : () => {};
-    this.desktopCapturer = desktopCapturer;
-    this.sourcePicker = sourcePicker;
-    this.decisions = new Map();
-    this.defaults = new Map();
-    this.pending = new Map();
-    this.installedOn = null;
-    this.lastResolution = null;
-    this.pendingDisplay = new Map();
-    this.revision = 0;
+  constructor({ privateMode = false, store = null, ownerResolver = () => null, prompt = null, promptTimeoutMs = 30000, setTimeoutFn = setTimeout, clearTimeoutFn = clearTimeout, now = () => Date.now(), idFactory = () => crypto.randomUUID(), onState = () => {}, desktopCapturer = null, sourcePicker = null } = {}) {
+    Object.assign(this, {
+      privateMode, store, ownerResolver, setTimeout: setTimeoutFn, clearTimeout: clearTimeoutFn, now, idFactory, desktopCapturer, sourcePicker,
+      prompt: prompt || ((request) => this.defaultPrompt(request)),
+      promptTimeoutMs: Math.max(1, Number.isFinite(Number(promptTimeoutMs)) ? Number(promptTimeoutMs) : 30000),
+      onState: typeof onState === 'function' ? onState : () => {},
+      decisions: new Map(), defaults: new Map(), pending: new Map(), pendingDisplay: new Map(), installedOn: null, lastResolution: null, revision: 0,
+    });
   }
 
-  notify() {
-    this.revision += 1;
-    try { this.onState(this.listDecisions()); } catch { /* Permission reporting must never affect the decision path. */ }
-  }
+  notify() { this.revision += 1; try { this.onState(this.listDecisions()); } catch {} }
 
   install(targetSession) {
     if (!targetSession || this.installedOn === targetSession) return;
     this.installedOn = targetSession;
     targetSession.setPermissionCheckHandler?.((webContents, permission, requestingOrigin, details) => this.check({ webContents, permission, requestingOrigin, details }));
-    targetSession.setPermissionRequestHandler?.((webContents, permission, callback, details) => {
-      Promise.resolve(this.request({
-        webContents,
-        permission,
-        requestingOrigin: details?.requestingOrigin || details?.securityOrigin || details?.requestingUrl,
-        embeddingOrigin: details?.embeddingOrigin,
-        details,
-      }))
-        .then((allowed) => callback(Boolean(allowed)))
-        .catch(() => callback(false));
+    targetSession.setPermissionRequestHandler?.((webContents, permission, cb, details) => {
+      Promise.resolve(this.request({ webContents, permission, requestingOrigin: pickOrigin(null, details), embeddingOrigin: details?.embeddingOrigin, details })).then((ok) => cb(Boolean(ok)), () => cb(false));
     });
-    targetSession.setDisplayMediaRequestHandler?.((request, callback) => {
-      this.handleDisplayMediaRequest(request).then((source) => {
-        if (source) callback({ video: source });
-        else callback();
-      }).catch(() => callback());
-    });
+    targetSession.setDisplayMediaRequestHandler?.((req, cb) => this.handleDisplayMediaRequest(req).then((s) => (s ? cb({ video: s }) : cb()), () => cb()));
     targetSession.setDevicePermissionHandler?.(() => false);
     targetSession.setUSBProtectedClassesHandler?.(() => []);
   }
 
   resolveRequest({ permission, requestingOrigin, embeddingOrigin, details = {} } = {}) {
     if (!PERMISSION_ALLOWLIST.has(permission)) return null;
-    const requesting = normalizeOrigin(requestingOrigin || details.requestingOrigin || details.securityOrigin || details.requestingUrl);
-    const embedding = normalizeOrigin(embeddingOrigin || details.embeddingOrigin || requestingOrigin || details.requestingOrigin || details.securityOrigin || details.requestingUrl);
+    const rawOrigin = pickOrigin(requestingOrigin, details);
+    const requesting = normalizeOrigin(rawOrigin);
+    const embedding = normalizeOrigin(embeddingOrigin || details.embeddingOrigin || rawOrigin);
     if (!requesting || !embedding || requesting !== embedding) return null;
-    if ((permission === 'geolocation' || permission === 'notifications') && !isSecureOrigin(requesting)) return null;
+    if ((permission === 'geolocation' || permission === 'notifications') && !requesting.startsWith('https://')) return null;
     if (!isMainFrame(details) && permission !== 'media' && permission !== 'fullscreen') return null;
     const capabilities = mediaCapabilities(permission, details);
     if (!capabilities) return null;
-    return {
-      permission,
-      capability: capabilities.length === 1 ? capabilities[0] : capabilities.join('+'),
-      capabilities,
-      mediaTypes: permission === 'media' ? mediaTypes(details) : null,
-      requestingOrigin: requesting,
-      embeddingOrigin: embedding,
-      details,
-    };
+    return { permission, capability: capabilities.length === 1 ? capabilities[0] : capabilities.join('+'), capabilities, mediaTypes: permission === 'media' ? mediaTypes(details) : null, requestingOrigin: requesting, embeddingOrigin: embedding, details };
   }
 
-  currentOriginFor(pending) {
-    const tab = pending?.owner?.tabs?.getTabByWebContents?.(pending.webContents);
-    if (!tab) return null;
-    const url = tab.url || pending.webContents?.getURL?.() || '';
-    return normalizeOrigin(url);
-  }
-
+  currentOriginFor(pending) { const tab = pending?.owner?.tabs?.getTabByWebContents?.(pending.webContents); return tab ? normalizeOrigin(tab.url || pending.webContents?.getURL?.() || '') : null; }
   ownerFor(webContents) {
     const owner = this.ownerResolver(webContents);
-    if (!owner || owner.closed) return null;
-    if (webContents && typeof owner.tabs?.ownsWebContents !== 'function') return null;
-    if (webContents && !owner.tabs.ownsWebContents(webContents)) return null;
-    return owner;
+    return (!owner || owner.closed || (webContents && (typeof owner.tabs?.ownsWebContents !== 'function' || !owner.tabs.ownsWebContents(webContents)))) ? null : owner;
   }
-
   activeOwned({ webContents, details = {}, allowSubframes = false } = {}) {
     if (!allowSubframes && !isMainFrame(details)) return false;
-    const owner = this.ownerFor(webContents);
-    const tabs = owner?.tabs;
-    if (!tabs || typeof tabs.isActiveWebContents !== 'function' || !tabs.isActiveWebContents(webContents)) return false;
-    if (Object.hasOwn(details, 'activeTabId') && details.activeTabId !== tabs.activeTabId) return false;
-    return true;
+    const tabs = this.ownerFor(webContents)?.tabs;
+    return Boolean(tabs && typeof tabs.isActiveWebContents === 'function' && tabs.isActiveWebContents(webContents) && (!Object.hasOwn(details, 'activeTabId') || details.activeTabId === tabs.activeTabId));
   }
-
-  getDecision(origin, capability) {
-    const memoryDecision = this.decisions.get(`${origin}|${capability}`);
-    if (memoryDecision) return memoryDecision;
-    const persisted = !this.privateMode ? this.store?.getPermission?.(origin, capability) : null;
-    return persisted || null;
-  }
-
-  getDefault(capability) {
-    const explicit = this.defaults.get(capability);
-    if (explicit) return explicit;
-    const key = SETTING_BY_CAPABILITY[capability] || capability;
-    return this.store?.getSettings?.()?.sitePermissions?.[key] || 'ask';
-  }
+  getDecision(origin, capability) { return this.decisions.get(`${origin}|${capability}`) || (!this.privateMode && this.store?.getPermission?.(origin, capability)) || null; }
+  getDefault(capability) { return this.defaults.get(capability) || this.store?.getSettings?.()?.sitePermissions?.[SETTING_BY_CAPABILITY[capability] || capability] || 'ask'; }
+  isStale(entry, expectedOrigin) { const cur = this.currentOriginFor(entry); return Boolean(cur && cur !== expectedOrigin); }
+  getOwnedPending(map, id, ownerId) { const e = map.get(id); return e && (ownerId === null || e.ownerId === ownerId) ? e : null; }
+  overlayFor(owner) { const o = owner?.overlay || owner?.overlayController; return o?.show ? o : null; }
 
   evaluate(request, consumeOnce = false) {
-    const decisions = [];
-    for (const capability of request.capabilities) {
-      decisions.push({
-        capability,
-        source: this.decisions.has(`${request.requestingOrigin}|${capability}`) ? 'memory' : 'default',
-        value: this.getDecision(request.requestingOrigin, capability) || this.getDefault(capability),
-      });
-    }
-    for (const decision of decisions) if (decision.value !== 'allow-always' && decision.value !== 'allow-once') return false;
-    if (consumeOnce) {
-      for (const { capability, value, source } of decisions) {
-        if (value !== 'allow-once') continue;
-        if (source === 'memory') this.decisions.delete(`${request.requestingOrigin}|${capability}`);
-        else this.defaults.delete(capability);
-        this.revision += 1;
-      }
+    const resolved = request.capabilities.map((c) => ({ c, fromMem: this.decisions.has(`${request.requestingOrigin}|${c}`), value: this.getDecision(request.requestingOrigin, c) || this.getDefault(c) }));
+    if (resolved.some((d) => d.value !== 'allow-always' && d.value !== 'allow-once')) return false;
+    if (consumeOnce) for (const { c, value, fromMem } of resolved) if (value === 'allow-once') {
+      if (fromMem) this.decisions.delete(`${request.requestingOrigin}|${c}`); else this.defaults.delete(c);
+      this.revision += 1;
     }
     return true;
   }
@@ -242,157 +116,104 @@ class PermissionManager {
     if (permission === 'background-sync') return Boolean(this.ownerFor(webContents));
     if (permission === 'clipboard-sanitized-write' || permission === 'clipboard-read') {
       if (!this.activeOwned({ webContents, details, allowSubframes: true })) return false;
-      if (permission === 'clipboard-read') {
-        const requesting = normalizeOrigin(requestingOrigin || details?.requestingOrigin || details?.securityOrigin || details?.requestingUrl);
-        if (requesting && this.getDecision(requesting, 'clipboardRead') === 'block') return false;
+      const origin = permission === 'clipboard-read' ? normalizeOrigin(pickOrigin(requestingOrigin, details)) : null;
+      return !(origin && this.getDecision(origin, 'clipboardRead') === 'block');
+    }
+    return FAST_ACTIVE_SUBFRAMES.has(permission) ? this.activeOwned({ webContents, details, allowSubframes: true }) : null;
+  }
+
+  prepareRequest({ webContents, permission, requestingOrigin, embeddingOrigin, details = {} } = {}) {
+    const fast = this.resolveFastPathPermission({ webContents, permission, requestingOrigin, details });
+    if (fast !== null) return { fast };
+    const request = this.resolveRequest({ permission, requestingOrigin, embeddingOrigin, details });
+    const owner = request ? this.ownerFor(webContents) : null;
+    if (!request || !owner || (ACTIVE_GATED.has(permission) && (!this.activeOwned({ webContents, details }) || !hasUserGesture(details)))) return { fast: false };
+    return { request, owner };
+  }
+
+  check(opts = {}) { const p = this.prepareRequest(opts); return 'fast' in p ? p.fast : this.evaluate(p.request, false); }
+
+  /** Register a pending permission or display-capture request with shared timeout, destroy, and origin-change teardown. */
+  trackPending(map, id, { owner, webContents, expectedOrigin, timeoutValue, extra = {}, onSettle }) {
+    let settled = false;
+    const entry = { ...extra, id, owner, ownerId: owner.id || null, webContents, timer: null, destroyListener: null, navigationListener: null };
+    entry.settle = (value, reason) => {
+      if (settled) return false;
+      settled = true;
+      if (entry.timer) try { this.clearTimeout(entry.timer); } catch {}
+      if (typeof webContents?.removeListener === 'function') {
+        if (entry.destroyListener) webContents.removeListener('destroyed', entry.destroyListener);
+        if (entry.navigationListener) NAV_EVENTS.forEach((e) => webContents.removeListener(e, entry.navigationListener));
       }
+      map.delete(id);
+      onSettle(value, reason);
       return true;
-    }
-    if (permission === 'storage-access' || permission === 'top-level-storage-access' || permission === 'persistent-storage' || permission === 'fullscreen') {
-      return this.activeOwned({ webContents, details, allowSubframes: true });
-    }
-    return null;
+    };
+    map.set(id, entry);
+    if (map === this.pending) this.notify();
+    entry.timer = this.setTimeout(() => entry.settle(timeoutValue, 'timeout'), this.promptTimeoutMs);
+    entry.destroyListener = () => entry.settle(timeoutValue, 'webcontents-destroyed');
+    entry.navigationListener = (_e, url) => {
+      const eventOrigin = normalizeOrigin(url);
+      if ((eventOrigin && eventOrigin !== expectedOrigin) || this.isStale(entry, expectedOrigin)) entry.settle(timeoutValue, 'stale-origin');
+    };
+    webContents?.once?.('destroyed', entry.destroyListener);
+    if (typeof webContents?.on === 'function') NAV_EVENTS.forEach((e) => webContents.on(e, entry.navigationListener));
+    if (map === this.pending && webContents?.isDestroyed?.()) entry.settle(timeoutValue, 'webcontents-already-destroyed');
+    return entry;
   }
-
-  check({ webContents, permission, requestingOrigin, embeddingOrigin, details = {} } = {}) {
-    const fastDecision = this.resolveFastPathPermission({ webContents, permission, requestingOrigin, details });
-    if (fastDecision !== null) return fastDecision;
-    const request = this.resolveRequest({ permission, requestingOrigin, embeddingOrigin, details });
-    if (!request) return false;
-    if (!this.ownerFor(webContents)) return false;
-    if (permission === 'display-capture' || permission === 'pointerLock' || permission === 'keyboardLock') {
-      if (!this.activeOwned({ webContents, details }) || !hasUserGesture(details)) return false;
-    }
-    return this.evaluate(request, false);
-  }
-
-  async request({ webContents, permission, requestingOrigin, embeddingOrigin, details = {} } = {}) {
-    const fastDecision = this.resolveFastPathPermission({ webContents, permission, requestingOrigin, details });
-    if (fastDecision !== null) return fastDecision;
-    const request = this.resolveRequest({ permission, requestingOrigin, embeddingOrigin, details });
-    if (!request) return false;
-    const owner = this.ownerFor(webContents);
-    if (!owner) return false;
-    if (permission === 'display-capture' || permission === 'pointerLock' || permission === 'keyboardLock') {
-      if (!this.activeOwned({ webContents, details }) || !hasUserGesture(details)) return false;
-    }
-    for (const capability of request.capabilities) {
-      const decision = this.getDecision(request.requestingOrigin, capability) || this.getDefault(capability);
-      if (decision === 'block') return false;
-    }
+  async request(opts = {}) {
+    const prepared = this.prepareRequest(opts);
+    if ('fast' in prepared) return prepared.fast;
+    const { request, owner } = prepared, { webContents } = opts;
+    if (request.capabilities.some((c) => (this.getDecision(request.requestingOrigin, c) || this.getDefault(c)) === 'block')) return false;
     if (this.evaluate(request, true)) return true;
-    const promptId = String(this.idFactory());
-    let decision = await new Promise((resolve) => {
-      let settled = false;
-      const finish = (value, reason) => {
-        if (settled) return false;
-        settled = true;
-        if (pending.timer) this.clearTimeout(pending.timer);
-        if (pending.destroyListener && typeof webContents?.removeListener === 'function') webContents.removeListener('destroyed', pending.destroyListener);
-        if (pending.navigationListener && typeof webContents?.removeListener === 'function') {
-          for (const event of ['did-start-navigation', 'did-navigate', 'did-navigate-in-page']) webContents.removeListener(event, pending.navigationListener);
-        }
-        this.pending.delete(promptId);
-        this.lastResolution = { id: promptId, ownerId: owner.id || null, reason, decision: DECISIONS.has(value) ? value : 'block' };
-        this.notify();
-        resolve(DECISIONS.has(value) ? value : 'block');
-        return true;
-      };
-      const pending = {
-        ...request,
-        id: promptId,
-        owner,
-        ownerId: owner.id || null,
-        webContents,
-        cancelled: false,
-        deadlineAt: (() => {
-          const value = this.now();
-          const timestamp = value instanceof Date ? value.getTime() : Number(value);
-          return (Number.isFinite(timestamp) ? timestamp : Date.now()) + this.promptTimeoutMs;
-        })(),
-        timer: null,
-        destroyListener: null,
-        navigationListener: null,
-        resolve: (value = 'block', reason = 'cancelled') => {
-          pending.cancelled = true;
-          return finish(value, reason);
+    const promptId = String(this.idFactory()), nowVal = this.now(), ts = nowVal instanceof Date ? nowVal.getTime() : Number(nowVal);
+    const deadlineAt = (Number.isFinite(ts) ? ts : Date.now()) + this.promptTimeoutMs;
+    const decision = await new Promise((resolve) => {
+      const entry = this.trackPending(this.pending, promptId, {
+        owner, webContents, expectedOrigin: request.requestingOrigin, timeoutValue: 'block',
+        extra: { ...request, cancelled: false, deadlineAt, resolve: (v = 'block', r = 'cancelled') => { entry.cancelled = true; return entry.settle(v, r); } },
+        onSettle: (value, reason) => {
+          const final = DECISIONS.has(value) ? value : 'block';
+          this.lastResolution = { id: promptId, ownerId: owner.id || null, reason, decision: final };
+          this.notify();
+          resolve(final);
         },
-      };
-      this.pending.set(promptId, pending);
-      this.notify();
-      pending.timer = this.setTimeout(() => finish('block', 'timeout'), this.promptTimeoutMs);
-      pending.destroyListener = () => finish('block', 'webcontents-destroyed');
-      if (typeof webContents?.once === 'function') webContents.once('destroyed', pending.destroyListener);
-      pending.navigationListener = (_event, url) => {
-        const eventOrigin = normalizeOrigin(url);
-        const currentOrigin = this.currentOriginFor(pending);
-        if ((eventOrigin && eventOrigin !== pending.requestingOrigin) || (currentOrigin && currentOrigin !== pending.requestingOrigin)) finish('block', 'stale-origin');
-      };
-      if (typeof webContents?.on === 'function') {
-        for (const event of ['did-start-navigation', 'did-navigate', 'did-navigate-in-page']) webContents.on(event, pending.navigationListener);
-      }
-      if (webContents?.isDestroyed?.()) finish('block', 'webcontents-already-destroyed');
-      Promise.resolve()
-        .then(() => this.prompt({ id: promptId, ...request, ownerId: owner.id || null, webContents, privateMode: this.privateMode }))
-        .then((promptDecision) => {
-          if (promptDecision !== undefined) finish(promptDecision, DECISIONS.has(promptDecision) ? 'prompt' : 'prompt-invalid');
-        })
-        .catch(() => finish('block', 'prompt-error'));
+      });
+      Promise.resolve().then(() => this.prompt({ id: promptId, ...request, ownerId: owner.id || null, webContents, privateMode: this.privateMode }))
+        .then((d) => { if (d !== undefined) entry.settle(d, DECISIONS.has(d) ? 'prompt' : 'prompt-invalid'); }, () => entry.settle('block', 'prompt-error'));
     });
-    if (!DECISIONS.has(decision)) return false;
-    if (this.privateMode && decision === 'allow-always') decision = 'block';
-    if (decision === 'allow-always' && !this.privateMode && request.capabilities.every((capability) => ALWAYS_ALLOWED.has(capability) && !NEVER_PERSISTED.has(capability))) {
-      for (const capability of request.capabilities) this.store?.setPermission?.(request.requestingOrigin, capability, decision);
+    if (!DECISIONS.has(decision) || (this.privateMode && decision === 'allow-always')) return false;
+    if (decision === 'allow-always' && request.capabilities.every(canPersist)) {
+      for (const c of request.capabilities) this.store?.setPermission?.(request.requestingOrigin, c, decision);
       this.notify();
     }
     return decision === 'allow-once' || decision === 'allow-always';
   }
 
   defaultPrompt(request) {
-    const owner = this.ownerFor(request.webContents);
-    const overlay = owner?.overlay || owner?.overlayController;
-    if (!overlay?.show) return 'block';
-    const labels = { microphone: 'Microphone', camera: 'Camera', geolocation: 'Location', notifications: 'Notifications' };
-    let capabilities = '';
-    let canAlwaysAllow = !this.privateMode;
-    for (let index = 0; index < request.capabilities.length; index += 1) {
-      const capability = request.capabilities[index];
-      if (index) capabilities += ' and ';
-      capabilities += labels[capability] || capability;
-      if (!ALWAYS_ALLOWED.has(capability) || NEVER_PERSISTED.has(capability)) canAlwaysAllow = false;
-    }
+    const overlay = this.overlayFor(this.ownerFor(request.webContents));
+    if (!overlay) return 'block';
+    const names = request.capabilities.map((c) => MEDIA_LABELS[c] || c).join(' and ');
     const options = [
       { label: 'Allow Once', action: 'permission-response', payload: { id: request.id, decision: 'allow-once' } },
+      ...(!this.privateMode && request.capabilities.every(canPersist) ? [{ label: 'Always Allow', action: 'permission-response', payload: { id: request.id, decision: 'allow-always' } }] : []),
+      { label: 'Block', action: 'permission-response', payload: { id: request.id, decision: 'block' } },
     ];
-    if (canAlwaysAllow) options.push({ label: 'Always Allow', action: 'permission-response', payload: { id: request.id, decision: 'allow-always' } });
-    options.push({ label: 'Block', action: 'permission-response', payload: { id: request.id, decision: 'block' } });
-    const result = overlay.show({
-      surfaceType: 'permission',
-      payload: {
-        label: 'Permission request',
-        title: `${capabilities} requested`,
-        message: `${request.requestingOrigin} is requesting access to ${capabilities.toLocaleLowerCase()}.`,
-        origin: request.requestingOrigin,
-        capabilities: request.capabilities,
-        options,
-      },
-    });
-    return result ? undefined : 'block';
+    return overlay.show({ surfaceType: 'permission', payload: { label: 'Permission request', title: `${names} requested`, message: `${request.requestingOrigin} is requesting access to ${names.toLocaleLowerCase()}.`, origin: request.requestingOrigin, capabilities: request.capabilities, options } }) ? undefined : 'block';
   }
 
+  canSet(c, d) { return typeof c === 'string' && KNOWN_CAPABILITIES.has(c) && VALID_SETTINGS.has(d) && (d !== 'allow-always' || (canPersist(c) && !this.privateMode)); }
   setDecision(originValue, capability, decision) {
     const origin = normalizeOrigin(originValue);
-    if (!origin || typeof capability !== 'string' || !KNOWN_CAPABILITIES.has(capability) || !['allow-once', 'allow-always', 'block', 'ask'].includes(decision)) return false;
-    if (decision === 'allow-always' && (!ALWAYS_ALLOWED.has(capability) || NEVER_PERSISTED.has(capability) || this.privateMode)) return false;
-    if (decision === 'allow-always') {
-      this.decisions.delete(`${origin}|${capability}`);
-      this.store?.setPermission?.(origin, capability, decision);
-    } else if (decision === 'ask') this.decisions.delete(`${origin}|${capability}`);
-    else this.decisions.set(`${origin}|${capability}`, decision);
+    if (!origin || !this.canSet(capability, decision)) return false;
+    const key = `${origin}|${capability}`;
+    if (decision === 'allow-always') { this.decisions.delete(key); this.store?.setPermission?.(origin, capability, decision); }
+    else if (decision === 'ask') this.decisions.delete(key); else this.decisions.set(key, decision);
     this.notify();
     return true;
   }
-
   resetOrigin(originValue) {
     const origin = normalizeOrigin(originValue);
     if (!origin) return false;
@@ -401,240 +222,68 @@ class PermissionManager {
     this.notify();
     return true;
   }
-
-  settleDisplay(id, value = null) {
-    const pending = this.pendingDisplay.get(id);
-    if (!pending) return false;
-    if (pending.timer) {
-      try { this.clearTimeout(pending.timer); } catch { /* A closing session may already own the timer. */ }
-    }
-    if (pending.destroyListener && typeof pending.webContents?.removeListener === 'function') {
-      pending.webContents.removeListener('destroyed', pending.destroyListener);
-    }
-    if (pending.navigationListener && typeof pending.webContents?.removeListener === 'function') {
-      for (const event of ['did-start-navigation', 'did-navigate', 'did-navigate-in-page']) {
-        pending.webContents.removeListener(event, pending.navigationListener);
-      }
-    }
-    this.pendingDisplay.delete(id);
-    pending.resolve(value);
-    return true;
-  }
-
-  clearSession() {
-    for (const pending of this.pending.values()) pending.resolve('block');
-    for (const id of [...this.pendingDisplay.keys()]) this.settleDisplay(id, null);
-    this.pending.clear();
-    this.decisions.clear();
-    this.defaults.clear();
-    this.notify();
-    return true;
-  }
-
-  clearOwner(ownerId) {
+  setDefault(capability, decision) { if (!this.canSet(capability, decision)) return false; this.defaults.set(capability, decision); this.notify(); return true; }
+  settleDisplay(id, value = null) { return this.pendingDisplay.get(id)?.settle(value) || false; }
+  clearMatching(predicate, pendingReason) {
     let cleared = false;
-    for (const pending of this.pending.values()) {
-      if (pending.ownerId === ownerId) cleared = pending.resolve('block', 'owner-closed') || cleared;
-    }
-    for (const [id, pending] of this.pendingDisplay) {
-      if (pending.ownerId !== ownerId) continue;
-      cleared = this.settleDisplay(id, null) || cleared;
-    }
+    for (const p of [...this.pending.values()]) if (predicate(p)) cleared = p.resolve('block', pendingReason) || cleared;
+    for (const p of [...this.pendingDisplay.values()]) if (predicate(p)) cleared = p.settle(null) || cleared;
     return cleared;
   }
-
-  clearWebContents(webContents) {
-    let cleared = false;
-    for (const pending of this.pending.values()) {
-      if (pending.webContents === webContents) cleared = pending.resolve('block', 'webcontents-destroyed') || cleared;
-    }
-    for (const [id, pending] of this.pendingDisplay) {
-      if (pending.webContents !== webContents) continue;
-      cleared = this.settleDisplay(id, null) || cleared;
-    }
-    return cleared;
-  }
-
-  getPendingState() {
-    const result = [];
-    for (const pending of this.pending.values()) {
-      result.push({
-        id: pending.id,
-        ownerId: pending.ownerId,
-        origin: pending.requestingOrigin,
-        capability: pending.capability,
-        capabilities: [...pending.capabilities],
-        deadlineAt: pending.deadlineAt,
-      });
-    }
-    return result;
-  }
-
+  clearSession() { this.clearMatching(() => true, 'cancelled'); this.decisions.clear(); this.defaults.clear(); this.notify(); return true; }
+  clearOwner(ownerId) { return this.clearMatching((p) => p.ownerId === ownerId, 'owner-closed'); }
+  clearWebContents(webContents) { return this.clearMatching((p) => p.webContents === webContents, 'webcontents-destroyed'); }
+  getPendingState() { return [...this.pending.values()].map((p) => ({ id: p.id, ownerId: p.ownerId, origin: p.requestingOrigin, capability: p.capability, capabilities: [...p.capabilities], deadlineAt: p.deadlineAt })); }
   listDecisions() {
     const origins = this.store?.listPermissions?.() || {};
-    for (const [key, decision] of this.decisions) {
-      const separator = key.indexOf('|');
-      const origin = key.slice(0, separator);
-      const capability = key.slice(separator + 1);
-      origins[origin] ||= {};
-      origins[origin][capability] = decision;
-    }
+    for (const [key, decision] of this.decisions) { const sep = key.indexOf('|'); (origins[key.slice(0, sep)] ||= {})[key.slice(sep + 1)] = decision; }
     return { origins, pending: this.getPendingState() };
   }
-
   respond(id, decision, ownerId = null) {
-    if (!DECISIONS.has(decision)) return false;
-    const pending = this.pending.get(id);
-    if (!pending) return false;
-    if (ownerId !== null && pending.ownerId !== ownerId) return false;
-    const currentOrigin = this.currentOriginFor(pending);
-    if (currentOrigin && currentOrigin !== pending.requestingOrigin) {
-      pending.resolve('block', 'stale-origin');
-      return false;
-    }
-    return pending.resolve(decision, 'responded');
+    const p = DECISIONS.has(decision) ? this.getOwnedPending(this.pending, id, ownerId) : null;
+    return p ? (this.isStale(p, p.requestingOrigin) ? (p.resolve('block', 'stale-origin'), false) : p.resolve(decision, 'responded')) : false;
   }
-
-  cancelDisplayCapture(id, ownerId = null) {
-    const pending = this.pendingDisplay.get(id);
-    if (!pending || (ownerId !== null && pending.ownerId !== ownerId)) return false;
-    return this.settleDisplay(id, null);
+  cancelDisplayCapture(id, ownerId = null) { return this.getOwnedPending(this.pendingDisplay, id, ownerId) ? this.settleDisplay(id, null) : false; }
+  respondDisplayCapture(id, sourceId, ownerId = null) {
+    const p = typeof sourceId === 'string' ? this.getOwnedPending(this.pendingDisplay, id, ownerId) : null;
+    return p ? (this.isStale(p, p.origin) ? (this.settleDisplay(id, null), false) : this.settleDisplay(id, sourceId)) : false;
   }
 
   async enumerateDisplaySources() {
     let capturer = this.desktopCapturer;
-    if (!capturer) {
-      try { capturer = require('electron').desktopCapturer; } catch { capturer = null; }
-    }
+    if (!capturer) try { capturer = require('electron').desktopCapturer; } catch { capturer = null; }
     if (typeof capturer?.getSources !== 'function') return [];
-    const sources = await capturer.getSources({
-      types: ['screen', 'window'],
-      thumbnailSize: { width: 320, height: 180 },
-      fetchWindowIcons: false,
-    });
-    const result = [];
-    if (!Array.isArray(sources)) return result;
-    for (const source of sources) {
-      if (!displaySourceId(source)) continue;
-      result.push(source);
-      if (result.length >= 32) break;
-    }
-    return result;
+    const sources = await capturer.getSources({ types: ['screen', 'window'], thumbnailSize: { width: 320, height: 180 }, fetchWindowIcons: false });
+    return Array.isArray(sources) ? sources.filter((s) => displaySourceId(s)).slice(0, 32) : [];
   }
 
   async chooseDisplaySource({ owner, webContents, origin, sources }) {
     if (typeof this.sourcePicker === 'function') {
-      const selected = await this.sourcePicker({ owner, webContents, origin, sources: sources.map(displaySourcePayload), privateMode: this.privateMode });
-      const selectedId = typeof selected === 'string' ? selected : selected?.id;
-      for (const source of sources) if (displaySourceId(source) === selectedId) return source;
-      return null;
+      const sel = await this.sourcePicker({ owner, webContents, origin, sources: sources.map(displaySourcePayload), privateMode: this.privateMode });
+      const selId = typeof sel === 'string' ? sel : sel?.id;
+      return sources.find((s) => displaySourceId(s) === selId) || null;
     }
-    const overlay = owner?.overlay || owner?.overlayController;
-    if (!overlay?.show) return null;
+    const overlay = this.overlayFor(owner), payloadSources = overlay ? sources.map(displaySourcePayload).filter((s) => s.id) : [];
+    if (!overlay || !payloadSources.length) return null;
     const requestId = String(this.idFactory());
-    const payloadSources = [];
-    for (const source of sources) {
-      const payload = displaySourcePayload(source);
-      if (payload.id) payloadSources.push(payload);
-    }
-    if (!payloadSources.length) return null;
-    const selected = new Promise((resolve) => {
-      const pending = {
-        ownerId: owner.id || null,
-        owner,
-        webContents,
-        origin,
-        resolve,
-        timer: null,
-        destroyListener: null,
-        navigationListener: null,
-      };
-      this.pendingDisplay.set(requestId, pending);
-      pending.timer = this.setTimeout(() => this.settleDisplay(requestId, null), this.promptTimeoutMs);
-      pending.destroyListener = () => this.settleDisplay(requestId, null);
-      pending.navigationListener = (_event, url) => {
-        const eventOrigin = normalizeOrigin(url);
-        const currentOrigin = this.currentOriginFor(pending);
-        if ((eventOrigin && eventOrigin !== origin) || (currentOrigin && currentOrigin !== origin)) this.settleDisplay(requestId, null);
-      };
-      if (typeof webContents?.once === 'function') webContents.once('destroyed', pending.destroyListener);
-      if (typeof webContents?.on === 'function') {
-        for (const event of ['did-start-navigation', 'did-navigate', 'did-navigate-in-page']) webContents.on(event, pending.navigationListener);
-      }
-    });
-    const options = [];
-    for (const source of payloadSources) options.push({ label: source.name, action: 'display-capture-source', payload: { id: requestId, sourceId: source.id } });
-    const shown = overlay.show({
-      surfaceType: 'sheet',
-      payload: {
-        label: 'Choose what to share',
-        title: 'Choose a screen or window',
-        message: `${origin} can share only the source you select.`,
-        requestId,
-        displaySources: payloadSources,
-        options,
-      },
-    });
-    if (!shown) {
-      this.settleDisplay(requestId, null);
-      return null;
-    }
-    const source = await selected;
-    const sourceId = typeof source === 'string' ? source : source?.id;
-    const currentOrigin = this.currentOriginFor({ owner, webContents });
-    if (!sourceId || (currentOrigin && currentOrigin !== origin)) return null;
-    for (const candidate of sources) if (displaySourceId(candidate) === sourceId) return candidate;
-    return null;
+    let entry;
+    const selected = new Promise((resolve) => { entry = this.trackPending(this.pendingDisplay, requestId, { owner, webContents, expectedOrigin: origin, timeoutValue: null, extra: { origin, resolve }, onSettle: resolve }); });
+    const shown = overlay.show({ surfaceType: 'sheet', payload: { label: 'Choose what to share', title: 'Choose a screen or window', message: `${origin} can share only the source you select.`, requestId, displaySources: payloadSources, options: payloadSources.map((s) => ({ label: s.name, action: 'display-capture-source', payload: { id: requestId, sourceId: s.id } })) } });
+    if (!shown) { entry.settle(null); return null; }
+    const source = await selected, sourceId = typeof source === 'string' ? source : source?.id;
+    return sourceId && !this.isStale({ owner, webContents }, origin) ? sources.find((c) => displaySourceId(c) === sourceId) || null : null;
   }
 
   async handleDisplayMediaRequest(request = {}) {
     const webContents = request.webContents || request.frame?.webContents;
-    const details = {
-      ...(request.details && typeof request.details === 'object' ? request.details : {}),
-      isMainFrame: request.isMainFrame ?? request.details?.isMainFrame ?? true,
-      userGesture: request.userGesture ?? request.details?.userGesture,
-    };
-    const requestingOrigin = request.requestingOrigin || request.securityOrigin || request.requestingUrl || request.details?.requestingOrigin;
-    const owner = this.ownerFor(webContents);
-    if (!owner || !this.activeOwned({ webContents, details }) || !hasUserGesture(details)) return null;
-    const allowed = await this.request({
-      webContents,
-      permission: 'display-capture',
-      requestingOrigin,
-      embeddingOrigin: request.embeddingOrigin || requestingOrigin,
-      details,
-    });
-    if (!allowed) return null;
-    const origin = normalizeOrigin(requestingOrigin);
-    if (!origin) return null;
-    const sources = await this.enumerateDisplaySources();
-    return this.chooseDisplaySource({ owner, webContents, origin, sources });
-  }
-
-  respondDisplayCapture(id, sourceId, ownerId = null) {
-    const pending = this.pendingDisplay.get(id);
-    if (!pending || typeof sourceId !== 'string' || (ownerId !== null && pending.ownerId !== ownerId)) return false;
-    const currentOrigin = this.currentOriginFor(pending);
-    if (currentOrigin && currentOrigin !== pending.origin) {
-      pending.resolve(null);
-      this.pendingDisplay.delete(id);
-      return false;
-    }
-    return this.settleDisplay(id, sourceId);
-  }
-
-  setDefault(capability, decision) {
-    if (typeof capability !== 'string' || !KNOWN_CAPABILITIES.has(capability) || !['ask', 'allow-once', 'allow-always', 'block'].includes(decision)) return false;
-    if (decision === 'allow-always' && (!ALWAYS_ALLOWED.has(capability) || NEVER_PERSISTED.has(capability) || this.privateMode)) return false;
-    this.defaults.set(capability, decision);
-    this.notify();
-    return true;
+    const details = { ...(request.details && typeof request.details === 'object' ? request.details : {}), isMainFrame: request.isMainFrame ?? request.details?.isMainFrame ?? true, userGesture: request.userGesture ?? request.details?.userGesture };
+    const requestingOrigin = pickOrigin(request.requestingOrigin || request.securityOrigin || request.requestingUrl, request.details);
+    if (!this.ownerFor(webContents) || !this.activeOwned({ webContents, details }) || !hasUserGesture(details)) return null;
+    const allowed = await this.request({ webContents, permission: 'display-capture', requestingOrigin, embeddingOrigin: request.embeddingOrigin || requestingOrigin, details });
+    const origin = allowed ? normalizeOrigin(requestingOrigin) : null;
+    const owner = origin ? this.ownerFor(webContents) : null;
+    return owner ? this.chooseDisplaySource({ owner, webContents, origin, sources: await this.enumerateDisplaySources() }) : null;
   }
 }
 
-module.exports = {
-  NEVER_PERSISTED,
-  PERMISSION_ALLOWLIST,
-  PermissionManager,
-  normalizeOrigin,
-};
+module.exports = { NEVER_PERSISTED, PERMISSION_ALLOWLIST, PermissionManager, normalizeOrigin };

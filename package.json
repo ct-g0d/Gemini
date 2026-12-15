@@ -15,7 +15,7 @@
     "appId": "com.chatgpt.browser",
     "productName": "ChatGPT",
     "afterSign": "scripts/after-sign.cjs",
-    "compression": "maximum",
+    "compression": "normal",
     "electronLanguages": ["en-US", "zh-CN", "ru"],
     "files": ["src/**/*", "package.json"],
     "directories": { "output": "dist" },

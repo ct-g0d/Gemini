@@ -1,4 +1,10 @@
+'use strict';
+
 const { installLocalFiles } = require('./local-files.js');
+
+const GOOGLE_AUTH_HOST = /(^|\.)(accounts\.google\.[a-z.]+|accounts\.youtube\.com|myaccount\.google\.[a-z.]+|gds\.google\.com)$/i;
+const FIREFOX_AUTH_VERSION = '137.0';
+const AD_TRACKER_HOSTS = /(^|\.)(doubleclick\.net|googlesyndication\.com|googleadservices\.com|adservice\.google\.com|adnxs\.com|adsrvr\.org|amazon-adsystem\.com|criteo\.com|outbrain\.com|taboola\.com|scorecardresearch\.com|quantserve\.com|hotjar\.com|mixpanel\.com|segment\.io|facebook\.net|ads-twitter\.com|moatads\.com|rubiconproject\.com|pubmatic\.com|openx\.net|casalemedia\.com|indexww\.com)$/i;
 
 function browserUserAgent(fallback = '', chromeVersion = process.versions.chrome) {
   const cleaned = String(fallback || '')
@@ -6,38 +12,31 @@ function browserUserAgent(fallback = '', chromeVersion = process.versions.chrome
     .replace(/\s{2,}/g, ' ')
     .trim();
   if (/Chrome\/\d+/i.test(cleaned)) return cleaned;
-  return `Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${chromeVersion || '152.0.7977.130'} Safari/537.36`;
+  return `Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${chromeVersion || '144.0.0.0'} Safari/537.36`;
 }
 
 function browserAcceptLanguages(preferred = []) {
   const tags = [];
   const add = (tag) => {
     const clean = String(tag || '').split(';')[0].trim().replace(/_/g, '-');
-    if (!clean) return;
-    if (!tags.some((item) => item.toLowerCase() === clean.toLowerCase())) tags.push(clean);
+    if (clean && !tags.some((t) => t.toLowerCase() === clean.toLowerCase())) tags.push(clean);
   };
   for (const raw of Array.isArray(preferred) ? preferred : []) {
     const clean = String(raw || '').split(';')[0].trim().replace(/_/g, '-');
     if (!clean) continue;
     const parts = clean.split('-');
-    if (parts.length === 3 && parts[1].length === 4) {
-      add(`${parts[0]}-${parts[2]}`);
-      add(parts[0]);
-      continue;
-    }
+    if (parts.length === 3 && parts[1].length === 4) { add(`${parts[0]}-${parts[2]}`); add(parts[0]); continue; }
     add(clean);
     if (parts[0] && parts.length > 1) add(parts[0]);
   }
-  add('en-US');
-  add('en');
+  add('en-US'); add('en');
   return tags.slice(0, 6).join(',') || 'zh-CN,zh,en-US,en';
 }
 
 function clientHintHeaders(userAgent = '', platform = process.platform) {
-  const chromeMatch = /Chrome\/(\d+(?:\.\d+){0,3})/i.exec(String(userAgent || ''));
-  const full = chromeMatch ? chromeMatch[1] : String(process.versions?.chrome || '144.0.0.0');
+  const full = /Chrome\/(\d+(?:\.\d+){0,3})/i.exec(String(userAgent || ''))?.[1] || String(process.versions?.chrome || '144.0.0.0');
   const major = full.split('.')[0];
-  const platformName = platform === 'darwin' ? 'macOS' : platform === 'win32' ? 'Windows' : platform === 'linux' ? 'Linux' : 'Windows';
+  const platformName = platform === 'darwin' ? 'macOS' : platform === 'linux' ? 'Linux' : 'Windows';
   const fullVersion = full.split('.').length >= 4 ? full : `${full}.0.0.0`.split('.').slice(0, 4).join('.');
   return {
     'Sec-CH-UA': `"Not?A_Brand";v="99", "Google Chrome";v="${major}", "Chromium";v="${major}"`,
@@ -51,38 +50,25 @@ function clientHintHeaders(userAgent = '', platform = process.platform) {
   };
 }
 
-// Google's BotGuard rejects embedded Chromium when requests carry Chrome/Electron hints,
-// and Electron/ triggers WebLiteSignIn / JS errors. Presenting a platform-matched Firefox UA
-// natively on the WebContents and across all companion requests from that tab passes GlifWebSignIn.
-const GOOGLE_AUTH_HOST = /(^|\.)(accounts\.google\.[a-z.]+|accounts\.youtube\.com|myaccount\.google\.[a-z.]+|gds\.google\.com)$/i;
-const FIREFOX_AUTH_VERSION = '137.0';
-
 function isGoogleAuthUrl(url = '') {
   if (typeof url !== 'string' || (!url.includes('google.') && !url.includes('accounts.youtube.com'))) return false;
-  try {
-    return GOOGLE_AUTH_HOST.test(new URL(url).hostname);
-  } catch {
-    return false;
-  }
+  try { return GOOGLE_AUTH_HOST.test(new URL(url).hostname); } catch { return false; }
 }
 
 function googleAuthUserAgent(platform = process.platform) {
-  const osToken = platform === 'darwin'
-    ? 'Macintosh; Intel Mac OS X 10.15'
-    : platform === 'linux'
-      ? 'X11; Linux x86_64'
-      : 'Windows NT 10.0; Win64; x64';
+  const osToken = platform === 'darwin' ? 'Macintosh; Intel Mac OS X 10.15' : platform === 'linux' ? 'X11; Linux x86_64' : 'Windows NT 10.0; Win64; x64';
   return `Mozilla/5.0 (${osToken}; rv:${FIREFOX_AUTH_VERSION}) Gecko/20100101 Firefox/${FIREFOX_AUTH_VERSION}`;
 }
 
 class SessionManager {
   constructor({
     sessionModule,
-    permissionManagerFactory,
-    createPermissionManager,
-    downloadManagerFactory,
-    createDownloadManager,
+    permissionManagerFactory, createPermissionManager,
+    downloadManagerFactory, createDownloadManager,
     proxySettingsProvider = () => ({}),
+    privacySettingsProvider = () => ({}),
+    ublockEnabledProvider = () => true,
+    onBlockedRequest = null,
     userAgentProvider = () => browserUserAgent(),
     acceptLanguagesProvider = () => browserAcceptLanguages(),
     normalPartition = 'persist:main',
@@ -93,6 +79,9 @@ class SessionManager {
     this.createPermissionManager = createPermissionManager || permissionManagerFactory || (() => ({ install: () => {} }));
     this.createDownloadManager = createDownloadManager || downloadManagerFactory || (() => ({ install: () => {} }));
     this.proxySettingsProvider = proxySettingsProvider;
+    this.privacySettingsProvider = privacySettingsProvider;
+    this.ublockEnabledProvider = ublockEnabledProvider;
+    this.onBlockedRequest = onBlockedRequest;
     this.userAgentProvider = userAgentProvider;
     this.acceptLanguagesProvider = acceptLanguagesProvider;
     this.normalPartition = normalPartition;
@@ -110,27 +99,21 @@ class SessionManager {
     this.googleAuthWebContentsIds = new Set();
     this.trackedWebContents = new WeakSet();
     this.configureSessionHeaders(this.sessionModule.defaultSession);
-    this.applyProxyTo(this.sessionModule.defaultSession).catch(() => {});
+    if (this.proxyConfig().mode !== 'system') this.applyProxyTo(this.sessionModule.defaultSession).catch(() => {});
   }
 
   syncWebContentsAuthMode(webContents, url = '') {
-    if (!webContents || webContents.isDestroyed?.()) return false;
-    if (typeof url !== 'string' || !/^https?:\/\//i.test(url)) return false;
+    if (!webContents || webContents.isDestroyed?.() || typeof url !== 'string' || !/^https?:\/\//i.test(url)) return false;
     const wcId = Number.isInteger(webContents.id) ? webContents.id : null;
     if (isGoogleAuthUrl(url)) {
       if (wcId !== null) this.googleAuthWebContentsIds.add(wcId);
       const authUa = googleAuthUserAgent();
-      try {
-        if (typeof webContents.getUserAgent !== 'function' || webContents.getUserAgent() !== authUa) {
-          webContents.setUserAgent?.(authUa);
-        }
-      } catch {}
+      try { if (webContents.getUserAgent?.() !== authUa) webContents.setUserAgent?.(authUa); } catch {}
       return true;
     }
     if (wcId !== null && this.googleAuthWebContentsIds.has(wcId)) {
       this.googleAuthWebContentsIds.delete(wcId);
-      const normalUa = this.userAgentProvider?.() || browserUserAgent();
-      try { webContents.setUserAgent?.(normalUa); } catch {}
+      try { webContents.setUserAgent?.(this.userAgentProvider?.() || browserUserAgent()); } catch {}
     }
     return false;
   }
@@ -148,58 +131,62 @@ class SessionManager {
     webContents.on('will-navigate', onNav);
     webContents.on('will-redirect', onNav);
     webContents.on('did-start-navigation', onNav);
-    webContents.once?.('destroyed', () => {
-      if (wcId !== null) this.googleAuthWebContentsIds.delete(wcId);
-    });
+    webContents.once?.('destroyed', () => { if (wcId !== null) this.googleAuthWebContentsIds.delete(wcId); });
     return true;
   }
 
   configureSessionHeaders(targetSession) {
     if (!targetSession) return;
     const ua = this.userAgentProvider?.() || '';
-    const acceptLanguages = this.acceptLanguagesProvider?.() || '';
-    if (ua && typeof targetSession.setUserAgent === 'function') {
-      targetSession.setUserAgent(ua, acceptLanguages || undefined);
+    const langs = this.acceptLanguagesProvider?.() || '';
+    if (ua && typeof targetSession.setUserAgent === 'function') targetSession.setUserAgent(ua, langs || undefined);
+    if (this.headerGuardedSessions.has(targetSession)) return;
+    this.headerGuardedSessions.add(targetSession);
+
+    if (typeof targetSession.webRequest?.onBeforeRequest === 'function') {
+      targetSession.webRequest.onBeforeRequest({ urls: ['https://*/*', 'http://*/*'] }, (details, callback) => {
+        if (details?.resourceType !== 'mainFrame' && this.ublockEnabledProvider?.()) {
+          try {
+            const host = new URL(details.url).hostname;
+            if (AD_TRACKER_HOSTS.test(host)) {
+              this.onBlockedRequest?.(details.webContentsId, host);
+              return callback({ cancel: true });
+            }
+          } catch {}
+        }
+        callback({});
+      });
     }
-    if (typeof targetSession.webRequest?.onBeforeSendHeaders === 'function' && !this.headerGuardedSessions.has(targetSession)) {
-      this.headerGuardedSessions.add(targetSession);
-      const hints = clientHintHeaders(ua);
-      const hintEntries = Object.entries(hints);
-      const hintNames = new Set(hintEntries.map(([name]) => name.toLowerCase()));
-      const authUserAgent = googleAuthUserAgent();
+
+    if (typeof targetSession.webRequest?.onBeforeSendHeaders === 'function') {
+      const hintEntries = Object.entries(clientHintHeaders(ua));
+      const hintNames = new Set(hintEntries.map(([n]) => n.toLowerCase()));
+      const authUa = googleAuthUserAgent();
       targetSession.webRequest.onBeforeSendHeaders(
         { urls: ['https://*/*', 'http://localhost/*', 'http://127.0.0.1/*', 'http://[::1]/*'] },
         (details, callback) => {
-          const requestHeaders = details?.requestHeaders ? { ...details.requestHeaders } : {};
-          const directGoogleAuth = isGoogleAuthUrl(details?.url);
-          if (directGoogleAuth && details?.resourceType === 'mainFrame' && Number.isInteger(details?.webContentsId)) {
+          const headers = details?.requestHeaders ? { ...details.requestHeaders } : {};
+          const directAuth = isGoogleAuthUrl(details?.url);
+          if (directAuth && details?.resourceType === 'mainFrame' && Number.isInteger(details?.webContentsId)) {
             this.googleAuthWebContentsIds.add(details.webContentsId);
           }
-          const inGoogleAuth = directGoogleAuth
-            || (Number.isInteger(details?.webContentsId) && this.googleAuthWebContentsIds.has(details.webContentsId));
-          if (inGoogleAuth) {
-            let hasUserAgent = false;
-            for (const key in requestHeaders) {
+          const inAuth = directAuth || (Number.isInteger(details?.webContentsId) && this.googleAuthWebContentsIds.has(details.webContentsId));
+          if (inAuth) {
+            let hasUa = false;
+            for (const key in headers) {
               const lower = key.toLowerCase();
-              if (lower.startsWith('sec-ch-ua')) delete requestHeaders[key];
-              else if (lower === 'user-agent') {
-                requestHeaders[key] = authUserAgent;
-                hasUserAgent = true;
-              }
+              if (lower.startsWith('sec-ch-ua')) delete headers[key];
+              else if (lower === 'user-agent') { headers[key] = authUa; hasUa = true; }
             }
-            if (!hasUserAgent) {
-              requestHeaders['User-Agent'] = authUserAgent;
-            }
-            return callback({ requestHeaders });
+            if (!hasUa) headers['User-Agent'] = authUa;
+            return callback({ requestHeaders: headers });
           }
-          for (const existing in requestHeaders) {
-            if (hintNames.has(existing.toLowerCase())) delete requestHeaders[existing];
-          }
-          for (let index = 0; index < hintEntries.length; index += 1) {
-            const entry = hintEntries[index];
-            requestHeaders[entry[0]] = entry[1];
-          }
-          callback({ requestHeaders });
+          for (const key in headers) if (hintNames.has(key.toLowerCase())) delete headers[key];
+          for (let i = 0; i < hintEntries.length; i++) headers[hintEntries[i][0]] = hintEntries[i][1];
+          const priv = this.privacySettingsProvider?.() || {};
+          if (priv.gpc) headers['Sec-GPC'] = '1';
+          if (priv.doNotTrack) headers['DNT'] = '1';
+          callback({ requestHeaders: headers });
         },
       );
     }
@@ -213,7 +200,9 @@ class SessionManager {
     const downloadManager = this.createDownloadManager({ session: targetSession, privateMode });
     permissionManager?.install?.(targetSession);
     downloadManager?.install?.(targetSession, { privateMode });
-    const proxyPromise = this.applyProxyTo(targetSession).catch(() => false);
+    // Skip blocking setProxy on startup when system proxy (Chromium's native default) is active
+    const cfg = this.proxyConfig();
+    const proxyPromise = cfg.mode === 'system' ? Promise.resolve(true) : this.applyProxyTo(targetSession).catch(() => false);
     if (privateMode) this.privateProxyReady = proxyPromise;
     else this.normalProxyReady = proxyPromise;
     return { session: targetSession, permissionManager, downloadManager };
@@ -221,39 +210,29 @@ class SessionManager {
 
   whenNormalProxyReady(timeoutMs = 1500) {
     this.getNormalSession();
-    const pending = this.normalProxyReady || Promise.resolve(true);
     return Promise.race([
-      pending,
-      new Promise((resolve) => {
-        const timer = setTimeout(() => resolve(false), Math.max(50, Number(timeoutMs) || 1500));
-        timer.unref?.();
-      }),
+      this.normalProxyReady || Promise.resolve(true),
+      new Promise((resolve) => { const t = setTimeout(() => resolve(false), Math.max(50, Number(timeoutMs) || 1500)); t.unref?.(); }),
     ]);
   }
 
   proxyConfig() {
-    let privacy = {};
-    try {
-      privacy = this.proxySettingsProvider?.() || {};
-    } catch {
-      privacy = {};
-    }
-    if (privacy.proxyMode === 'direct') return { mode: 'direct' };
-    if (privacy.proxyMode === 'manual' && typeof privacy.proxyRules === 'string' && privacy.proxyRules.trim()) {
-      const config = { proxyRules: privacy.proxyRules.trim() };
-      if (typeof privacy.proxyBypass === 'string' && privacy.proxyBypass.trim()) config.proxyBypassRules = privacy.proxyBypass.trim();
-      return config;
+    let p = {};
+    try { p = this.proxySettingsProvider?.() || {}; } catch {}
+    if (p.proxyMode === 'direct') return { mode: 'direct' };
+    if (p.proxyMode === 'dove') return { proxyRules: 'http=127.0.0.1:17897;https=127.0.0.1:17897;socks5=127.0.0.1:17897', proxyBypassRules: p.proxyBypass || 'localhost;127.0.0.1;<local>' };
+    if (p.proxyMode === 'lisahost') return { proxyRules: 'http=127.0.0.1:28443;https=127.0.0.1:28443;socks5=127.0.0.1:28443', proxyBypassRules: p.proxyBypass || 'localhost;127.0.0.1;<local>' };
+    if ((p.proxyMode === 'manual' || p.proxyMode === 'custom') && typeof p.proxyRules === 'string' && p.proxyRules.trim()) {
+      const cfg = { proxyRules: p.proxyRules.trim() };
+      if (typeof p.proxyBypass === 'string' && p.proxyBypass.trim()) cfg.proxyBypassRules = p.proxyBypass.trim();
+      return cfg;
     }
     return { mode: 'system' };
   }
 
   applyProxyTo(targetSession) {
     if (!targetSession || typeof targetSession.setProxy !== 'function') return Promise.resolve(false);
-    try {
-      return Promise.resolve(targetSession.setProxy(this.proxyConfig())).then(() => true).catch(() => false);
-    } catch {
-      return Promise.resolve(false);
-    }
+    try { return Promise.resolve(targetSession.setProxy(this.proxyConfig())).then(() => true).catch(() => false); } catch { return Promise.resolve(false); }
   }
 
   applyProxy() {
@@ -261,25 +240,25 @@ class SessionManager {
       this.applyProxyTo(this.sessionModule.defaultSession),
       this.applyProxyTo(this.normalSession),
       this.applyProxyTo(this.privateSession),
-    ]).then((results) => results.some(Boolean));
+    ]).then((r) => r.some(Boolean));
   }
 
   getNormalSession() {
     if (!this.normalSession) {
-      const created = this.createSession(this.normalPartition, false);
-      this.normalSession = created.session;
-      this.normalPermissionManager = created.permissionManager;
-      this.normalDownloadManager = created.downloadManager;
+      const c = this.createSession(this.normalPartition, false);
+      this.normalSession = c.session;
+      this.normalPermissionManager = c.permissionManager;
+      this.normalDownloadManager = c.downloadManager;
     }
     return this.normalSession;
   }
 
   acquirePrivateSession() {
     if (!this.privateSession) {
-      const created = this.createSession(this.privatePartition, true);
-      this.privateSession = created.session;
-      this.privatePermissionManager = created.permissionManager;
-      this.privateDownloadManager = created.downloadManager;
+      const c = this.createSession(this.privatePartition, true);
+      this.privateSession = c.session;
+      this.privatePermissionManager = c.permissionManager;
+      this.privateDownloadManager = c.downloadManager;
     }
     this.privateReferenceCount += 1;
     return this.privateSession;
@@ -289,37 +268,13 @@ class SessionManager {
     if (this.privateReferenceCount === 0) return false;
     this.privateReferenceCount -= 1;
     if (this.privateReferenceCount > 0 || !this.privateSession) return true;
-    const session = this.privateSession;
-    const permissionManager = this.privatePermissionManager;
-    const downloadManager = this.privateDownloadManager;
-    this.privateSession = null;
-    this.privatePermissionManager = null;
-    this.privateDownloadManager = null;
-    let firstError = null;
-    for (const clear of [
-      () => session.clearStorageData?.(),
-      () => session.clearCache?.(),
-      () => session.clearAuthCache?.(),
-      () => session.clearHostResolverCache?.(),
-      () => session.clearCodeCaches?.(),
-    ]) {
-      try {
-        await clear();
-      } catch (error) {
-        firstError ||= error;
-      }
+    const { privateSession: s, privatePermissionManager: pm, privateDownloadManager: dm } = this;
+    this.privateSession = this.privatePermissionManager = this.privateDownloadManager = null;
+    let firstErr = null;
+    for (const fn of [() => s.clearStorageData?.(), () => s.clearCache?.(), () => s.clearAuthCache?.(), () => s.clearHostResolverCache?.(), () => s.clearCodeCaches?.(), () => pm?.clearSession?.(), () => dm?.clearPrivate?.()]) {
+      try { await fn(); } catch (err) { firstErr ||= err; }
     }
-    try {
-      permissionManager?.clearSession?.();
-    } catch (error) {
-      firstError ||= error;
-    }
-    try {
-      downloadManager?.clearPrivate?.();
-    } catch (error) {
-      firstError ||= error;
-    }
-    if (firstError) throw firstError;
+    if (firstErr) throw firstErr;
     return true;
   }
 
@@ -329,11 +284,4 @@ class SessionManager {
   }
 }
 
-module.exports = {
-  SessionManager,
-  browserAcceptLanguages,
-  browserUserAgent,
-  clientHintHeaders,
-  isGoogleAuthUrl,
-  googleAuthUserAgent,
-};
+module.exports = { SessionManager, browserAcceptLanguages, browserUserAgent, clientHintHeaders, isGoogleAuthUrl, googleAuthUserAgent };
