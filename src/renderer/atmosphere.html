@@ -112,6 +112,7 @@
       .t3plus-holiday-lights > svg.t3plus-bulb-layer { animation: none; }
     }
     html[data-reduced-motion="true"] .t3plus-holiday-lights > svg.t3plus-bulb-layer { animation: none; }
+    html[data-paused="true"] .t3plus-holiday-lights > svg.t3plus-bulb-layer { animation-play-state: paused; }
   </style>
 </head>
 <body>
@@ -143,6 +144,7 @@
         root.dataset.verticalSide = p.verticalSide === 'right' ? 'right' : 'left';
         root.dataset.sidebarHidden = String(Boolean(p.sidebarHidden));
         root.dataset.reducedMotion = String(Boolean(p.reducedMotion));
+        root.dataset.paused = String(Boolean(p.paused));
         if (typeof p.vtabEffectiveW === 'number') {
           root.style.setProperty('--h-vtab-effective-w', p.vtabEffectiveW + 'px');
         }
@@ -156,6 +158,7 @@
         if (t3) {
           t3.setTheme(p.atmosphere || 'off');
           if (p.atmosphere && p.atmosphere !== 'off') t3.sync();
+          t3.setPaused?.(Boolean(p.paused));
         }
       };
 

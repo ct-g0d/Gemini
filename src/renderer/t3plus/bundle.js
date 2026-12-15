@@ -6271,6 +6271,7 @@ function findRightSectorEl(doc) {
  */function createComposerSnow({ win, doc }) {
   let themeId = "off";
   let enabled = false;
+  let paused = false;
   let activeExperience = null;
   let activeExperienceThemeId = "";
   let shellEl = null;
@@ -6418,7 +6419,7 @@ function findRightSectorEl(doc) {
 
   function tick(ts) {
     rafId = 0;
-    if (!enabled || doc.visibilityState === "hidden") {
+    if (!enabled || paused || doc.visibilityState === "hidden") {
       lastTs = 0;
       lastDrawTs = 0;
       return;
@@ -6477,7 +6478,7 @@ function findRightSectorEl(doc) {
   }
 
   function startLoop() {
-    if (!enabled || doc.visibilityState === "hidden" || isReducedMotion()) return;
+    if (!enabled || paused || doc.visibilityState === "hidden" || isReducedMotion()) return;
     if (!rafId && typeof win.requestAnimationFrame === "function") {
       lastTs = 0;
       lastDrawTs = 0;
@@ -7038,6 +7039,13 @@ function findRightSectorEl(doc) {
     setTheme,
     setEnabled(next) {
       setTheme(next ? (themeId !== "off" ? themeId : "christmas") : "off");
+    },
+    setPaused(next) {
+      const flag = Boolean(next);
+      if (flag === paused) return;
+      paused = flag;
+      if (paused) stopLoop();
+      else if (enabled) startLoop();
     },
     sync,
     destroy() {

@@ -415,6 +415,9 @@
   let lastFavHistRev = -1;
   let lastRemoteContentsKey = '';
   let lastAtmoSyncSig = '';
+  let lastAtmoRects = null;
+  let initialRevealDone = false;
+  let instantRevealTimer = 0;
   let pageInfoSubview = 'main';
 
   const HELIUM_LOGO_INLINE = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" aria-hidden="true"><defs><linearGradient id="helium-logo-grad" x1="256" y1="89" x2="256" y2="935" gradientUnits="userSpaceOnUse"><stop offset="0%" stop-color="#a2b4fb"/><stop offset="100%" stop-color="#3551d2"/></linearGradient></defs><circle cx="512" cy="512" r="466" fill="url(#helium-logo-grad)" stroke="#f6f7fa" stroke-width="58"/><path fill="#ffffff" d="M512 184 L554 432 L784 328 L612 512 L784 696 L554 592 L512 840 L470 592 L240 696 L412 512 L240 328 L470 432 Z"/></svg>';
@@ -451,7 +454,7 @@
   }
 
   function isTabHibernated(tab) {
-    return Boolean(tab && (tab.hibernated || tab.discarded || hibernatedIds.has(tab.id)));
+    return Boolean(tab && (tab.hibernated || tab.sleeping || tab.discarded || hibernatedIds.has(tab.id)));
   }
 
   function getAllContainers() {
@@ -883,6 +886,7 @@
       p.verticalSide === 'right' ? 'right' : 'left', Boolean(p.verticalCollapsed), Boolean(p.verticalExpandOnHover),
       tabCount > 1, Boolean(appState?.sidePanelOpen), appState?.sidePanelView || '', p.sidePanelRight !== false,
       Boolean(appState?.incognito), perf.dimHibernatedTabs !== false,
+      Boolean(appState?.fullscreen || appState?.htmlFullscreen),
       Boolean(appState?.settings?.accessibility?.reducedMotion), customVtabWidth,
       Boolean(appState?.ublockEnabled), routeInfo.id, activeContainerForSig?.id || '', peForSig.activeProfileId || '',
       peForSig.profileName || '', (peForSig.profiles || []).length, tb,
@@ -973,6 +977,7 @@
     root.dataset.sidePanel = String(Boolean(appState && appState.sidePanelOpen));
     root.dataset.sidePanelRight = String(p.sidePanelRight !== false);
     root.dataset.incognito = String(Boolean(appState && appState.incognito));
+    root.dataset.fullscreen = String(Boolean(appState && (appState.fullscreen || appState.htmlFullscreen)));
     root.dataset.dimHibernated = String(perf.dimHibernatedTabs !== false);
     root.dataset.reducedMotion = String(Boolean(appState && appState.settings && appState.settings.accessibility && appState.settings.accessibility.reducedMotion));
 
@@ -4416,7 +4421,8 @@
     if (api.isOverlay || root.classList.contains('overlay-document')) return;
     const isStealth = document.body.classList.contains('stealth-cover');
     const p = getAppearance();
-    const themeId = isStealth ? 'off' : resolveAtmosphereState(p).effectiveTheme;
+    const effectiveTheme = resolveAtmosphereState(p).effectiveTheme;
+    const themeId = isStealth ? 'off' : effectiveTheme;
     const reduced = root.dataset.reducedMotion === 'true' || matchMedia('(prefers-reduced-motion: reduce)').matches;
     const topEl = $('atmosphere-top-layer');
     const skyCanvas = $('atmosphere-sky-canvas');
@@ -4430,24 +4436,44 @@
       const toRect = (el) => {
         if (!el) return null;
         const r = el.getBoundingClientRect();
+        if (r.width <= 0 && r.height <= 0) return null;
         return { left: Math.round(r.left), top: Math.round(r.top), width: Math.round(r.width), height: Math.round(r.height) };
       };
       const sidebarHidden = root.dataset.sidebarHidden === 'true';
+      const verticalSide = root.dataset.verticalSide || 'left';
       const vSide = $('vertical-sidebar');
-      const vtabEffectiveW = sidebarHidden ? 0 : Math.round(vSide?.getBoundingClientRect?.().width || customVtabWidth || 200);
+      const liveSideW = vSide?.getBoundingClientRect?.().width || 0;
+      const vtabW = Math.round(liveSideW || customVtabWidth || 200);
+      const vtabEffectiveW = sidebarHidden ? 0 : vtabW;
       const primary = activeThemeVars?.['--h-primary'] || '';
-      const locR = themeId !== 'off' ? toRect($('location-bar')) : null;
-      const mainR = themeId !== 'off' ? toRect($('main-area')) : null;
-      const sideR = themeId !== 'off' ? toRect(vSide) : null;
+      const overlayTheme = effectiveTheme;
+      let locR = overlayTheme !== 'off' ? toRect($('location-bar')) : null;
+      let mainR = overlayTheme !== 'off' ? toRect($('main-area')) : null;
+      let sideR = overlayTheme !== 'off' ? toRect(vSide) : null;
+      if (overlayTheme !== 'off') {
+        if (locR || mainR || sideR) {
+          lastAtmoRects = { locBar: locR, mainArea: mainR, sidebar: sideR };
+        } else if (lastAtmoRects) {
+          locR = lastAtmoRects.locBar;
+          mainR = lastAtmoRects.mainArea;
+          sideR = lastAtmoRects.sidebar;
+        } else {
+          const vw = Math.max(400, Math.round(window.innerWidth || 1380));
+          const vh = Math.max(240, Math.round(window.innerHeight || 900));
+          locR = { left: Math.round(Math.max(120, (vw - Math.min(vw, 700)) / 2)), top: 3, width: Math.min(vw - 240, 700), height: 28 };
+          mainR = { left: 0, top: 34, width: vw, height: Math.max(100, vh - 34) };
+          sideR = sidebarHidden ? null : { left: verticalSide === 'right' ? Math.max(0, vw - vtabW) : 0, top: 34, width: vtabW, height: Math.max(100, vh - 34) };
+        }
+      }
       const payload = {
         theme: root.dataset.theme || 'light',
-        atmosphere: themeId,
-        verticalSide: root.dataset.verticalSide || 'left',
+        atmosphere: overlayTheme,
+        verticalSide,
         sidebarHidden,
         reducedMotion: reduced,
         vtabEffectiveW,
         primary,
-        rects: themeId !== 'off' ? { locBar: locR, mainArea: mainR, sidebar: sideR } : null,
+        rects: overlayTheme !== 'off' ? { locBar: locR, mainArea: mainR, sidebar: sideR } : null,
       };
       const sig = `${payload.theme}|${payload.atmosphere}|${payload.verticalSide}|${payload.sidebarHidden}|${payload.reducedMotion}|${payload.vtabEffectiveW}|${payload.primary}|${locR ? `${locR.left},${locR.top},${locR.width},${locR.height}` : ''}|${mainR ? `${mainR.left},${mainR.top},${mainR.width},${mainR.height}` : ''}|${sideR ? `${sideR.left},${sideR.top},${sideR.width},${sideR.height}` : ''}`;
       if (sig !== lastAtmoSyncSig) {
@@ -4535,12 +4561,20 @@
     primeFaviconCache(state);
     const wasStealth = document.body.classList.contains('stealth-cover');
     const isStealth = Boolean(state && state.stealthCover);
+    const nextFsEarly = Boolean(state && (state.fullscreen || state.htmlFullscreen));
+    const fsChangedEarly = lastWindowFullscreen !== null && nextFsEarly !== lastWindowFullscreen;
+    const shouldSuppressRevealAnim = !isStealth && (!initialRevealDone || wasStealth || fsChangedEarly);
+    if (shouldSuppressRevealAnim) {
+      root.classList.add('is-instant-reveal');
+      if (instantRevealTimer) { clearTimeout(instantRevealTimer); instantRevealTimer = 0; }
+    }
     document.body.classList.toggle('stealth-cover', isStealth);
     document.body.classList.toggle('stealth-dark', Boolean(state && state.stealthDark));
     const sBar = $('stealth-bar');
     if (sBar) sBar.hidden = !isStealth;
     if (isStealth) {
       closePopups(); closeOmnibox(); closeModal(); dismissOverlayMirror();
+      applyStateToDom();
       syncAtmosphereExperience();
       return;
     }
@@ -4578,7 +4612,7 @@
       renderHorizontalStrip($('tabstrip-scroll'));
     }
     const nextMax = Boolean(state && state.maximized);
-    const nextFs = Boolean(state && state.fullscreen);
+    const nextFs = Boolean(state && (state.fullscreen || state.htmlFullscreen));
     const windowGeometryChanged = (lastWindowMaximized !== null && nextMax !== lastWindowMaximized) || (lastWindowFullscreen !== null && nextFs !== lastWindowFullscreen);
     lastWindowMaximized = nextMax;
     lastWindowFullscreen = nextFs;
@@ -4589,6 +4623,13 @@
     renderContentsArea();
     syncAtmosphereExperience();
     updateAmbientPageGlow();
+    if (shouldSuppressRevealAnim) {
+      initialRevealDone = true;
+      void root.offsetWidth;
+      requestAnimationFrame(() => requestAnimationFrame(() => {
+        root.classList.remove('is-instant-reveal');
+      }));
+    }
     if ((wasStealth && !isStealth) || windowGeometryChanged) {
       reportElectronViewport(true);
       requestAnimationFrame(() => reportElectronViewport(true));

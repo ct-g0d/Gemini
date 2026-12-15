@@ -1,6 +1,6 @@
 'use strict';
 
-const { TabController, primaryModifierPressed, zoomActionForInput } = require('./tab-controller.js');
+const { TabController, CONTENT_CORNER_RADIUS, primaryModifierPressed, zoomActionForInput } = require('./tab-controller.js');
 const { clamp, finiteInt } = require('./util.js');
 
 const STEALTH_BAR_HEIGHT = 32;
@@ -46,7 +46,7 @@ class WindowController {
       stealthFocusGuardTimer: null, stealthPrewarmTimer: null, stealthSettleTimer: null, hasBeenFocused: Boolean(opts.browserWindow.isFocused?.()),
       hiddenToTray: false, revealGeneration: 0, revealTimer: null, revealInFlight: false, closed: false, closeRequested: false, closeSnapshot: null,
       normalClosePending: false, active: true, htmlFullscreen: false, maximized: Boolean(opts.browserWindow.isMaximized?.()),
-      fullscreen: Boolean(opts.browserWindow.isFullScreen?.()), windowName: '', sidePanelOpen: false, sidePanelView: 'bookmarks', zenMode: false,
+      fullscreen: Boolean(opts.browserWindow.isFullScreen?.()), _browserFullscreen: Boolean(opts.browserWindow.isFullScreen?.()), _htmlForcedWindowFs: false, windowName: '', sidePanelOpen: false, sidePanelView: 'bookmarks', zenMode: false,
       secondaryViewport: null, viewportVersion: -1, focusTarget: 'shell', findOverlayOpen: false,
     });
     this.shellViewport = this.measureShellViewport();
@@ -66,10 +66,33 @@ class WindowController {
       onWindowOpen: opts.onWindowOpen || null, isTabBusy: opts.isTabBusy || (() => false),
       onContextMenu: ({ tab, params, webContents }) => opts.onContextMenu?.(this, tab, params, webContents),
       keepOneTab: Boolean(opts.keepOneTab), deferLocalViews: Boolean(opts.deferLocalViews), onTabStateSaved: (t, s) => this.onTabStateSaved?.(t, s),
+      isFullscreen: () => this.isAnyFullscreen(),
       createView: (viewOpts) => {
         const view = opts.viewFactory(viewOpts);
-        const onEnterFs = () => { if (this.tabs.getActive()?.view !== view) return; this.fullscreenBeforeVideo = bw.isFullScreen?.(); this.htmlFullscreen = true; setImmediate(() => { if (!this.closed && !bw.isDestroyed?.() && this.htmlFullscreen) { bw.setFullScreen?.(true); this.setViewport(this.viewport); } }); this.emitState(); };
-        const onLeaveFs = () => { if (!this.htmlFullscreen) return; this.htmlFullscreen = false; if (!this.fullscreenBeforeVideo) bw.setFullScreen?.(false); this.setViewport(this.lastBrowserViewport); this.emitState(); };
+        const onEnterFs = () => {
+          if (this.tabs.getActive()?.view !== view) return;
+          this.htmlFullscreen = true;
+          this.syncAtmosphereSuppression();
+          this.syncActiveViewCornerRadius(view);
+          this.shellViewport = this.measureShellViewport();
+          this.tabs.viewport = { ...this.shellViewport };
+          this.tabs.updateViewBounds(true);
+          this.emitState({ immediate: true });
+        };
+        const onLeaveFs = () => {
+          if (!this.htmlFullscreen) return;
+          this.htmlFullscreen = false;
+          this.syncAtmosphereSuppression();
+          this.syncActiveViewCornerRadius(view);
+          if (!this.fullscreen) {
+            this.setViewport(this.lastBrowserViewport);
+          } else {
+            this.shellViewport = this.measureShellViewport();
+            this.tabs.viewport = { ...this.shellViewport };
+            this.tabs.updateViewBounds(true);
+          }
+          this.emitState({ immediate: true });
+        };
         const onBeforeInput = (e, i = {}) => { if (this.stealthEnabled && isStealthToggleInput(i)) { e.preventDefault?.(); this.toggleStealthCover('shortcut'); } };
         view.webContents.on('enter-html-full-screen', onEnterFs); view.webContents.on('leave-html-full-screen', onLeaveFs); view.webContents.on('before-input-event', onBeforeInput);
         view.__geminiCleanup = () => { view.webContents.removeListener?.('enter-html-full-screen', onEnterFs); view.webContents.removeListener?.('leave-html-full-screen', onLeaveFs); view.webContents.removeListener?.('before-input-event', onBeforeInput); view.__geminiCleanup = null; };
@@ -94,7 +117,10 @@ class WindowController {
       if (nextShell.width < 100 || nextShell.height < 100) return;
       this.shellViewport = nextShell;
       if (this.stealthCover) this.updateStealthCoverBounds();
-      else {
+      else if (this.isAnyFullscreen()) {
+        this.tabs.viewport = { ...nextShell };
+        this.tabs.updateViewBounds(true);
+      } else {
         const x = clamp(this.viewport.x, 0, Math.max(0, nextShell.width - 1));
         const y = clamp(this.viewport.y, 0, Math.max(0, nextShell.height - 1));
         const rightInset = Math.min(this.viewportInsets.right, Math.max(0, nextShell.width - x - 1));
@@ -107,8 +133,22 @@ class WindowController {
     };
     bw.on?.('maximize', () => { this.maximized = true; syncShellResize(); this.emitState({ immediate: true }); });
     bw.on?.('unmaximize', () => { this.maximized = false; syncShellResize(); this.emitState({ immediate: true }); });
-    bw.on?.('enter-full-screen', () => { this.fullscreen = true; syncShellResize(); this.emitState({ immediate: true }); });
-    bw.on?.('leave-full-screen', () => { this.fullscreen = false; syncShellResize(); this.emitState({ immediate: true }); });
+    bw.on?.('enter-full-screen', () => {
+      this.fullscreen = true;
+      this.syncAtmosphereSuppression();
+      this.syncActiveViewCornerRadius();
+      syncShellResize();
+      this.emitState({ immediate: true });
+    });
+    bw.on?.('leave-full-screen', () => {
+      this.fullscreen = false;
+      this._browserFullscreen = false;
+      if (this.htmlFullscreen && !bw.isFullScreen?.()) this.htmlFullscreen = false;
+      this.syncAtmosphereSuppression();
+      this.syncActiveViewCornerRadius();
+      this.setViewport(this.lastBrowserViewport);
+      this.emitState({ immediate: true });
+    });
     bw.on?.('resize', syncShellResize);
     bw.on?.('resized', syncShellResize);
     bw.on?.('closed', () => {
@@ -146,12 +186,16 @@ class WindowController {
     this.syncTitleBarOverlay();
   }
 
+  isAnyFullscreen() { return Boolean(this.htmlFullscreen || this.fullscreen); }
+  syncAtmosphereSuppression() { this.atmosphereOverlay?.setSuppressed?.(Boolean(this.stealthCover || this.isAnyFullscreen())); }
+  syncActiveViewCornerRadius(view = this.tabs?.getActive()?.view) { try { view?.setBorderRadius?.(this.isAnyFullscreen() ? 0 : CONTENT_CORNER_RADIUS); } catch {} }
+
   emitState(opts = {}) { if (!this.closed) this.onState(this, opts); }
   getState() {
     const t = this.tabs.getState(), extra = this.stateProvider(this) || {};
     return {
       ...extra, ...t, windowId: this.id, mode: this.mode, privateMode: this.privateMode, incognito: this.privateMode,
-      windowName: this.windowName, maximized: this.maximized, fullscreen: this.fullscreen, active: this.active,
+      windowName: this.windowName, maximized: this.maximized, fullscreen: this.fullscreen, htmlFullscreen: this.htmlFullscreen, active: this.active,
       stealthEnabled: this.stealthEnabled, stealthCover: this.stealthCover, stealthDark: this.stealthDark,
       sidePanelOpen: this.sidePanelOpen, sidePanelView: this.sidePanelView, closedTabs: t.recentlyClosed || [],
       overlay: this.overlayController?.getState?.() || null,
@@ -220,7 +264,7 @@ class WindowController {
     if (this.closed) return false;
     if (this.stealthSettleTimer) { clearTimeout(this.stealthSettleTimer); this.stealthSettleTimer = null; }
     this.stealthCover = true; this.syncStealthFocusGuard(); this.syncTitleBarOverlay();
-    this.atmosphereOverlay?.setSuppressed?.(true);
+    this.syncAtmosphereSuppression();
     try { this.overlayController?.dismiss?.(); } catch {}
     this.tabs.setViewsSuppressed(true);
     const v = this.mountStealthCoverTopmost();
@@ -234,18 +278,23 @@ class WindowController {
     this.stealthCover = false;
     if (this.htmlFullscreen && !this.browserWindow.isFullScreen?.()) this.htmlFullscreen = false;
     this.syncStealthFocusGuard(); this.syncTitleBarOverlay();
-    this.atmosphereOverlay?.setSuppressed?.(false);
+    this.syncAtmosphereSuppression();
     if (this.stealthCoverView) { try { this.stealthCoverView.setVisible?.(false); this.browserWindow.contentView?.removeChildView?.(this.stealthCoverView); } catch {} this.stealthCoverAttached = false; }
     this.emitState({ immediate: true });
     try { this.shellWebContents?.invalidate?.(); } catch {}
     const saved = this.lastBrowserViewport || this.viewport;
     this.shellViewport = this.measureShellViewport();
-    const minY = (Boolean(this.browserWindow.isFullScreen?.()) || this.zenMode) ? 0 : Math.min(REMOTE_VIEWPORT_MIN_Y, Math.max(0, this.shellViewport.height - 1));
-    const x = clamp(finiteInt(saved?.x, 0), 0, Math.max(0, this.shellViewport.width - 1));
-    const y = clamp(finiteInt(saved?.y, BROWSER_TITLEBAR_HEIGHT), minY, Math.max(minY, this.shellViewport.height - 1));
-    const rightInset = Math.min(this.viewportInsets.right, Math.max(0, this.shellViewport.width - x - 1));
-    const bottomInset = Math.min(this.viewportInsets.bottom, Math.max(0, this.shellViewport.height - y - 1));
-    this.viewport = { x, y, width: Math.max(1, this.shellViewport.width - x - rightInset), height: Math.max(1, this.shellViewport.height - y - bottomInset) };
+    if (this.isAnyFullscreen()) {
+      this.viewport = { ...this.shellViewport };
+    } else {
+      const minY = this.zenMode ? 0 : Math.min(REMOTE_VIEWPORT_MIN_Y, Math.max(0, this.shellViewport.height - 1));
+      const x = clamp(finiteInt(saved?.x, 0), 0, Math.max(0, this.shellViewport.width - 1));
+      const y = clamp(finiteInt(saved?.y, BROWSER_TITLEBAR_HEIGHT), minY, Math.max(minY, this.shellViewport.height - 1));
+      const rightInset = Math.min(this.viewportInsets.right, Math.max(0, this.shellViewport.width - x - 1));
+      const bottomInset = Math.min(this.viewportInsets.bottom, Math.max(0, this.shellViewport.height - y - 1));
+      this.viewport = { x, y, width: Math.max(1, this.shellViewport.width - x - rightInset), height: Math.max(1, this.shellViewport.height - y - bottomInset) };
+    }
+    this.syncActiveViewCornerRadius();
     this.tabs.setViewsSuppressed(false); this.tabs.setViewport(this.viewport);
     if (this.secondaryViewport) this.tabs.setSecondaryViewport?.(this.secondaryViewport);
     const active = this.tabs.getActive();
@@ -316,11 +365,11 @@ class WindowController {
     if (Number.isSafeInteger(bounds.version) && bounds.version < this.viewportVersion) return { accepted: false, version: bounds.version };
     this.shellViewport = this.measureShellViewport();
     const maxW = Math.max(1, this.shellViewport.width), maxH = Math.max(1, this.shellViewport.height);
-    const minY = (Boolean(this.browserWindow.isFullScreen?.()) || this.zenMode || this.htmlFullscreen) ? 0 : Math.min(REMOTE_VIEWPORT_MIN_Y, Math.max(0, maxH - 1));
+    const minY = (Boolean(this.browserWindow.isFullScreen?.()) || this.zenMode || this.isAnyFullscreen()) ? 0 : Math.min(REMOTE_VIEWPORT_MIN_Y, Math.max(0, maxH - 1));
     const width = clamp(finiteInt(bounds.width, maxW), 1, maxW), x = clamp(finiteInt(bounds.x, 0), 0, Math.max(0, maxW - width));
     const y = clamp(finiteInt(bounds.y, minY), minY, Math.max(minY, maxH - 1)), height = clamp(finiteInt(bounds.height, maxH - y), 1, Math.max(1, maxH - y));
     this.viewport = { x, y, width, height };
-    if (!this.stealthCover && !this.htmlFullscreen) {
+    if (!this.stealthCover && !this.isAnyFullscreen()) {
       this.lastBrowserViewport = { ...this.viewport };
       if (!bounds._fromResize && !this.browserWindow.isMinimized?.() && maxW >= 320 && maxH >= 150) {
         this.viewportInsets = {
@@ -335,7 +384,7 @@ class WindowController {
       this.secondaryViewport = { x: sx, y: sy, width: sw, height: sh };
     } else if ('secondary' in bounds) this.secondaryViewport = null;
     if (this.stealthCover) { this.updateStealthCoverBounds(); return this.stealthCoverBounds(); }
-    if (this.htmlFullscreen) { this.tabs.viewport = { ...this.shellViewport }; this.tabs.updateViewBounds(); }
+    if (this.isAnyFullscreen()) { this.tabs.viewport = { ...this.shellViewport }; this.tabs.updateViewBounds(true); }
     else this.tabs.setViewport(this.viewport, this.secondaryViewport);
     if (Number.isSafeInteger(bounds.version) && bounds.version >= 0) { this.viewportVersion = bounds.version; return { accepted: true, version: bounds.version, stable: bounds.stable === true }; }
     return this.viewport;
@@ -344,7 +393,30 @@ class WindowController {
   focusAddress() { this.shellWebContents?.send?.('shell:focus-address'); return true; }
   minimize() { if (this.onHideToTray && !this.closed && !this.isQuitting()) return this.hideToTray('minimize'); this.browserWindow.minimize?.(); return true; }
   toggleMaximize() { if (this.maximized) { this.browserWindow.unmaximize?.(); this.maximized = false; } else { this.browserWindow.maximize?.(); this.maximized = true; } return true; }
-  toggleFullscreen() { this.fullscreen = !this.fullscreen; this.browserWindow.setFullScreen?.(this.fullscreen); return true; }
+  toggleFullscreen() {
+    const next = !this.isAnyFullscreen();
+    this._browserFullscreen = next;
+    this.fullscreen = next;
+    if (!next && this.htmlFullscreen) {
+      this.htmlFullscreen = false;
+      this._htmlForcedWindowFs = false;
+      const wc = this.tabs?.getActive()?.view?.webContents;
+      if (wc && !wc.isDestroyed?.() && typeof wc.executeJavaScript === 'function') {
+        try { Promise.resolve(wc.executeJavaScript('try{if(document.fullscreenElement)document.exitFullscreen()}catch{}', true)).catch(() => {}); } catch {}
+      }
+    }
+    this.syncAtmosphereSuppression();
+    this.syncActiveViewCornerRadius();
+    this.browserWindow.setFullScreen?.(next);
+    if (!next) this.setViewport(this.lastBrowserViewport);
+    else {
+      this.shellViewport = this.measureShellViewport();
+      this.tabs.viewport = { ...this.shellViewport };
+      this.tabs.updateViewBounds(true);
+    }
+    this.emitState({ immediate: true });
+    return true;
+  }
   finalizeClose() {
     if (this.closed || this.closeRequested) return false;
     this.closeRequested = true; this.stopStealthTimers(); this.destroyStealthCoverView();
