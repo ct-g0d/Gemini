@@ -30,6 +30,7 @@ const bridge = {
   openDevTools: () => inv('tabs:devtools'), zoom: (a) => inv('tabs:zoom', a),
   findInPage: (text, o = {}) => inv('tabs:find', { text, forward: o.forward !== false, findNext: Boolean(o.findNext) }),
   stopFind: (a = 'clearSelection') => inv('tabs:find-stop', a), setTabLayout: (l) => inv('tabs:set-layout', l),
+  getTabPreview: (tabId) => inv('tabs:preview', tabId),
 
   setSplitView: (leftTabId, rightTabId, o = {}) => inv('tabs:split-set', leftTabId ? { leftTabId, rightTabId, ...o } : null),
   closeSplitView: () => inv('tabs:split-close'), createGroup: (p) => inv('tabs:group-create', p),

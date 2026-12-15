@@ -679,10 +679,6 @@ html[data-theme="dark"] .h-vertical-tabstrip.reordering .h-vsplit-group.dragging
 .h-vertical-tabstrip.reordering .h-vtab:not(.dragging):hover {
   background: transparent;
 }
-.h-vtab.is-entering {
-  opacity: 0;
-  transform: translateY(4px) scale(.96);
-}
 
 /* Vertical SplitTabView (split_tab_view.cc:CalculateVerticalLayout)
    Side-by-side 50/50 row when expanded; stacked vertically when collapsed */
@@ -1212,20 +1208,39 @@ html[data-zen="true"].is-zen-top-open .h-top-container {
 
 /* Tab Hover Preview Card (enable-tab-hover-cards.patch) */
 .h-tab-hover-card {
-  position: fixed; z-index: 75; max-width: 256px; min-width: 150px; padding: 8px 10px;
+  position: fixed; z-index: 75; width: 248px; padding: 0;
   background: var(--h-popup-bg); border: 1px solid var(--h-popup-border);
-  border-radius: var(--h-r-md); box-shadow: var(--h-popup-shadow);
-  pointer-events: none; display: flex; flex-direction: column; gap: 2px;
+  border-radius: var(--h-r-lg, 10px); box-shadow: var(--h-popup-shadow);
+  pointer-events: none; display: flex; flex-direction: column; overflow: hidden;
 }
+.h-hover-head { padding: 9px 11px 8px; display: flex; flex-direction: column; gap: 2px; }
 .h-hover-title {
-  font-size: 12.5px; font-weight: 500; color: var(--h-text);
-  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font-size: 13px; font-weight: 600; color: var(--h-text); line-height: 1.3;
+  overflow: hidden; text-overflow: ellipsis; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical;
 }
 .h-hover-domain {
-  font-size: 11.5px; color: var(--h-text-muted);
+  font-size: 12px; color: var(--h-text-muted); line-height: 1.3;
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 .h-hover-container { font-weight: 550; }
+.h-hover-preview-wrap {
+  width: 100%; aspect-ratio: 16 / 10; background: var(--h-surface-subtle);
+  border-top: 1px solid var(--h-border); overflow: hidden;
+  display: flex; align-items: center; justify-content: center;
+}
+.h-hover-preview-wrap[hidden] { display: none; }
+.h-hover-preview-img {
+  width: 100%; height: 100%; object-fit: cover; object-position: top center; display: block;
+}
+.h-hover-footer {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  padding: 6px 11px 7px; border-top: 1px solid var(--h-border);
+  font-size: 11.5px; font-weight: 500; color: var(--h-text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+.h-hover-mem { display: inline-flex; align-items: center; gap: 5px; }
+.h-hover-mem svg { width: 13px; height: 13px; opacity: 0.78; flex-shrink: 0; }
+.h-hover-cpu { color: var(--h-text-muted); font-size: 11px; }
 .h-bubble-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .h-bubble-title { font-size: 14px; font-weight: 550; }
 .h-bubble-sub { font-size: 12px; color: var(--h-text-muted); }
@@ -2273,20 +2288,61 @@ button, input, select, textarea { font-weight: inherit; }
 .h-ntp-tile-icon .h-fav-img,
 .h-ntp-tile-icon .h-fav-fallback { width: 22px; height: 22px; border-radius: 4px; }
 
-/* Proxy Route Toolbar Button (System / Dove / Lisahost / Direct) */
+/* Proxy Route Switcher (Dove / Lisahost / Direct).
+ * Signature: the route glyph's endpoint node is the live status dot,
+ * filled with the accent while traffic goes through a proxy, a hollow ring when direct. */
 .h-route-btn {
-  display: inline-flex; align-items: center; justify-content: center;
-  height: 24px; padding: 0 8px; border-radius: var(--h-r-chip);
-  font-size: 11.5px; font-weight: 620; letter-spacing: 0.03em;
+  display: inline-flex; align-items: center; gap: 6px;
+  height: var(--h-btn-h); padding: 0 10px 0 6px; border-radius: var(--h-r-md);
+  font-family: var(--h-font); font-size: 12.5px; font-weight: 500; line-height: 1;
   font-variant-numeric: tabular-nums;
-  color: var(--h-text-secondary); background: var(--h-btn-hover);
+  color: var(--h-text-muted); background: transparent;
   flex-shrink: 0; -webkit-app-region: no-drag;
   transition: background-color 80ms ease, color 80ms ease;
 }
-.h-route-btn:hover { background: var(--h-btn-active); color: var(--h-text); }
-.h-route-btn[aria-expanded="true"],
-.h-route-btn.is-proxy { background: var(--h-accent-soft); color: var(--h-primary); }
-.h-route-badge { line-height: 1; }
+.h-route-btn:hover { background: var(--h-btn-hover); color: var(--h-text); }
+.h-route-btn:active,
+.h-route-btn[aria-expanded="true"] { background: var(--h-btn-active); color: var(--h-text); }
+.h-route-btn.is-proxy { color: var(--h-text-secondary); }
+.h-route-btn.is-proxy:hover,
+.h-route-btn.is-proxy[aria-expanded="true"] { color: var(--h-text); }
+.h-route-glyph { width: 16px; height: 16px; flex-shrink: 0; }
+.h-route-node { fill: transparent; stroke: currentColor; transition: fill 120ms ease, stroke 120ms ease; }
+.h-route-btn.is-proxy .h-route-node { fill: var(--h-primary); stroke: var(--h-primary); }
+.h-route-badge { line-height: 16px; white-space: nowrap; }
+
+/* Route menu: one row per route, name over endpoint, radio node as the selection mark */
+#route-menu .h-route-item {
+  height: 44px; gap: 10px; padding: 0 12px 0 8px;
+  transition: background-color 80ms ease;
+}
+#route-menu .h-route-item:active { background: var(--h-btn-active); }
+.h-route-item-node {
+  width: 16px; height: 16px; flex-shrink: 0;
+  display: inline-flex; align-items: center; justify-content: center;
+}
+.h-route-item-node::before {
+  content: ""; width: 10px; height: 10px; border-radius: 50%;
+  box-shadow: inset 0 0 0 1.5px var(--h-text-muted);
+  transition: background-color 120ms ease, box-shadow 120ms ease;
+}
+#route-menu .h-route-item.is-current .h-route-item-node::before {
+  background: var(--h-primary); box-shadow: inset 0 0 0 1.5px var(--h-primary);
+}
+#route-menu .h-route-item.is-current.is-direct .h-route-item-node::before {
+  background: var(--h-text-secondary); box-shadow: inset 0 0 0 1.5px var(--h-text-secondary);
+}
+.h-route-item-text { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.h-route-item-name {
+  font-size: 13.5px; font-weight: 500; line-height: 18px; color: var(--h-text);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+#route-menu .h-route-item.is-current .h-route-item-name { font-weight: 600; }
+.h-route-item-host {
+  font-size: 12px; font-weight: 450; line-height: 16px; color: var(--h-text-muted);
+  font-variant-numeric: tabular-nums;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
 
 .stealth-bar {
   display: flex; align-items: center; justify-content: space-between;

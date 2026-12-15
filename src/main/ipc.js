@@ -77,6 +77,38 @@ function registerIpc({ ipcMain, appController, dialogModule = null, shellModule 
   h('tabs:find', (o, p = {}) => o.tabs.findInPage(p.text, p));
   h('tabs:find-stop', (o, a) => o.tabs.stopFind(a || 'clearSelection'));
   h('tabs:set-layout', (o, l) => o.tabs.setLayout(l));
+  h('tabs:preview', async (o, tabId) => {
+    const t = o.tabs.getTab(tabId);
+    if (!t || t.destroyed) return null;
+    const sleeping = t.viewState === 'sleeping' || t.viewState === 'deferred' || (!t.view && !t.localPage);
+    let memoryKb = null;
+    let cpuPercent = null;
+    const wc = t.view?.webContents;
+    if (wc && !wc.isDestroyed?.()) {
+      try {
+        const pid = wc.getOSProcessId?.();
+        const metrics = electron.app?.getAppMetrics?.() || [];
+        const match = metrics.find((m) => m && m.pid === pid);
+        if (match?.memory) {
+          memoryKb = Number(match.memory.workingSetSize || match.memory.privateBytes || 0) || null;
+        }
+        if (match?.cpu && Number.isFinite(match.cpu.percentCPUUsage)) {
+          cpuPercent = Math.round(match.cpu.percentCPUUsage * 10) / 10;
+        }
+      } catch {}
+    }
+    const thumbnail = (!t.localPage && !sleeping) ? await o.tabs.captureTabThumbnail(t) : (t.thumbnail || null);
+    return {
+      id: t.id,
+      title: t.title || 'New Tab',
+      url: t.localUrl || t.url || '',
+      thumbnail: thumbnail || null,
+      memoryKb,
+      cpuPercent,
+      sleeping,
+      localPage: Boolean(t.localPage),
+    };
+  });
   h('tabs:set-container', (o, p = {}) => { const t = o.tabs.getTab(p.tabId); if (!t) return false; t.containerId = p.containerId || null; o.tabs.notify(); return true; });
   h('tabs:split-set', (o, p = {}) => (p?.leftTabId && p?.rightTabId ? o.tabs.setSplitView(p.leftTabId, p.rightTabId, p) : o.tabs.closeSplitView()));
   h('tabs:split-close', (o) => o.tabs.closeSplitView());
