@@ -61,7 +61,7 @@ class WindowController {
       onFindShortcut: () => this.shellWebContents?.send?.('tabs:find-shortcut'),
       onEnsureOverlayOnTop: () => this.overlayController?.ensureOnTop?.(),
       onShortcut: opts.onShortcut ? (t, c) => opts.onShortcut(this, t, c) : null,
-      closeWindowWithLastTab: true, recentlyClosedLimit: 25, onVisit: opts.onVisit || (() => {}), onPopup: opts.onPopup || (() => {}),
+      closeWindowWithLastTab: true, recentlyClosedLimit: 25, onVisit: opts.onVisit || (() => {}), onVisitTitle: opts.onVisitTitle || null, onPopup: opts.onPopup || (() => {}),
       onWindowOpen: opts.onWindowOpen || null, isTabBusy: opts.isTabBusy || (() => false),
       onContextMenu: ({ tab, params, webContents }) => opts.onContextMenu?.(this, tab, params, webContents),
       keepOneTab: Boolean(opts.keepOneTab), deferLocalViews: Boolean(opts.deferLocalViews), onTabStateSaved: (t, s) => this.onTabStateSaved?.(t, s),

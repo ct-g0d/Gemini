@@ -72,7 +72,14 @@ function registerIpc({ ipcMain, appController, dialogModule = null, shellModule 
   h('tabs:reload', (o, hard) => o.tabs.reload(Boolean(hard)));
   h('tabs:stop', (o) => o.tabs.stop());
   h('tabs:print', (o) => o.tabs.print());
-  h('tabs:devtools', (o) => o.tabs.openDevTools());
+  h('tabs:devtools', (o) => {
+    if (o.tabs.openDevTools()) return true;
+    const wc = o.shellWebContents;
+    if (!wc || wc.isDestroyed?.()) return false;
+    if (wc.isDevToolsOpened?.()) wc.closeDevTools?.();
+    else wc.openDevTools?.({ mode: 'detach' });
+    return true;
+  });
   h('tabs:zoom', (o, a) => o.tabs.zoomActive(a));
   h('tabs:find', (o, p = {}) => o.tabs.findInPage(p.text, p));
   h('tabs:find-stop', (o, a) => o.tabs.stopFind(a || 'clearSelection'));
@@ -123,6 +130,10 @@ function registerIpc({ ipcMain, appController, dialogModule = null, shellModule 
     const list = [...(store.getSettingsRaw().people?.containers || [])];
     const item = { id: c.id || `ctr-${Date.now()}`, name: String(c.name || 'Container').slice(0, 40), color: c.color || '#3551d2', icon: c.icon || 'fingerprint', temporary: Boolean(c.temporary) };
     list.push(item); store.updateSetting('people', 'containers', list); emitAll(); return item;
+  });
+  h('containers:update', (_o, p = {}) => {
+    const list = (store.getSettingsRaw().people?.containers || []).map((c) => (c.id === p.id ? { ...c, ...(p.patch || p), id: c.id } : c));
+    store.updateSetting('people', 'containers', list); emitAll(); return list;
   });
   h('containers:remove', (_o, id) => {
     const list = (store.getSettingsRaw().people?.containers || []).filter((c) => c.id !== id);
@@ -225,6 +236,47 @@ function registerIpc({ ipcMain, appController, dialogModule = null, shellModule 
     if (typeof p.color === 'string') t.color = p.color;
     if (typeof p.avatar === 'string') t.avatar = p.avatar;
     store.updateSetting('people', 'profiles', list); emitAll(); return list;
+  });
+  h('profile:add', (_o, p = {}) => {
+    const pe = store.getSettingsRaw().people || {};
+    const list = (pe.profiles || [{ id: 'prof-1', name: pe.profileName || 'Person 1', color: '#3551d2', avatar: 'default' }]).map((x) => ({ ...x }));
+    const item = { id: `prof-${Date.now()}`, name: String(p.name || `Person ${list.length + 1}`).trim().slice(0, 40), color: p.color || '#2e8b57', avatar: p.avatar || 'default' };
+    list.push(item);
+    store.updateSetting('people', 'profiles', list);
+    store.updateSetting('people', 'activeProfileId', item.id);
+    store.updateSetting('people', 'profileName', item.name);
+    emitAll(); return item;
+  });
+  h('profile:switch', (_o, id) => {
+    const pe = store.getSettingsRaw().people || {};
+    const found = (pe.profiles || []).find((x) => x.id === id);
+    if (!found) return false;
+    store.updateSetting('people', 'activeProfileId', found.id);
+    store.updateSetting('people', 'profileName', found.name);
+    emitAll(); return true;
+  });
+  h('profile:remove', (_o, id) => {
+    const pe = store.getSettingsRaw().people || {};
+    const list = (pe.profiles || []).filter((x) => x.id !== id);
+    if (!list.length) return false;
+    store.updateSetting('people', 'profiles', list);
+    if (pe.activeProfileId === id) {
+      store.updateSetting('people', 'activeProfileId', list[0].id);
+      store.updateSetting('people', 'profileName', list[0].name);
+    }
+    emitAll(); return true;
+  });
+  h('privacy:noise-exception', (_o, p = {}) => {
+    const orig = String(p.origin || '').trim();
+    if (!orig) return [];
+    const cur = [...(store.getSettingsRaw().privacy?.noiseExceptions || [])];
+    const next = p.remove ? cur.filter((x) => x !== orig) : (cur.includes(orig) ? cur : [...cur, orig]);
+    store.updateSetting('privacy', 'noiseExceptions', next);
+    emitAll(); return next;
+  });
+  h('downloads:add-local', (o, p = {}) => {
+    const rec = store.addDownload({ filename: p.filename || 'page.html', url: p.url || '', state: 'completed', totalBytes: Number(p.bytes) || 0, receivedBytes: Number(p.bytes) || 0 }, { privateMode: o.privateMode });
+    emitAll(); return rec;
   });
   h('ublock:toggle', () => { const v = store.setUblockEnabled(!store.data.ublockEnabled); emitAll(); return v; });
   h('ublock:purge', () => { store.data.ublockBlockedTotal = 0; store.scheduleSave(); emitAll(); return true; });

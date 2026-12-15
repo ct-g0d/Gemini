@@ -883,6 +883,7 @@
     const routeBadge = $('route-badge');
     if (routeBtn && routeBadge) {
       routeBadge.textContent = routeInfo.badge;
+      routeBtn.dataset.route = routeInfo.id;
       routeBtn.classList.toggle('is-proxy', routeInfo.active);
       routeBtn.title = `Connection route: ${routeInfo.label}`;
       routeBtn.setAttribute('aria-label', `Connection route: ${routeInfo.label}`);
@@ -1171,11 +1172,16 @@
     let bounds = null;
     if (onlyPanelEl) {
       const r = onlyPanelEl.getBoundingClientRect();
+      const pad = 24;
+      const bx = Math.max(0, Math.floor(r.left - pad));
+      const by = Math.max(0, Math.floor(r.top - pad));
+      const maxW = Math.max(1, window.innerWidth - bx);
+      const maxH = Math.max(1, window.innerHeight - by);
       bounds = {
-        x: Math.max(0, Math.floor(r.left - 4)),
-        y: Math.max(0, Math.floor(r.top - 4)),
-        width: Math.max(1, Math.ceil(r.width + 12)),
-        height: Math.max(1, Math.ceil(r.height + 16)),
+        x: bx,
+        y: by,
+        width: Math.min(maxW, Math.max(1, Math.ceil((r.right + pad) - bx))),
+        height: Math.min(maxH, Math.max(1, Math.ceil((r.bottom + pad) - by))),
       };
     }
 
@@ -2720,28 +2726,60 @@
     requestAnimationFrame(() => searchEl.focus());
   }
 
+  function formatDownloadBytes(n) {
+    const b = Number(n);
+    if (!Number.isFinite(b) || b <= 0) return '';
+    if (b >= 1024 ** 3) return `${(b / (1024 ** 3)).toFixed(2)} GB`;
+    if (b >= 1024 ** 2) return `${(b / (1024 ** 2)).toFixed(1)} MB`;
+    if (b >= 1024) return `${Math.round(b / 1024)} KB`;
+    return `${Math.round(b)} B`;
+  }
+
+  function formatDownloadState(d) {
+    const st = String(d?.state || '').toLowerCase();
+    if (st === 'completed' || st === 'complete') return 'Completed';
+    if (st === 'interrupted') return 'Interrupted';
+    if (st === 'cancelled' || st === 'canceled') return 'Cancelled';
+    if (st === 'paused') return 'Paused';
+    if (st === 'downloading' || st === 'in-progress' || st === 'progressing') {
+      const pct = d.totalBytes > 0 ? Math.min(100, Math.round((Number(d.receivedBytes || 0) / Number(d.totalBytes)) * 100)) : null;
+      return pct !== null ? `Downloading ${pct}%` : 'Downloading…';
+    }
+    return st ? st[0].toUpperCase() + st.slice(1) : 'Completed';
+  }
+
   function renderDownloadsBubble(el) {
     const dls = (appState && appState.downloads) || [];
+    const recent = dls.slice(0, 7);
     el.innerHTML = `
       <div class="h-bubble-head">
         <span class="h-bubble-title">Recent downloads</span>
         ${dls.length ? '<button type="button" class="h-btn--text" id="dl-clear-btn">Clear</button>' : ''}
       </div>
       <div class="h-bubble-list">
-        ${dls.length ? dls.slice(0, 8).map((d) => `
-          <div class="h-bubble-row" style="align-items:flex-start;">
-            <span class="h-tab-favicon" style="margin-top:2px;">${vecSvg(VEC.download)}</span>
-            <div style="flex:1 1 auto;min-width:0;">
-              <div style="font-size:12.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(d.filename)}</div>
-              <div class="h-bubble-sub">${esc(d.size || '')} · ${esc(d.time || d.state || 'Completed')}</div>
-            </div>
-          </div>
-        `).join('') : '<div class="h-bubble-sub" style="padding:8px 4px;">No recent downloads</div>'}
+        ${recent.length ? recent.map((d) => {
+          const sizeStr = d.size || formatDownloadBytes(d.totalBytes || d.receivedBytes);
+          const stateStr = formatDownloadState(d);
+          const meta = [sizeStr, stateStr].filter(Boolean).join(' · ');
+          const done = String(d.state || '').toLowerCase() === 'completed' || String(d.state || '').toLowerCase() === 'complete';
+          return `
+            <div class="h-dl-bubble-row">
+              <span class="h-tab-favicon">${vecSvg(VEC.download)}</span>
+              <button type="button" class="h-dl-bubble-main" ${done ? `data-dl-open="${esc(d.id)}"` : `data-dl-retry="${esc(d.id)}"`} title="${esc(d.filename || d.fileName || '')}">
+                <div class="h-dl-bubble-name">${esc(d.filename || d.fileName || 'Download')}</div>
+                <div class="h-dl-bubble-meta">${esc(meta)}</div>
+              </button>
+              ${done ? `<button type="button" class="h-dl-bubble-folder" data-dl-show="${esc(d.id)}" title="Show in folder" aria-label="Show in folder"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 5.5A1.5 1.5 0 0 1 4 4h3.4l1.6 1.8H16a1.5 1.5 0 0 1 1.5 1.5v7.2A1.5 1.5 0 0 1 16 16H4a1.5 1.5 0 0 1-1.5-1.5V5.5Z"/></svg></button>` : ''}
+            </div>`;
+        }).join('') : '<div class="h-bubble-sub" style="padding:8px 4px;">No recent downloads</div>'}
       </div>
       <div class="h-menu-sep"></div>
       <button type="button" class="h-menu-item" data-nav="helium://downloads">${menuIconHtml('download')}<span class="h-menu-text">Show all downloads</span><kbd>Ctrl+J</kbd></button>
     `;
     el.querySelector('#dl-clear-btn')?.addEventListener('click', () => api.clearCompletedDownloads?.().then(() => renderDownloadsBubble(el)));
+    el.querySelectorAll('[data-dl-open]').forEach((b) => b.addEventListener('click', () => { closePopups(); api.openDownload?.(b.dataset.dlOpen); }));
+    el.querySelectorAll('[data-dl-show]').forEach((b) => b.addEventListener('click', (e) => { e.stopPropagation(); closePopups(); api.showDownload?.(b.dataset.dlShow); }));
+    el.querySelectorAll('[data-dl-retry]').forEach((b) => b.addEventListener('click', () => { closePopups(); api.retryDownload?.(b.dataset.dlRetry); }));
     el.querySelectorAll('[data-nav]').forEach((b) => b.addEventListener('click', () => { closePopups(); openInternalTab(b.dataset.nav); }));
   }
 
@@ -2966,7 +3004,7 @@
       { sep: true },
       { icon: 'add', label: 'Add bookmark…', fn: () => openModal('add-bookmark', { folder: 'bar' }) },
       { icon: 'toolbar', label: 'Hide bookmarks bar', fn: () => api.updateSetting('appearance', 'bookmarksBar', false) },
-      { icon: 'bookmarkManager', label: 'Bookmark manager', fn: () => api.navigate('helium://bookmarks') },
+      { icon: 'bookmarkManager', label: 'Bookmark manager', fn: () => openInternalTab('helium://bookmarks') },
     ], x, y);
   }
 
@@ -2978,7 +3016,7 @@
       { icon: 'add', label: 'Add bookmark…', fn: () => openModal('add-bookmark', { folder: 'bar' }) },
       { sep: true },
       { icon: 'toolbar', label: 'Hide bookmarks bar', fn: () => api.updateSetting('appearance', 'bookmarksBar', false) },
-      { icon: 'bookmarkManager', label: 'Bookmark manager', fn: () => api.navigate('helium://bookmarks') },
+      { icon: 'bookmarkManager', label: 'Bookmark manager', fn: () => openInternalTab('helium://bookmarks') },
     ], x, y);
   }
 
@@ -3755,10 +3793,10 @@
         <div class="h-modal-body">
           <label class="h-setting-sub">Proxy mode</label>
           <select class="h-select" id="md-px-mode">
-            <option value="system" ${sy.proxyMode === 'system' ? 'selected' : ''}>System proxy</option>
-            <option value="direct" ${sy.proxyMode === 'direct' ? 'selected' : ''}>Direct (no proxy)</option>
-            <option value="dove" ${sy.proxyMode === 'dove' ? 'selected' : ''}>DOVE route</option>
-            <option value="custom" ${sy.proxyMode === 'custom' ? 'selected' : ''}>Custom proxy rules</option>
+            <option value="dove" ${sy.proxyMode === 'dove' || String(sy.proxyRules || '').includes('17897') ? 'selected' : ''}>Dove (127.0.0.1:17897)</option>
+            <option value="lisahost" ${sy.proxyMode === 'lisahost' || String(sy.proxyRules || '').includes('28443') ? 'selected' : ''}>Lisahost (127.0.0.1:28443)</option>
+            <option value="direct" ${sy.proxyMode === 'direct' || sy.proxyMode === 'system' ? 'selected' : ''}>Direct (no proxy)</option>
+            <option value="custom" ${sy.proxyMode === 'custom' || (sy.proxyMode === 'manual' && !String(sy.proxyRules || '').includes('17897') && !String(sy.proxyRules || '').includes('28443')) ? 'selected' : ''}>Custom proxy rules</option>
           </select>
           <label class="h-setting-sub">Proxy rules (for custom mode)</label>
           <input class="h-input" id="md-px-rules" value="${esc(sy.proxyRules || '')}" placeholder="socks5://127.0.0.1:7890" />

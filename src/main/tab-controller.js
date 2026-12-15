@@ -68,9 +68,11 @@ const isRawUrlTitle = (title = '', url = '') => {
   try {
     const u = new URL(url);
     const host = u.hostname.replace(/^www\./i, '');
+    const hostPort = u.host.replace(/^www\./i, '');
     const stripped = t.replace(/^https?:\/\//i, '').replace(/^www\./i, '').replace(/\/+$/, '');
-    const uStripped = (host + u.pathname).replace(/\/+$/, '');
-    return stripped === host || stripped === uStripped;
+    return stripped === host || stripped === hostPort
+      || stripped.startsWith(host + '/') || stripped.startsWith(hostPort + '/')
+      || stripped.startsWith(host + '?') || stripped.startsWith(hostPort + '?');
   } catch { return false; }
 };
 const navHistory = (wc) => wc?.navigationHistory || null;
@@ -88,7 +90,7 @@ class TabController {
       onFocusShell: opts.onFocusShell || (() => {}), onFocusRemote: opts.onFocusRemote || (() => {}),
       onFindShortcut: opts.onFindShortcut || (() => {}), onShortcut: opts.onShortcut || null,
       onEnsureOverlayOnTop: opts.onEnsureOverlayOnTop || null,
-      onVisit: opts.onVisit || (() => {}), onPopup: opts.onPopup || (() => {}), onWindowOpen: opts.onWindowOpen || null,
+      onVisit: opts.onVisit || (() => {}), onVisitTitle: opts.onVisitTitle || null, onPopup: opts.onPopup || (() => {}), onWindowOpen: opts.onWindowOpen || null,
       isTabBusy: opts.isTabBusy || (() => false), onContextMenu: opts.onContextMenu || (() => {}),
       onTabStateSaved: opts.onTabStateSaved || (() => {}), idFactory: opts.idFactory || (() => crypto.randomUUID()),
       now: opts.now || (() => new Date()), closeWindowWithLastTab: opts.closeWindowWithLastTab !== false,
@@ -377,6 +379,7 @@ class TabController {
             if (res.title && !isRawUrlTitle(res.title, expectedUrl) && tab.title !== res.title) {
               tab.title = res.title;
               if (tab.savedState) tab.savedState.title = res.title;
+              this.onVisitTitle?.(tab, expectedUrl, res.title);
               changed = true;
             }
             if (changed) this.notifyMetadata(16);
@@ -405,6 +408,7 @@ class TabController {
       if (isRawUrlTitle(title, curUrl) && !isRawUrlTitle(tab.title, curUrl)) return;
       tab.title = isRawUrlTitle(title, curUrl) ? displayTitleForUrl(curUrl) : title;
       if (tab.savedState) tab.savedState.title = tab.title;
+      if (!isRawUrlTitle(tab.title, curUrl)) this.onVisitTitle?.(tab, curUrl, tab.title);
       this.notifyMetadata(16);
     });
     bind('page-favicon-updated', (_e, favs) => {
@@ -800,7 +804,9 @@ class TabController {
   openDevTools() {
     const wc = this.getActive()?.view?.webContents;
     if (!wc || safeCall(wc, 'isDestroyed')) return false;
-    safeCall(wc, safeCall(wc, 'isDevToolsOpened') ? 'closeDevTools' : 'openDevTools', { mode: 'right' }); return true;
+    if (safeCall(wc, 'isDevToolsOpened')) safeCall(wc, 'closeDevTools');
+    else safeCall(wc, 'openDevTools', { mode: 'detach' });
+    return true;
   }
   applyZoom(tab) { if (tab?.view?.webContents) safeCall(tab.view.webContents, 'setZoomFactor', tab.zoomFactor || 1); }
   zoomActive(action = 'reset') {

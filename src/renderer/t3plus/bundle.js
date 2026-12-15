@@ -1,7 +1,7 @@
 /* Verbatim T3 Code Atmosphere & Seasonal Chrome Engine (bundled for file:// Electron) */
 (function () {
   "use strict";
-  if (document.documentElement.classList.contains("overlay-document")) return;
+  if ((window.gemini && window.gemini.isOverlay) || document.documentElement.classList.contains("overlay-document")) return;
   const __cfg = (function () {
 // Minimal Helium adapter for T3 Code's verbatim atmosphere & seasonal engine.const T3_SELECTORS = Object.freeze({
   composerSurface: '#location-bar',
