@@ -1483,14 +1483,14 @@ const isCrystal = i % 3 === 0;
 flakes.push({ x: 0, y: 0, vy: isCrystal ? 11 + rand() * 8 : 13 + rand() * 14, r: isCrystal ? 3.5 + rand() * 1.9 : 0.9 + rand() * 1.15,
 a: isCrystal ? 0.72 + rand() * 0.26 : 0.45 + rand() * 0.45, sw: 0.45 + rand() * 0.9, ph: rand() * 6.28, rot: rand() * 6.28, rotSpeed: (rand() - 0.5) * 0.8, isCrystal, inited: false, }); }
 const sparkles = [];
-const santa = { active: false, dir: 1, x: 0, baseY: 64, speed: 96, waveAmp: 11, waveFreq: 0.0055,
-phase: 0, nextLaunch: 180 + trueRand() * 120, lastLaunchClock: -300, clock: 0, sparkAccum: 0, }; let w = 0; let h = 210;
+const santa = { active: false, dir: 1, x: 0, baseY: 56, speed: 96, waveAmp: 10, waveFreq: 0.0055,
+phase: 0, nextLaunch: 180 + trueRand() * 120, lastLaunchClock: -300, clock: 0, sparkAccum: 0, }; const SNOW_H = 92; let w = 0; let h = 152;
 function launchSanta(forceNow = false) {
 if (w < 360 || santa.active) return; if (forceNow && santa.clock - santa.lastLaunchClock < 120) return;
-santa.active = true; santa.dir = santa.dir === 1 ? -1 : 1; santa.x = santa.dir === 1 ? -125 : w + 125; santa.baseY = 54 + trueRand() * 36; santa.speed = 86 + trueRand() * 24;
-santa.waveAmp = 9 + trueRand() * 6; santa.waveFreq = 0.0045 + trueRand() * 0.0025; santa.phase = trueRand() * 6.28; santa.lastLaunchClock = santa.clock; santa.nextLaunch = santa.clock + 480 + trueRand() * 240;
+santa.active = true; santa.dir = santa.dir === 1 ? -1 : 1; santa.x = santa.dir === 1 ? -125 : w + 125; santa.baseY = 48 + trueRand() * 28; santa.speed = 86 + trueRand() * 24;
+santa.waveAmp = 8 + trueRand() * 5; santa.waveFreq = 0.0045 + trueRand() * 0.0025; santa.phase = trueRand() * 6.28; santa.lastLaunchClock = santa.clock; santa.nextLaunch = santa.clock + 480 + trueRand() * 240;
 }
-function reset(fl, fromTop) { fl.x = rand() * Math.max(1, w); fl.y = fromTop ? -6 - rand() * 14 : rand() * h; fl.inited = true; }
+function reset(fl, fromTop) { fl.x = rand() * Math.max(1, w); fl.y = fromTop ? -6 - rand() * 14 : rand() * SNOW_H; fl.inited = true; }
 return {
 resize(nextW, nextH) {
 w = nextW; h = nextH; for (const fl of flakes) if (!fl.inited) reset(fl, false);
@@ -1529,7 +1529,7 @@ if (edgeFade > 0.01) { drawSantaSleigh(ctx, santa.x, sy, santa.dir, tilt, timeSe
 if ((santa.dir === 1 && santa.x > w + 135) || (santa.dir === -1 && santa.x < -135)) { santa.active = false; } }
 for (const fl of flakes) {
 if (dt > 0) { fl.y += fl.vy * dt; fl.x += Math.sin(timeSec * fl.sw + fl.ph) * 8 * dt; if (fl.isCrystal) fl.rot += fl.rotSpeed * dt; }
-if (fl.y > h + 8) reset(fl, true); if (fl.x < -10) fl.x = w + 8; else if (fl.x > w + 10) fl.x = -8; const fade = smoothstep(0, 22, fl.y) * (1 - smoothstep(h * 0.52, h, fl.y)); const alpha = fl.a * fade;
+if (fl.y > SNOW_H + 8) reset(fl, true); if (fl.x < -10) fl.x = w + 8; else if (fl.x > w + 10) fl.x = -8; const fade = smoothstep(0, 22, fl.y) * (1 - smoothstep(SNOW_H * 0.52, SNOW_H, fl.y)); const alpha = fl.a * fade;
 if (alpha <= 0.015) continue;
 if (fl.isCrystal) {
 drawCrystalFlake(ctx, fl.x, fl.y, fl.r, fl.rot, alpha, isDark, sprites);
@@ -1732,11 +1732,11 @@ if (MODS.has(e.key)) return; const t = nowMs(); if (t - lastPuffTs < 170) return
 const unbindGlobalEvents = () => { if (globalEventsBound) { globalEventsBound = false; doc.removeEventListener("keydown", onGlobalKeydown, true); } };
 const stopLoop = () => { if (rafId) { win.cancelAnimationFrame?.(rafId); rafId = 0; } lastTs = 0; lastDrawTs = 0; };
 function syncBottomCanvasHeight(force = false) {
-if (!bottomCanvas?.isConnected || !bottomSim || bottomViewportW <= 0 || bottomViewportH <= 0) return;
-const maxCap = Math.min(200, Math.max(46, Math.round(bottomViewportH * 0.16))); const nextH = Math.min(230, Math.max(54, Math.ceil((bottomSim.getMaxHeight?.() || 0) + 34)));
-if (!force && Math.abs(nextH - bottomCanvasH) < 6 && bottomCanvas.style.width === bottomViewportW + "px") return;
-bottomCanvasH = nextH; bottomCtx = setupCanvas(win, bottomCanvas, bottomViewportW, bottomCanvasH, 1);
-bottomSim.resize(bottomViewportW, bottomCanvasH, { x: 0, y: bottomCanvasH, w: bottomViewportW, rLeft: 0, rRight: 0, maxCap }); }
+if (!isChristmas() || !bottomCanvas?.isConnected || !bottomSim || bottomViewportW <= 0) return;
+const targetH = 64;
+if (!force && bottomCanvasH === targetH && bottomCtx) return;
+bottomCanvasH = targetH; bottomCtx = setupCanvas(win, bottomCanvas, bottomViewportW, bottomCanvasH, 1);
+bottomSim.resize(bottomViewportW, bottomCanvasH, { x: 0, y: bottomCanvasH, w: bottomViewportW, rLeft: 0, rRight: 0, maxCap: 10.0 }); }
 function tick(ts) {
 rafId = 0;
 if (!enabled || paused || doc.visibilityState === "hidden") { lastTs = 0; lastDrawTs = 0; return; }
@@ -1766,7 +1766,7 @@ if (force || Math.abs(vw - lastLightsWidth) >= 24) { lastLightsWidth = vw; light
 if (!ambientCanvas?.isConnected) {
 ambientCanvas = doc.createElement("canvas"); ambientCanvas.className = "t3plus-ambient-snow";
 ambientCanvas.setAttribute("aria-hidden", "true"); ambientCanvas.setAttribute(T3PLUS.ownedAttr, ""); ambientCanvas.setAttribute(T3PLUS.ambientSnowAttr, "true"); doc.body.appendChild(ambientCanvas); }
-const ambH = 168;
+const ambH = 152;
 if (force || ambientCanvas.style.width !== vw + "px") {
 ambientCtx = setupCanvas(win, ambientCanvas, vw, ambH, 1); ambientSim ||= createAmbientSnowSim(win, ensureSprites()); ambientSim.resize(vw, ambH);
 if (ambientCtx) ambientSim.stepAndDraw(ambientCtx, nowMs() / 1000, isReducedMotion() ? 0 : 0.033, isDark); }
