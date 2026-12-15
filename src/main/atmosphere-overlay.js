@@ -41,6 +41,7 @@ class AtmosphereOverlay {
     const b = this.parentWindow.getContentBounds?.() || { x: 0, y: 0, width: 1280, height: 800 };
     const win = new this.BrowserWindow({
       parent: this.parentWindow,
+      ...(process.platform === 'win32' ? { type: 'toolbar' } : {}),
       x: Math.round(b.x),
       y: Math.round(b.y),
       width: Math.max(1, Math.round(b.width)),
@@ -56,6 +57,7 @@ class AtmosphereOverlay {
       maximizable: false,
       fullscreenable: false,
       show: false,
+      opacity: 0,
       backgroundColor: '#00000000',
       webPreferences: {
         contextIsolation: true,
@@ -95,9 +97,9 @@ class AtmosphereOverlay {
 
   pushPayload() {
     if (!this.win || this.win.isDestroyed?.() || !this.loaded || !this.lastPayload) return;
-    const payload = this.suppressed
-      ? { ...this.lastPayload, atmosphere: 'off' }
-      : this.lastPayload;
+    const payload = this.isActiveTheme()
+      ? { ...this.lastPayload, paused: Boolean(this.suppressed) }
+      : { ...this.lastPayload, atmosphere: 'off', paused: true };
     try { this.win.webContents?.send?.('atmosphere:sync', payload); } catch {}
   }
 
@@ -145,21 +147,33 @@ class AtmosphereOverlay {
 
   syncVisibility() {
     if (!this.win || this.win.isDestroyed?.() || !this.parentWindow || this.parentWindow.isDestroyed?.()) return;
-    const shouldShow = !this.suppressed && this.isActiveTheme() && !this.parentWindow.isMinimized?.() && Boolean(this.parentWindow.isVisible?.());
-    if (shouldShow) {
-      this.syncBounds();
-      try {
-        this.win.setIgnoreMouseEvents?.(true);
-        if (!this.win.isVisible?.()) this.win.showInactive?.();
-      } catch {}
-    } else {
+    const parentVisible = !this.parentWindow.isMinimized?.() && Boolean(this.parentWindow.isVisible?.());
+    if (!this.isActiveTheme() || !parentVisible) {
       this.hide();
+      return;
     }
+    this.syncBounds();
+    try {
+      this.win.setIgnoreMouseEvents?.(true);
+      if (this.suppressed) {
+        this.win.setOpacity?.(0);
+        if (!this.win.isVisible?.()) this.win.showInactive?.();
+        return;
+      }
+      if (!this.win.isVisible?.()) {
+        this.win.setOpacity?.(0);
+        this.win.showInactive?.();
+      }
+      if (this.loaded) this.win.setOpacity?.(1);
+    } catch {}
   }
 
   hide() {
     if (!this.win || this.win.isDestroyed?.()) return;
-    try { if (this.win.isVisible?.()) this.win.hide?.(); } catch {}
+    try {
+      this.win.setOpacity?.(0);
+      if (this.win.isVisible?.()) this.win.hide?.();
+    } catch {}
   }
 
   destroy() {

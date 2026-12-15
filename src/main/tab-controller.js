@@ -98,6 +98,7 @@ class TabController {
       recentlyClosedLimit: Number.isInteger(opts.recentlyClosedLimit) ? opts.recentlyClosedLimit : 25,
       newTabNextToActive: Boolean(opts.newTabNextToActive), sleepIdleMs: Number.isFinite(opts.sleepIdleMs) ? opts.sleepIdleMs : DEFAULT_SLEEP_IDLE_MS,
       keepOneTab: Boolean(opts.keepOneTab), deferLocalViews: Boolean(opts.deferLocalViews),
+      isFullscreen: typeof opts.isFullscreen === 'function' ? opts.isFullscreen : () => false,
       tabs: new Map(), groups: new Map(), _activeTabId: null, recentlyClosed: [], visiblePage: 'home',
       overlayVisible: false, viewsSuppressed: false, tabLayout: 'vertical', layoutRevision: 0,
       viewport: { x: 200, y: 34, width: 1080, height: 766 }, secondaryViewport: null, splitView: null, spareView: null,
@@ -279,6 +280,7 @@ class TabController {
       const wasLive = Boolean(t.view && t.viewAttached && t.viewState === 'live');
       if (!wasLive) this.attachTabView(t);
       const targetBounds = (split && id === split.right.id) ? this.secondaryViewport : this.viewport;
+      safeCall(t.view, 'setBorderRadius', this.isFullscreen() ? 0 : CONTENT_CORNER_RADIUS);
       this.applyBoundsToTab(t, targetBounds);
       safeCall(t.view, 'setVisible', true);
       if (t.lastViewBounds) {
@@ -953,10 +955,11 @@ class TabController {
   async closeGroup(id) { const ids = [...this.tabs.values()].filter((t) => t.groupId === id).map((t) => t.id); this.groups.delete(id); for (const tid of ids) await this.closeTab(tid); return true; }
 
   serializeTab(t) {
+    const isSleeping = t.viewState === 'sleeping' || t.viewState === 'deferred' || (!t.localPage && !t.view && t.id !== this._activeTabId);
     return {
       id: t.id, url: t.localUrl || t.url || '', title: t.title || 'New Tab', favicon: t.favicon || '',
       pinned: t.pinned, muted: t.muted, audible: t.audible, loading: t.loading, loadProgress: t.loadProgress,
-      sleeping: t.viewState === 'sleeping', hibernated: t.viewState === 'sleeping', crashed: t.crashed,
+      sleeping: isSleeping, hibernated: isSleeping, crashed: t.crashed,
       unresponsive: Boolean(t.unresponsive), failed: t.failed, loadError: t.loadError, canGoBack: t.canGoBack,
       canGoForward: t.canGoForward, zoomFactor: t.zoomFactor || 1, zoom: Math.round((t.zoomFactor || 1) * 100),
       groupId: t.groupId, containerId: t.containerId, thumbnail: null, localPage: t.localPage, localSection: t.localSection,
