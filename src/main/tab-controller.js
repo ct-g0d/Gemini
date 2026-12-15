@@ -71,7 +71,8 @@ class TabController {
       ownerId: opts.ownerId || 'window', container: opts.container || null, createView: opts.createView,
       sessionPartition: opts.sessionPartition || 'persist:main', privateMode: Boolean(opts.privateMode),
       normalizeUrl: opts.normalizeUrl || ((u) => u), newTabUrl: typeof opts.newTabUrl === 'function' ? opts.newTabUrl : () => '',
-      onState: opts.onState || (() => {}), onWindowShouldClose: opts.onWindowShouldClose || (() => {}),
+      onState: opts.onState || (() => {}), onTabsChanged: opts.onTabsChanged || null, onEmitState: opts.onEmitState || null,
+      onWindowShouldClose: opts.onWindowShouldClose || (() => {}),
       onFocusShell: opts.onFocusShell || (() => {}), onFocusRemote: opts.onFocusRemote || (() => {}),
       onFindShortcut: opts.onFindShortcut || (() => {}), onShortcut: opts.onShortcut || null,
       onVisit: opts.onVisit || (() => {}), onPopup: opts.onPopup || (() => {}), onWindowOpen: opts.onWindowOpen || null,
@@ -84,7 +85,7 @@ class TabController {
       tabs: new Map(), groups: new Map(), _activeTabId: null, recentlyClosed: [], visiblePage: 'home',
       overlayVisible: false, viewsSuppressed: false, tabLayout: 'vertical', layoutRevision: 0,
       viewport: { x: 200, y: 34, width: 1080, height: 766 }, secondaryViewport: null, splitView: null, spareView: null,
-      findState: { tabId: null, text: '', activeMatchOrdinal: 0, matches: 0 }, _notifyHandle: null,
+      findState: { tabId: null, text: '', activeMatchOrdinal: 0, matches: 0 }, _notifyHandle: null, _metaNotifyTimer: null,
       blockedByWcId: new Map(), webContentsTabCache: new WeakMap(),
     });
   }
@@ -105,14 +106,26 @@ class TabController {
   }
   getTabByWebContents(wc) { return this.getTabForWebContents(wc); }
   ownsWebContents(wc) { return Boolean(this.getTabForWebContents(wc)); }
+  isActiveWebContents(wc) { const a = this.getActive(); return Boolean(a?.view?.webContents && wc && (a.view.webContents === wc || (wc.id != null && a.view.webContents.id === wc.id))); }
   recordBlocked(wcId) { if (Number.isInteger(wcId)) this.blockedByWcId.set(wcId, (this.blockedByWcId.get(wcId) || 0) + 1); }
   getBlockedForActive() { const id = this.getActive()?.view?.webContents?.id; return Number.isInteger(id) ? (this.blockedByWcId.get(id) || 0) : 0; }
 
+  _emitNotify() { this.onState(this); this.onTabsChanged?.(this); this.onEmitState?.(this); }
+  flushNotifications() {
+    if (this._notifyHandle) { clearImmediate(this._notifyHandle); this._notifyHandle = null; }
+    if (this._metaNotifyTimer) { clearTimeout(this._metaNotifyTimer); this._metaNotifyTimer = null; }
+    this._emitNotify();
+  }
   notify(immediate = false) {
-    if (immediate) { if (this._notifyHandle) { clearImmediate(this._notifyHandle); this._notifyHandle = null; } this.onState(this); return; }
+    if (immediate) { this.flushNotifications(); return; }
     if (this._notifyHandle) return;
-    this._notifyHandle = setImmediate(() => { this._notifyHandle = null; this.onState(this); });
+    this._notifyHandle = setImmediate(() => { this._notifyHandle = null; if (this._metaNotifyTimer) { clearTimeout(this._metaNotifyTimer); this._metaNotifyTimer = null; } this._emitNotify(); });
     this._notifyHandle.unref?.();
+  }
+  notifyMetadata(ms = 32) {
+    if (this._notifyHandle || this._metaNotifyTimer) return;
+    this._metaNotifyTimer = setTimeout(() => { this._metaNotifyTimer = null; this._emitNotify(); }, ms);
+    this._metaNotifyTimer.unref?.();
   }
 
   setTabSettings({ closeWindowWithLastTab, restoreRecentlyClosedLimit, newTabNextToActive, sleepIdleMs } = {}) {
@@ -300,28 +313,38 @@ class TabController {
       tab.audible = Boolean(safeCall(wc, 'isCurrentlyAudible'));
       this.notify();
     };
+    bind('will-navigate', (e, url) => {
+      if (tab.destroyed || e?.isMainFrame === false || e?.isSameDocument || !url) return;
+      if (/^(?:blob:|https?:|about:blank|data:text\/html;)/i.test(url)) return;
+      if (/^file:\/\//i.test(url) && (tab.errorPage || /^file:\/\//i.test(tab.url || ''))) return;
+      e?.preventDefault?.();
+    });
+    bind('did-change-load-progress', (_e, p) => {
+      if (tab.destroyed) return;
+      tab.loadProgress = Math.max(0, Math.min(1, Number(p) || 0));
+      this.notifyMetadata(32);
+    });
     bind('did-start-loading', () => {
       if (tab.destroyed) return;
-      Object.assign(tab, { loading: true, loadProgress: 0.12, failed: false, crashed: false, loadError: null });
+      Object.assign(tab, { loading: true, loadProgress: 0.12, failed: false, crashed: false, errorPage: false, loadError: null });
       if (Number.isInteger(wc.id)) this.blockedByWcId.set(wc.id, 0);
       this.notify();
     });
     bind('did-stop-loading', () => { if (!tab.destroyed) { tab.loading = false; tab.loadProgress = 1; syncNav(); } });
     bind('did-navigate', (_e, url) => {
       if (tab.destroyed || isErrorDataUrl(url)) return;
-      tab.loadProgress = 0.65; syncNav(url);
-      tab.savedState = { url: tab.url, title: tab.title, favicon: tab.favicon, savedAt: nowIso(this.now), navigationHistory: safeCall(navHistory(wc), 'getAllEntries') || [{ url: tab.url, title: tab.title }] };
+      tab.loadProgress = 0.65; tab.errorPage = false; syncNav(url);
+      this.autoSaveTabState(tab);
       this.onVisit(tab, { url, title: tab.title, isMainFrame: true, committed: true });
-      this.onTabStateSaved(tab, tab.savedState);
     });
     bind('did-navigate-in-page', (_e, url, main) => { if (!tab.destroyed && main !== false && !isErrorDataUrl(url)) syncNav(url); });
-    bind('page-title-updated', (_e, title) => { if (!tab.destroyed && title && !isErrorDataUrl(safeCall(wc, 'getURL'))) { tab.title = title; if (tab.savedState) tab.savedState.title = title; this.notify(); } });
-    bind('page-favicon-updated', (_e, favs) => { if (!tab.destroyed && Array.isArray(favs) && favs.length) { tab.favicon = favs[0]; this.notify(); } });
+    bind('page-title-updated', (_e, title) => { if (!tab.destroyed && title && !isErrorDataUrl(safeCall(wc, 'getURL'))) { tab.title = title; if (tab.savedState) tab.savedState.title = title; this.notifyMetadata(32); } });
+    bind('page-favicon-updated', (_e, favs) => { if (!tab.destroyed && Array.isArray(favs) && favs.length) { tab.favicon = favs[0]; this.notifyMetadata(32); } });
     bind('media-started-playing', () => { tab.mediaPlaying = true; tab.audible = true; this.setBackgroundThrottling(tab, false); this.notify(); });
     bind('media-paused', () => { tab.mediaPlaying = false; tab.audible = Boolean(safeCall(wc, 'isCurrentlyAudible')); if (tab.viewState === 'parked' && !tab.audible) this.setBackgroundThrottling(tab, true); this.notify(); });
     bind('did-fail-load', (_e, code, desc, url, main) => {
       if (tab.destroyed || main === false || code === -3) return;
-      Object.assign(tab, { loading: false, failed: true, loadError: { code: String(code), description: desc || 'Load failed' } });
+      Object.assign(tab, { loading: false, failed: true, errorPage: true, loadError: { code: String(code), description: desc || 'Load failed' } });
       loadUrlSafe(wc, `data:text/html;charset=utf-8,${encodeURIComponent(buildErrorPageHtml({ url: url || tab.url, code: String(code), description: desc }))}`);
       this.notify();
     });
@@ -329,8 +352,20 @@ class TabController {
       if (tab.destroyed) return;
       Object.assign(tab, { loading: false, crashed: true, unresponsive: false, loadError: { code: 'RENDERER_GONE', description: d.reason || 'crashed', reason: d.reason || 'crashed' } });
       if (tab.watchdogTimer) { clearTimeout(tab.watchdogTimer); tab.watchdogTimer = null; }
-      if (this._activeTabId === tab.id) this.recoverCrashedTab(tab, { clearCrashed: false });
-      else this.teardownView(tab, 'crashed');
+      const now = Date.now();
+      if (this._activeTabId === tab.id && (tab.crashCount || 0) < 2 && (!tab.lastCrashAt || now - tab.lastCrashAt > 8000)) {
+        tab.crashCount = (tab.crashCount || 0) + 1; tab.lastCrashAt = now;
+        const t = setTimeout(() => { if (!tab.destroyed && tab.crashed && this._activeTabId === tab.id) this.recoverCrashedTab(tab, { clearCrashed: false }); }, 400);
+        t.unref?.();
+      } else {
+        tab.errorPage = true;
+        if (this._activeTabId === tab.id) {
+          this.teardownView(tab, 'crashed'); this.ensureTabView(tab);
+          if (tab.view) { loadUrlSafe(tab.view.webContents, `data:text/html;charset=utf-8,${encodeURIComponent(buildErrorPageHtml({ url: tab.url, crashed: true, description: d.reason || 'crashed' }))}`); this.bringViewToFront(tab); this.updateViewBounds(true); safeCall(tab.view, 'setVisible', true); }
+        } else {
+          this.teardownView(tab, 'crashed');
+        }
+      }
       this.notify();
     });
     bind('unresponsive', () => {
@@ -361,6 +396,23 @@ class TabController {
     if (tab) { tab.eventBindings = null; tab.eventController = null; }
   }
 
+  navigationHistorySnapshot(tab) {
+    const wc = tab?.view?.webContents;
+    const nh = navHistory(wc);
+    const entries = safeCall(nh, 'getAllEntries');
+    if (!Array.isArray(entries) || entries.length === 0) return null;
+    const idx = safeCall(nh, 'getActiveIndex');
+    return { entries, index: Number.isInteger(idx) && idx >= 0 && idx < entries.length ? idx : entries.length - 1 };
+  }
+
+  autoSaveTabState(tab) {
+    if (!tab || tab.destroyed || tab.errorPage || tab.crashed || isErrorDataUrl(tab.url)) return null;
+    const snap = this.navigationHistorySnapshot(tab);
+    tab.savedState = { url: tab.url, title: tab.title, favicon: tab.favicon, savedAt: nowIso(this.now), navigationHistory: snap || { entries: [{ url: tab.url, title: tab.title }], index: 0 } };
+    this.onTabStateSaved(tab, tab.savedState);
+    return tab.savedState;
+  }
+
   recoverCrashedTab(tab, { clearCrashed = true } = {}) {
     if (!tab || tab.destroyed) return false;
     const saved = tab.savedState, savedUrl = saved?.url || tab.url;
@@ -368,8 +420,10 @@ class TabController {
     if (clearCrashed) tab.crashed = false;
     if (tab.view) {
       const nh = navHistory(tab.view.webContents);
-      if (saved?.navigationHistory?.length && typeof nh?.restore === 'function') {
-        try { Promise.resolve(nh.restore({ entries: saved.navigationHistory, index: saved.navigationHistory.length - 1 })).catch(() => {}); } catch {}
+      const entries = Array.isArray(saved?.navigationHistory) ? saved.navigationHistory : saved?.navigationHistory?.entries;
+      if (entries?.length && typeof nh?.restore === 'function') {
+        const idx = Number.isInteger(saved?.navigationHistory?.index) ? saved.navigationHistory.index : entries.length - 1;
+        try { Promise.resolve(nh.restore({ entries, index: idx })).catch(() => {}); } catch {}
       } else if (savedUrl && isHttpUrl(savedUrl)) { tab.loading = true; loadUrlSafe(tab.view.webContents, savedUrl); }
       else loadUrlSafe(tab.view.webContents, `data:text/html;charset=utf-8,${encodeURIComponent(buildErrorPageHtml({ url: savedUrl, code: 'RENDERER_GONE', crashed: true }))}`);
       if (this._activeTabId === tab.id && !this.viewsSuppressed) { this.bringViewToFront(tab); this.updateViewBounds(true); safeCall(tab.view, 'setVisible', true); }
@@ -408,6 +462,7 @@ class TabController {
     return this._sleepTabAsync(tab, tab.view);
   }
 
+  _sleepTab(tab, view) { return this._sleepTabAsync(tab, view); }
   async _sleepTabAsync(tab, view) {
     tab.sleepInFlight = true;
     const wc = view.webContents, wasAttached = tab.viewAttached;

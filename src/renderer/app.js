@@ -1,805 +1,4676 @@
-'use strict';
+/* ============================================================================
+ * Helium Browser Full Controller
+ * Wires TopContainerView, Tabs, LocationBar, Omnibox, Full ⋮ App Menu
+ * with hover submenus & Zoom row, Profile/PageInfo/Bookmark/Extensions/uBlock
+ * bubbles, Side Panel (resizable), and Full Helium WebUI pages.
+ * ========================================================================== */
+(function () {
+  'use strict';
 
-(() => {
   const api = window.gemini;
-  if (!api) return;
+  const webui = window.HeliumWebUI;
+  if (!api || !webui) return;
 
-  const $ = (s, r = document) => r.querySelector(s);
-  const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-  const GROUP_COLORS = { blue: '#3551D2', cyan: '#0B7A9E', green: '#1D844B', yellow: '#B87A00', orange: '#C85912', red: '#C42727', pink: '#B5387D', purple: '#7B3FC4', grey: '#5E6470' };
-  const SEARCH_ENGINES = { Google: 'Google', Bing: 'Bing', Baidu: 'Baidu', DuckDuckGo: 'DuckDuckGo', Ecosia: 'Ecosia', google: 'Google', bing: 'Bing', baidu: 'Baidu', duckduckgo: 'DuckDuckGo' };
-  const INTERNAL_HOSTS = new Set(['newtab', 'split-view-new-tab', 'settings', 'history', 'bookmarks', 'favorites', 'downloads', 'extensions', 'home']);
+  const $ = (id) => document.getElementById(id);
+  const root = document.documentElement;
 
-  let state = null;
-  let webuiPromise = null;
-  let toastTimer = null;
-  let dragTabId = null;
-  let omniItems = [];
-  let omniSel = -1;
-  let omniQuerySeq = 0;
-  let lastViewportKey = '';
-  let viewportVer = 0;
-  let splitRatio = 0.5;
-  let splitOrientation = 'horizontal';
-  let wasStealth = Boolean(api.startsInStealth);
+  /* ── Electron Overlay Document Mode (renders real Helium popups/menus above native WebContentsView) ─ */
+  if (api.isOverlay) {
+    root.classList.add('overlay-document');
+    const ovRoot = $('overlay-root');
+    const escOv = (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+    let curNonce = null;
+    let curBoundsMode = 'viewport';
 
-  const isInternalUrl = (u) => {
-    const s = String(u || '').trim();
-    if (!s || s === 'about:blank') return true;
-    const m = /^(?:helium|gemini|chrome):\/\/([^/?#]+)/i.exec(s);
-    return Boolean(m && INTERNAL_HOSTS.has(m[1].toLowerCase()));
-  };
-  const internalKind = (tab, fallback = 'browser') => {
-    const norm = (k) => (k === 'favorites' ? 'bookmarks' : (k === 'home' ? 'newtab' : k));
-    if (fallback && fallback !== 'browser') return norm(fallback);
-    if (!tab) return 'newtab';
-    if (tab.localPage) return norm(tab.localPage);
-    const m = /^(?:helium|gemini|chrome):\/\/([^/?#]+)/i.exec(String(tab.url || ''));
-    return m ? norm(m[1].toLowerCase()) : (!tab.url || tab.url === 'about:blank' ? 'newtab' : null);
-  };
-  const isRemoteTab = (t) => Boolean(t && !t.localPage && t.url && !isInternalUrl(t.url));
-  const getActiveTab = () => state?.tabs?.find((t) => t.id === state.activeTabId) || state?.tabs?.[0] || null;
-  const hasLiveRemoteView = () => {
-    if (!state || state.stealthCover || state.visiblePage !== 'browser') return false;
-    const active = getActiveTab();
-    if (isRemoteTab(active)) return true;
-    const sp = state.splitView;
-    if (sp?.leftTabId && sp?.rightTabId) {
-      const other = state.tabs.find((t) => t.id === (sp.leftTabId === active?.id ? sp.rightTabId : sp.leftTabId));
-      if (isRemoteTab(other)) return true;
-    }
-    return false;
-  };
-  const showToast = (msg) => {
-    const el = $('#status-toast');
-    if (!el) return;
-    el.textContent = String(msg || '');
-    el.hidden = false;
-    clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => { el.hidden = true; }, 2200);
-  };
-  const loadWebUI = () => window.HeliumWebUI
-    ? Promise.resolve(window.HeliumWebUI)
-    : (webuiPromise ||= new Promise((res, rej) => { const s = document.createElement('script'); s.src = 'webui.js'; s.onload = () => res(window.HeliumWebUI); s.onerror = rej; document.head.appendChild(s); }));
+    const clearOverlay = () => {
+      curNonce = null;
+      if (ovRoot) { ovRoot.innerHTML = ''; ovRoot.hidden = true; }
+    };
 
-  function applyTheme(settings) {
-    const r = document.documentElement;
-    const ap = settings?.appearance || {};
-    const tb = settings?.toolbar || {};
-    const bh = settings?.behavior || {};
-    const ac = settings?.accessibility || {};
-    const dark = ap.theme === 'dark' || (ap.theme === 'system' && matchMedia('(prefers-color-scheme: dark)').matches) || Boolean(state?.privateMode);
-    Object.assign(r.dataset, {
-      theme: dark ? 'dark' : 'light', accent: ap.accent || 'grayscale', atmosphere: ap.atmosphereTheme || 'off',
-      density: ap.density || 'default', layout: ap.layout || 'vertical',
-      roundedFrame: String(ap.roundedFrame !== false), centeredBar: String(ap.centeredBar !== false),
-      minimalUrl: String(ap.minimalUrl !== false), showProgress: String(ap.showProgressBar !== false),
-      showHome: String(tb.showHome !== false), showZoom: String(tb.showZoom !== false),
-      zen: String(Boolean(ap.zen)), zenTopPinned: String(Boolean(ap.zenTopPinned)),
-      zenSidebarPinned: String(Boolean(ap.zenSidebarPinned)), verticalSide: ap.verticalSide === 'right' ? 'right' : 'left',
-      sidebarHidden: String(Boolean(ap.verticalCollapsed)), bookmarks: String(Boolean(ap.bookmarksBar)),
-      sidePanelRight: String(ap.sidePanelRight !== false), reducedMotion: String(Boolean(ac.reducedMotion)),
-      dimHibernated: String(bh.dimHibernated !== false),
-    });
-    if (ap.verticalWidth) r.style.setProperty('--h-vtab-w', `${Math.max(150, Math.min(360, Number(ap.verticalWidth) || 200))}px`);
-    if (ap.accent === 'custom' && ap.customHue != null) {
-      const h = Number(ap.customHue) || 220;
-      r.style.setProperty('--h-primary', `hsl(${h} 68% ${dark ? 68 : 48}%)`);
-      r.style.setProperty('--h-focus-ring', `hsl(${h} 72% ${dark ? 70 : 50}%)`);
-    } else { r.style.removeProperty('--h-primary'); r.style.removeProperty('--h-focus-ring'); }
-    for (const [id, k] of [['#btn-downloads', 'showDownloads'], ['#btn-extensions', 'showExtensions'], ['#btn-ublock', 'showUblock'], ['#btn-side-panel', 'showSidePanel'], ['#btn-tab-search', 'showTabSearch'], ['#btn-split-view', 'showSplitView'], ['#btn-profile', 'showProfile']]) {
-      const n = $(id); if (n) n.hidden = tb[k] === false;
-    }
-    const bm = $('#bookmarks-bar'); if (bm) bm.hidden = !ap.bookmarksBar;
-  }
-
-  /* Unified Action Table (shared by Shell & Overlay Document) */
-  const SHARED_ACTIONS = {
-    navigate: (p) => api.navigate(p.url || ''),
-    'activate-tab': (p) => api.activateTab(p.id),
-    'new-tab': (p) => api.createTab(p.url || ''),
-    'new-window': () => api.createWindow(),
-    incognito: () => api.createPrivateWindow(),
-    'show-page': (p) => api.showPage(p.page),
-    zoom: (p) => api.zoom(p.dir),
-    fullscreen: () => api.toggleFullscreen(),
-    devtools: () => api.openDevTools(),
-    print: () => api.print(),
-    'save-page': () => api.savePage(),
-    'close-window': () => api.closeWindow(),
-    'toggle-ublock': () => api.toggleUblock(),
-    'purge-ublock': () => api.purgeUblockFilters(),
-    'toggle-ext': (p) => api.toggleExtension(p.key),
-    'ext-unpacked': () => api.manageExtension('import-directory'),
-    'dl-open': (p) => api.openDownload(p.id),
-    'dl-show': (p) => api.showDownload(p.id),
-    'dl-action': (p) => api.downloadAction(p.id, p.op),
-    'split-close': () => api.closeSplitView(),
-    'tab-pin': (p) => api.pinTab(p.id),
-    'tab-mute': (p) => api.muteTab(p.id),
-    'tab-dup': (p) => api.duplicateTab(p.id),
-    'tab-sleep': (p) => api.sleepTab(p.id),
-    'tab-close': (p) => api.closeTab(p.id),
-    'tab-close-others': (p) => api.closeOtherTabs(p.id),
-    'tab-close-right': (p) => api.closeTabsToRight(p.id),
-    'tab-group-new': (p) => api.createGroup({ title: 'Group', color: 'blue', tabIds: [p.id] }),
-    'tab-ungroup': (p) => api.setTabGroup(p.id, null),
-    'perm-respond': (p) => api.permissionResponse(p.id, p.decision),
-    'set-perm': (p) => api.setPermissionOrigin(p.origin, p.capability, p.decision),
-    'bookmark-save': (p) => api.saveBookmark(p),
-    'bookmark-remove': (p) => api.removeBookmark(p.id, true),
-    'clear-data': (p) => api.clearBrowsingData(p),
-    'restore-closed': (p) => api.restoreRecentlyClosed(p.url || ''),
-  };
-
-  function placeFloating(el, anchor, alignRight = false) {
-    el.style.left = '0px'; el.style.top = '0px';
-    const r = el.getBoundingClientRect();
-    let x = alignRight ? (anchor.x + (anchor.width || 0) - r.width) : anchor.x;
-    let y = anchor.y + (anchor.height || 0) + 4;
-    if (y + r.height > innerHeight - 8) y = Math.max(8, anchor.y - r.height - 4);
-    el.style.left = `${Math.round(Math.max(8, Math.min(innerWidth - r.width - 8, x)))}px`;
-    el.style.top = `${Math.round(Math.max(8, y))}px`;
-  }
-
-  function buildMenuDom(items, onAct) {
-    const menu = document.createElement('div');
-    menu.className = 'h-menu';
-    for (const it of items || []) {
-      if (it.type === 'separator') { menu.appendChild(Object.assign(document.createElement('div'), { className: 'h-menu-sep' })); continue; }
-      if (it.type === 'zoom') {
-        const row = Object.assign(document.createElement('div'), { className: 'h-zoom-row' });
-        row.innerHTML = `<span>Zoom</span><div class="h-zoom-btns"><button class="h-zoom-btn" data-z="out">−</button><span>${esc(it.zoomPct || '100%')}</span><button class="h-zoom-btn" data-z="in">+</button><button class="h-zoom-btn" data-z="fs" title="Fullscreen">⛶</button></div>`;
-        row.querySelector('[data-z="out"]').onclick = () => onAct('zoom', { dir: 'out' }, false);
-        row.querySelector('[data-z="in"]').onclick = () => onAct('zoom', { dir: 'in' }, false);
-        row.querySelector('[data-z="fs"]').onclick = () => onAct('fullscreen', {}, true);
-        menu.appendChild(row);
-        continue;
+    const renderNativeOverlay = (msg) => {
+      const { surfaceType, payload = {}, bounds = {} } = msg;
+      if (surfaceType === 'menu') {
+        const items = Array.isArray(payload.items) ? payload.items : [];
+        const x = Math.max(8, Math.min(window.innerWidth - 228, Math.round(bounds.x || 12)));
+        const y = Math.max(8, Math.min(window.innerHeight - Math.max(120, items.length * 32) - 8, Math.round(bounds.y || 12)));
+        ovRoot.innerHTML = `<div class="h-menu h-menu--compact" style="left:${x}px;top:${y}px;display:block;">${items.map((it, idx) => it.type === 'separator'
+          ? '<div class="h-menu-sep"></div>'
+          : `<button type="button" class="h-menu-item" data-ov-idx="${idx}" ${it.enabled === false ? 'disabled' : ''}><span class="h-menu-text">${escOv(it.label)}</span></button>`
+        ).join('')}</div>`;
+        ovRoot.querySelectorAll('[data-ov-idx]').forEach((btn) => {
+          btn.addEventListener('click', (e) => {
+            e.stopPropagation();
+            const it = items[Number(btn.dataset.ovIdx)];
+            if (!it || it.enabled === false) return;
+            const n = curNonce;
+            api.overlayAction?.(n, it.action, it.payload || {});
+            api.dismissOverlay?.();
+          });
+        });
+        return;
       }
-      const btn = Object.assign(document.createElement('button'), { type: 'button', className: 'h-menu-item', disabled: it.enabled === false });
-      btn.innerHTML = `<span class="h-menu-item-label">${esc(it.label)}</span>${it.accel ? `<span class="h-menu-accel">${esc(it.accel)}</span>` : ''}`;
-      btn.onclick = () => onAct(it.action, it.payload || {}, true);
-      menu.appendChild(btn);
-    }
-    return menu;
-  }
+      if (surfaceType === 'sheet') {
+        const opts = Array.isArray(payload.options) ? payload.options : [];
+        ovRoot.innerHTML = `
+          <div class="h-modal-backdrop" style="display:flex;">
+            <div class="h-modal" role="dialog" aria-modal="true" style="max-width:440px;">
+              <div class="h-modal-head"><div class="h-modal-title">${escOv(payload.title || payload.label || 'Notice')}</div></div>
+              <div class="h-modal-body"><p style="margin:0;color:var(--h-text-secondary);line-height:1.5;">${escOv(payload.message || '')}</p></div>
+              <div class="h-modal-foot">${opts.map((o, i) => `<button type="button" class="h-btn ${i === 0 ? 'h-btn--primary' : ''}" data-sheet-idx="${i}">${escOv(o.label)}</button>`).join('')}</div>
+            </div>
+          </div>`;
+        ovRoot.querySelectorAll('[data-sheet-idx]').forEach((btn) => {
+          btn.addEventListener('click', (e) => {
+            e.stopPropagation();
+            const o = opts[Number(btn.dataset.sheetIdx)];
+            if (o) api.overlayAction?.(curNonce, o.action, o.payload || {});
+          });
+        });
+        return;
+      }
+      if (surfaceType === 'permission') {
+        const req = payload.request || payload;
+        const pid = req.id || payload.id;
+        ovRoot.innerHTML = `
+          <div class="h-bubble" style="left:${Math.max(12, Math.round(bounds.x || 220))}px;top:${Math.max(40, Math.round(bounds.y || 44))}px;width:320px;display:block;">
+            <div class="h-bubble-title">${escOv(req.origin || 'Site')} wants permission</div>
+            <div class="h-bubble-sub" style="margin:6px 0 12px;">${escOv(req.capability || req.permission || 'Access requested')}</div>
+            <div style="display:flex;gap:8px;justify-content:flex-end;">
+              <button type="button" class="h-btn" data-perm="block">Block</button>
+              <button type="button" class="h-btn h-btn--primary" data-perm="allow">Allow</button>
+            </div>
+          </div>`;
+        ovRoot.querySelectorAll('[data-perm]').forEach((btn) => {
+          btn.addEventListener('click', (e) => {
+            e.stopPropagation();
+            api.permissionResponse?.(pid, btn.dataset.perm);
+            api.dismissOverlay?.();
+          });
+        });
+      }
+    };
 
-  function renderBubbleContent(el, kind, data, act, close) {
-    if (kind === 'tab-search') {
-      el.innerHTML = `<div class="h-bubble-title">Search tabs</div><input class="h-input" placeholder="Search open & closed tabs…" autofocus><div class="h-ts-list" style="margin-top:8px;max-height:300px;overflow:auto"></div>`;
-      const inp = el.querySelector('input'); const list = el.querySelector('.h-ts-list');
-      const draw = () => {
-        const q = inp.value.trim().toLowerCase(); list.innerHTML = '';
-        for (const t of (data.tabs || []).filter((x) => !q || `${x.title} ${x.url}`.toLowerCase().includes(q))) {
-          const b = Object.assign(document.createElement('button'), { className: 'h-menu-item', innerHTML: `<span class="h-menu-item-label">${esc(t.title || t.url || 'New Tab')}</span>` });
-          b.onclick = () => act('activate-tab', { id: t.id }); list.appendChild(b);
+    api.onOverlayState?.((msg) => {
+      if (!ovRoot) return;
+      if (!msg || (!msg.open && !msg.visible)) { clearOverlay(); return; }
+      curNonce = msg.nonce || null;
+      curBoundsMode = msg.boundsMode || 'viewport';
+      const attrs = msg.payload?.themeAttrs;
+      if (attrs && typeof attrs === 'object') {
+        for (const [k, v] of Object.entries(attrs)) {
+          if (v !== undefined && v !== null) root.dataset[k] = String(v);
         }
-        const closed = (data.closedTabs || []).filter((x) => !q || `${x.title} ${x.url}`.toLowerCase().includes(q)).slice(0, 8);
-        if (closed.length) {
-          list.appendChild(Object.assign(document.createElement('div'), { className: 'h-menu-sep' }));
-          for (const c of closed) {
-            const b = Object.assign(document.createElement('button'), { className: 'h-menu-item', innerHTML: `<span class="h-menu-item-label">↺ ${esc(c.title || c.url)}</span>` });
-            b.onclick = () => act('restore-closed', { url: c.url }); list.appendChild(b);
+      } else if (msg.theme) {
+        root.dataset.theme = msg.theme === 'dark' ? 'dark' : 'light';
+      }
+      ovRoot.hidden = false;
+
+      if (msg.surfaceType === 'html-mirror') {
+        const ae = document.activeElement;
+        const focusId = ae?.dataset?.ovId || null;
+        const selStart = typeof ae?.selectionStart === 'number' ? ae.selectionStart : null;
+        const selEnd = typeof ae?.selectionEnd === 'number' ? ae.selectionEnd : null;
+        const b = msg.bounds || { x: 0, y: 0 };
+        const offsetStyle = curBoundsMode === 'panel'
+          ? `position:fixed;left:${-Math.round(b.x || 0)}px;top:${-Math.round(b.y || 0)}px;width:100vw;height:100vh;`
+          : 'position:fixed;inset:0;';
+        ovRoot.innerHTML = `<div class="h-overlay-stage" style="${offsetStyle}">${msg.payload?.html || ''}</div>`;
+        if (focusId) {
+          const restored = ovRoot.querySelector(`[data-ov-id="${CSS.escape(focusId)}"]`);
+          if (restored) {
+            restored.focus();
+            if (selStart !== null && typeof restored.setSelectionRange === 'function') {
+              try { restored.setSelectionRange(selStart, selEnd ?? selStart); } catch {}
+            }
           }
         }
-      };
-      inp.oninput = draw; draw(); setTimeout(() => inp.focus(), 10); return;
-    }
-    if (kind === 'ublock') {
-      const on = data.enabled !== false;
-      el.innerHTML = `<div class="h-bubble-title"><span>uBlock Shield</span><button class="h-btn${on ? ' h-btn--primary' : ''}" data-u="toggle">${on ? 'On' : 'Paused'}</button></div>
-        <div class="h-bubble-row"><span>Blocked on this page</span><strong>${Number(data.tabBlocked || 0)}</strong></div>
-        <div class="h-bubble-row"><span>Blocked total</span><strong>${Number(data.totalBlocked || 0)}</strong></div>
-        <div class="h-bubble-row"><button class="h-btn" data-u="purge">Reset counter</button><button class="h-btn" data-u="close">Done</button></div>`;
-      el.querySelector('[data-u="toggle"]').onclick = () => act('toggle-ublock');
-      el.querySelector('[data-u="purge"]').onclick = () => act('purge-ublock');
-      el.querySelector('[data-u="close"]').onclick = close; return;
-    }
-    if (kind === 'downloads') {
-      const items = (data.downloads || []).slice(0, 8);
-      el.innerHTML = `<div class="h-bubble-title"><span>Downloads</span><button class="h-btn" data-d="all">Full page</button></div>
-        ${items.length ? items.map((d) => `<div class="h-bubble-row"><span class="h-menu-item-label" title="${esc(d.filename)}">${esc(d.filename || 'File')}</span><span>${d.state === 'completed' ? `<button class="h-btn" data-open="${esc(d.id)}">Open</button>` : esc(d.state)}</span></div>`).join('') : '<p class="h-bubble-sub">No recent downloads.</p>'}`;
-      el.querySelector('[data-d="all"]').onclick = () => act('show-page', { page: 'downloads' });
-      el.querySelectorAll('[data-open]').forEach((b) => { b.onclick = () => act('dl-open', { id: b.dataset.open }); }); return;
-    }
-    if (kind === 'extensions') {
-      const exts = data.extensions || [];
-      el.innerHTML = `<div class="h-bubble-title"><span>Extensions</span><button class="h-btn" data-e="manage">Manage</button></div>
-        ${exts.length ? exts.map((x) => `<div class="h-bubble-row"><span class="h-menu-item-label">${esc(x.name || x.id)}</span><button class="h-toggle" role="switch" aria-checked="${x.enabled !== false}" data-tog="${esc(x.key || x.id)}"></button></div>`).join('') : '<p class="h-bubble-sub">No extensions installed.</p>'}
-        <div class="h-bubble-row"><button class="h-btn" data-e="load">Load unpacked…</button></div>`;
-      el.querySelector('[data-e="manage"]').onclick = () => act('show-page', { page: 'extensions' });
-      el.querySelector('[data-e="load"]').onclick = () => act('ext-unpacked');
-      el.querySelectorAll('[data-tog]').forEach((b) => { b.onclick = () => act('toggle-ext', { key: b.dataset.tog }); }); return;
-    }
-    if (kind === 'page-info') {
-      const u = data.url || ''; const origin = (() => { try { return new URL(u).origin; } catch { return ''; } })();
-      el.innerHTML = `<div class="h-bubble-title">${esc(origin || 'Internal page')}</div>
-        <p class="h-bubble-sub">${u.startsWith('https://') ? '🔒 Connection is secure (HTTPS)' : (isInternalUrl(u) ? 'Helium built-in page' : '⚠ Connection is not secure')}</p>
-        ${origin ? `<div class="h-bubble-row"><span>Notifications</span><select class="h-select" data-cap="notifications"><option value="ask">Ask</option><option value="allow">Allow</option><option value="block">Block</option></select></div>
-        <div class="h-bubble-row"><span>Camera & Mic</span><select class="h-select" data-cap="media"><option value="ask">Ask</option><option value="allow">Allow</option><option value="block">Block</option></select></div>` : ''}
-        <div class="h-bubble-row"><button class="h-btn" data-pi="settings">Site settings</button></div>`;
-      el.querySelector('[data-pi="settings"]').onclick = () => act('show-page', { page: 'settings' });
-      el.querySelectorAll('[data-cap]').forEach((s) => { s.onchange = () => act('set-perm', { origin, capability: s.dataset.cap, decision: s.value }); }); return;
-    }
-    if (kind === 'bookmark') {
-      const bm = data.bookmark;
-      el.innerHTML = `<div class="h-bubble-title">${bm ? 'Edit bookmark' : 'Add bookmark'}</div>
-        <input class="h-input" data-bm="title" value="${esc(bm?.title || data.title || '')}" placeholder="Name">
-        <select class="h-select" data-bm="folder" style="width:100%;margin-top:8px">${(data.folders || [{ rawId: 'root-bar', title: 'Bookmarks Bar' }]).map((f) => `<option value="${esc(f.rawId || f.id)}" ${(bm?.parentId || 'root-bar') === (f.rawId || f.id) ? 'selected' : ''}>${esc(f.title)}</option>`).join('')}</select>
-        <div class="h-modal-actions">${bm ? '<button class="h-btn h-btn--danger" data-bm="remove">Remove</button>' : ''}<button class="h-btn h-btn--primary" data-bm="save">Done</button></div>`;
-      el.querySelector('[data-bm="save"]').onclick = () => act('bookmark-save', { id: bm?.id, title: el.querySelector('[data-bm="title"]').value, url: data.url, parentId: el.querySelector('[data-bm="folder"]').value });
-      if (bm) el.querySelector('[data-bm="remove"]').onclick = () => act('bookmark-remove', { id: bm.id }); return;
-    }
-    if (kind === 'profile') {
-      el.innerHTML = `<div class="h-bubble-title">${esc(data.profileName || 'Default')}</div>
-        <p class="h-bubble-sub">${data.privateMode ? 'Incognito window' : 'Local browser profile'}</p>
-        <div class="h-bubble-row"><button class="h-btn" data-pr="win">New window</button><button class="h-btn" data-pr="inc">Incognito</button></div>
-        <div class="h-bubble-row"><button class="h-btn" data-pr="set">Customize profile…</button></div>`;
-      el.querySelector('[data-pr="win"]').onclick = () => act('new-window');
-      el.querySelector('[data-pr="inc"]').onclick = () => act('incognito');
-      el.querySelector('[data-pr="set"]').onclick = () => act('show-page', { page: 'settings' });
-    }
-  }
+        return;
+      }
+      renderNativeOverlay(msg);
+    });
 
-  /* ================= OVERLAY DOCUMENT MODE ================= */
-  if (api.isOverlay) {
-    document.documentElement.classList.add('overlay-document');
-    const root = Object.assign(document.createElement('div'), { id: 'overlay-root', className: 'h-popup-layer' });
-    document.body.appendChild(root);
-    let curMsg = null;
-    const close = () => { root.innerHTML = ''; curMsg = null; api.dismissOverlay(); };
-    const run = async (nonce, act, p = {}, shouldClose = true) => {
-      if (act === 'split-enter') await api.setSplitView(p.leftTabId, p.rightTabId);
-      else if (SHARED_ACTIONS[act]) await SHARED_ACTIONS[act](p);
-      else await api.overlayAction(nonce, act, p);
-      if (shouldClose) close();
+    const relay = (type, e) => {
+      if (!curNonce) return;
+      const target = e.target?.closest?.('[data-ov-id]');
+      if (!target) return;
+      e.stopPropagation();
+      api.overlayAction?.(curNonce, 'mirror-event', {
+        ovId: target.dataset.ovId,
+        type,
+        value: 'value' in target ? target.value : undefined,
+        checked: 'checked' in target ? Boolean(target.checked) : undefined,
+      });
     };
-    api.onOverlayState((msg) => {
-      curMsg = msg; root.innerHTML = '';
-      if (!msg?.visible) return;
-      if (msg.payload?.settings) applyTheme(msg.payload.settings);
-      const { surfaceType, payload = {}, nonce } = msg;
-      const anchor = payload.anchor || msg.bounds || { x: 16, y: 40, width: 1, height: 1 };
-      if (surfaceType === 'omnibox') {
-        const box = Object.assign(document.createElement('div'), { className: 'h-omnibox-popup' });
-        Object.assign(box.style, { position: 'fixed', left: `${anchor.x}px`, top: `${anchor.y}px`, width: `${anchor.width}px`, transform: 'none' });
-        (payload.items || []).forEach((it, i) => {
-          const row = Object.assign(document.createElement('div'), { className: `h-omni-row${i === payload.selectedIndex ? ' is-selected' : ''}` });
-          row.innerHTML = `<span class="h-omni-primary">${esc(it.title)}</span><span class="h-omni-secondary">${esc(it.sub || '')}</span>${it.tag ? `<span class="h-omni-tag">${esc(it.tag)}</span>` : ''}`;
-          row.onmousedown = (e) => { e.preventDefault(); run(nonce, it.tabId ? 'activate-tab' : 'navigate', it.tabId ? { id: it.tabId } : { url: it.url }); };
-          box.appendChild(row);
-        });
-        root.appendChild(box);
-      } else if (surfaceType === 'menu') {
-        const m = buildMenuDom(payload.items, (a, p, c) => run(nonce, a, p, c));
-        root.appendChild(m); placeFloating(m, anchor, Boolean(payload.alignRight));
-      } else if (surfaceType === 'bubble') {
-        const b = Object.assign(document.createElement('div'), { className: 'h-bubble' });
-        renderBubbleContent(b, payload.kind, payload.data || {}, (a, p) => run(nonce, a, p), close);
-        root.appendChild(b); placeFloating(b, anchor, payload.alignRight !== false);
-      } else if (surfaceType === 'sheet' || surfaceType === 'permission') {
-        const bg = Object.assign(document.createElement('div'), { className: 'h-modal-backdrop' });
-        const dlg = Object.assign(document.createElement('div'), { className: 'h-modal' });
-        const opts = payload.options || [{ label: 'Block', action: 'perm-respond', payload: { id: payload.id, decision: 'block' } }, { label: 'Allow', primary: true, action: 'perm-respond', payload: { id: payload.id, decision: 'allow' } }];
-        dlg.innerHTML = `<h2>${esc(payload.title || `${payload.origin || 'This site'} wants ${payload.capability || 'permission'}`)}</h2><p class="h-bubble-sub">${esc(payload.message || '')}</p><div class="h-modal-actions"></div>`;
-        opts.forEach((o) => {
-          const b = Object.assign(document.createElement('button'), { type: 'button', className: `h-btn${o.primary ? ' h-btn--primary' : ''}`, textContent: o.label });
-          b.onclick = () => run(nonce, o.action, o.payload || {}); dlg.querySelector('.h-modal-actions').appendChild(b);
-        });
-        bg.appendChild(dlg); bg.onclick = (e) => { if (e.target === bg) close(); }; root.appendChild(bg);
+    ovRoot.addEventListener('mousedown', (e) => {
+      const target = e.target?.closest?.('[data-ov-id]');
+      if (target && target.classList.contains('h-omni-row')) {
+        e.preventDefault();
+        relay('mousedown', e);
       }
     });
-    root.onmousedown = (e) => { if (e.target === root) close(); };
-    window.addEventListener('keydown', (e) => { if (e.key === 'Escape' && curMsg?.visible) close(); });
-    api.getState().then((s) => s?.settings && applyTheme(s.settings)).catch(() => {});
-    api.overlayReady();
+    ovRoot.addEventListener('click', (e) => {
+      if (e.target?.closest?.('[data-ov-id]')) { relay('click', e); return; }
+      if (curBoundsMode !== 'panel' && !e.target?.closest?.('.h-menu, .h-bubble, .h-modal, .h-omnibox-popup, .h-find-bar')) {
+        api.dismissOverlay?.();
+      }
+    });
+    ovRoot.addEventListener('input', (e) => relay('input', e));
+    ovRoot.addEventListener('change', (e) => relay('change', e));
+    ovRoot.addEventListener('mouseover', (e) => {
+      const sub = e.target?.closest?.('[data-sub][data-ov-id]');
+      if (sub && sub !== e.relatedTarget?.closest?.('[data-sub]')) relay('mouseenter', { target: sub, stopPropagation() {} });
+    });
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') { e.preventDefault(); api.dismissOverlay?.(); }
+    });
+    api.overlayReady?.();
     return;
   }
 
-  /* ================= SHELL DOCUMENT MODE ================= */
-  if (api.startsInStealth) { document.body.classList.add('stealth-cover'); if ($('#stealth-bar')) $('#stealth-bar').hidden = false; }
+  /* ── Electron Shell Startup Flags (instant first-frame stealth & native caption space) ─ */
   if (api.nativeTitleBar) document.body.classList.add('native-titlebar');
-
-  const clearDrag = () => document.querySelectorAll('.is-drag-over-before,.is-drag-over-after').forEach((n) => n.classList.remove('is-drag-over-before', 'is-drag-over-after'));
-  const showSplitDropZones = (v) => { $('#split-drop-start').classList.toggle('is-visible', v); $('#split-drop-end').classList.toggle('is-visible', v); };
-
-  function createTabNode(tab, vertical) {
-    const el = Object.assign(document.createElement('div'), { className: vertical ? 'h-vtab' : 'h-tab', draggable: true });
-    el.dataset.tabId = tab.id; el.setAttribute('role', 'tab');
-    el.innerHTML = `<span class="h-tab-favicon"></span><span class="h-tab-title"></span><button class="h-tab-audio" type="button" title="Toggle mute" hidden>🔊</button><button class="h-tab-close" type="button" title="Close tab" aria-label="Close">×</button>`;
-    el.onpointerdown = (e) => {
-      if (e.button === 1) { e.preventDefault(); api.closeTab(tab.id); return; }
-      if (e.button === 0 && !e.target.closest('.h-tab-close,.h-tab-audio')) api.activateTab(tab.id);
-    };
-    el.querySelector('.h-tab-close').onclick = (e) => { e.stopPropagation(); api.closeTab(tab.id); };
-    el.querySelector('.h-tab-audio').onclick = (e) => { e.stopPropagation(); api.muteTab(tab.id); };
-    el.oncontextmenu = (e) => { e.preventDefault(); openTabContextMenu(tab, e.clientX, e.clientY); };
-    el.ondragstart = (e) => { dragTabId = tab.id; e.dataTransfer?.setData('text/plain', tab.id); showSplitDropZones(true); };
-    el.ondragend = () => { dragTabId = null; showSplitDropZones(false); clearDrag(); };
-    el.ondragover = (e) => {
-      if (!dragTabId || dragTabId === tab.id) return;
-      e.preventDefault();
-      const r = el.getBoundingClientRect();
-      const before = vertical ? (e.clientY < r.top + r.height / 2) : (e.clientX < r.left + r.width / 2);
-      el.classList.toggle('is-drag-over-before', before); el.classList.toggle('is-drag-over-after', !before);
-    };
-    el.ondragleave = () => el.classList.remove('is-drag-over-before', 'is-drag-over-after');
-    el.ondrop = (e) => {
-      e.preventDefault();
-      const src = dragTabId || e.dataTransfer?.getData('text/plain');
-      const before = el.classList.contains('is-drag-over-before'); clearDrag();
-      if (src && src !== tab.id) api.reorderTab(src, tab.id, before ? 'before' : 'after');
-    };
-    return el;
+  if (api.startsInStealth) {
+    document.body.classList.add('stealth-cover');
+    const sb = $('stealth-bar');
+    if (sb) sb.hidden = false;
   }
 
-  function patchTab(el, tab, activeId) {
-    el.classList.toggle('is-active', tab.id === activeId);
-    el.classList.toggle('is-pinned', Boolean(tab.pinned));
-    el.classList.toggle('is-hibernated', Boolean(tab.sleeping || tab.hibernated));
-    el.setAttribute('aria-selected', String(tab.id === activeId));
-    const title = tab.title || 'New Tab';
-    el.title = tab.title || tab.url || 'New Tab';
-    el.querySelector('.h-tab-title').textContent = title;
-    const fav = tab.loading
-      ? '<svg viewBox="0 0 16 16" fill="none"><circle cx="8" cy="8" r="5.5" stroke="var(--h-primary)" stroke-width="2" stroke-dasharray="22 12"/></svg>'
-      : (tab.favicon && /^(https?:|data:|file:|chrome-extension:)/i.test(tab.favicon) ? `<img src="${esc(tab.favicon)}" alt="" loading="lazy">` : `<span>${esc(title.charAt(0).toUpperCase() || 'H')}</span>`);
-    el.querySelector('.h-tab-favicon').innerHTML = fav;
-    const aud = el.querySelector('.h-tab-audio');
-    aud.hidden = !(tab.audible || tab.muted);
-    if (!aud.hidden) aud.textContent = tab.muted ? '🔇' : '🔊';
+
+  const VEC = {
+    tab: [24, '<path d="M4 18h16v-8h-6a0.96 0.96 0 0 1 -0.71 -0.29A0.96 0.96 0 0 1 13 9V6H4Zm0 2c-0.55 0 -1.02 -0.19 -1.41 -0.59A1.94 1.94 0 0 1 2 18V6c0 -0.55 0.2 -1.02 0.59 -1.41C2.98 4.2 3.45 4 4 4h16c0.55 0 1.02 0.2 1.41 0.59c0.39 0.39 0.59 0.86 0.59 1.41v12c0 0.55 -0.19 1.02 -0.59 1.41c-0.39 0.39 -0.86 0.59 -1.41 0.59Zm0 -2V6Z" fill="currentColor"/>'],
+    newWindow: [16, '<path d="M3.65 13.73c-0.38 0 -0.71 -0.13 -0.98 -0.4a1.34 1.34 0 0 1 -0.4 -0.98V3.65c0 -0.38 0.13 -0.71 0.4 -0.98c0.27 -0.27 0.6 -0.4 0.98 -0.4h3.29c0.19 0 0.36 0.07 0.49 0.2a0.66 0.66 0 0 1 0.2 0.49a0.67 0.67 0 0 1 -0.2 0.49a0.66 0.66 0 0 1 -0.49 0.2H3.65v8.7h8.7V9.06c0 -0.19 0.07 -0.36 0.2 -0.49a0.66 0.66 0 0 1 0.49 -0.2c0.2 0 0.36 0.07 0.49 0.2a0.66 0.66 0 0 1 0.2 0.49v3.29c0 0.38 -0.13 0.71 -0.4 0.98c-0.27 0.27 -0.6 0.4 -0.98 0.4Zm6.99 -8.37H9.48a0.64 0.64 0 0 1 -0.65 -0.65a0.63 0.63 0 0 1 0.19 -0.46a0.63 0.63 0 0 1 0.46 -0.19h1.15v-1.14c0 -0.18 0.06 -0.34 0.19 -0.46a0.61 0.61 0 0 1 0.46 -0.19a0.63 0.63 0 0 1 0.46 0.19a0.63 0.63 0 0 1 0.19 0.47V4.07h1.15c0.18 0 0.34 0.06 0.47 0.19a0.63 0.63 0 0 1 0.19 0.46a0.64 0.64 0 0 1 -0.65 0.65h-1.15v1.14c0 0.18 -0.06 0.34 -0.19 0.47a0.61 0.61 0 0 1 -0.46 0.19a0.64 0.64 0 0 1 -0.65 -0.65Z" fill="currentColor"/>'],
+    incognito: [16, '<path d="M5.16 12.83a1.96 1.96 0 0 1 -1.44 -0.59a1.96 1.96 0 0 1 -0.59 -1.44c0 -0.57 0.2 -1.05 0.59 -1.44c0.39 -0.39 0.87 -0.59 1.44 -0.59c0.42 0 0.8 0.12 1.14 0.36c0.34 0.24 0.59 0.55 0.75 0.93c0.14 -0.06 0.29 -0.11 0.44 -0.13c0.16 -0.03 0.32 -0.04 0.47 -0.04a2.43 2.43 0 0 1 0.92 0.18a2.1 2.1 0 0 1 0.74 -0.93c0.34 -0.24 0.72 -0.36 1.14 -0.36c0.57 0 1.04 0.2 1.44 0.59c0.4 0.4 0.59 0.88 0.59 1.44c0 0.57 -0.2 1.05 -0.59 1.44c-0.39 0.39 -0.87 0.59 -1.44 0.59c-0.43 0 -0.82 -0.12 -1.16 -0.36a1.89 1.89 0 0 1 -0.73 -0.95a1.25 1.25 0 0 0 -1.41 -0.28c-0.16 0.07 -0.29 0.16 -0.41 0.28c-0.14 0.39 -0.38 0.71 -0.73 0.95a2 2 0 0 1 -1.16 0.36Zm0.54 -1.49a0.74 0.74 0 0 0 0.23 -0.54a0.74 0.74 0 0 0 -0.23 -0.54a0.73 0.73 0 0 0 -0.54 -0.23a0.73 0.73 0 0 0 -0.54 0.23a0.75 0.75 0 0 0 -0.23 0.54c0 0.21 0.08 0.39 0.23 0.54a0.74 0.74 0 0 0 0.54 0.22c0.21 0 0.4 -0.07 0.54 -0.22Zm5.6 0a0.74 0.74 0 0 0 0.23 -0.54a0.73 0.73 0 0 0 -0.23 -0.54a0.74 0.74 0 0 0 -0.54 -0.23a0.73 0.73 0 0 0 -0.54 0.23a0.73 0.73 0 0 0 -0.23 0.54c0 0.21 0.08 0.39 0.23 0.54a0.74 0.74 0 0 0 0.54 0.22a0.75 0.75 0 0 0 0.54 -0.22ZM2.3 8V6.68h2.04L5.59 2.78c0.1 -0.24 0.25 -0.41 0.45 -0.52c0.2 -0.11 0.42 -0.14 0.68 -0.08l1.25 0.33l1.25 -0.33a0.91 0.91 0 0 1 0.67 0.08c0.2 0.11 0.35 0.28 0.45 0.52l1.26 3.9h2.12V8Zm3.5 -1.32h4.33l-0.99 -3.05l-1.18 0.31l-1.18 -0.31Zm2.18 -0.07h2.19h-4.39Z" fill="currentColor"/>'],
+    history: [16, '<path d="M7.99 13.73c-1.48 0 -2.76 -0.49 -3.83 -1.46c-1.07 -0.98 -1.68 -2.18 -1.85 -3.62a0.48 0.48 0 0 1 0.16 -0.45a0.72 0.72 0 0 1 0.48 -0.19a0.79 0.79 0 0 1 0.49 0.14a0.6 0.6 0 0 1 0.26 0.41a4.24 4.24 0 0 0 1.42 2.7c0.81 0.73 1.77 1.09 2.88 1.09c1.2 0 2.22 -0.43 3.07 -1.28c0.85 -0.85 1.28 -1.87 1.28 -3.07c0 -1.2 -0.43 -2.22 -1.28 -3.07c-0.85 -0.85 -1.87 -1.28 -3.07 -1.28c-0.66 0 -1.26 0.13 -1.83 0.39A4.16 4.16 0 0 0 4.73 5.13h1.04a0.61 0.61 0 0 1 0.63 0.63a0.63 0.63 0 0 1 -0.18 0.45a0.62 0.62 0 0 1 -0.45 0.18H2.99a0.67 0.67 0 0 1 -0.49 -0.2a0.67 0.67 0 0 1 -0.2 -0.49V2.93c0 -0.18 0.06 -0.33 0.18 -0.45a0.61 0.61 0 0 1 0.45 -0.18c0.18 0 0.32 0.06 0.45 0.18c0.12 0.12 0.18 0.27 0.18 0.45v1.48A5.75 5.75 0 0 1 5.49 2.84a5.51 5.51 0 0 1 2.5 -0.57c0.79 0 1.54 0.15 2.24 0.45c0.7 0.3 1.3 0.71 1.82 1.23a5.77 5.77 0 0 1 1.23 1.82c0.31 0.7 0.45 1.44 0.45 2.24c0 0.79 -0.15 1.54 -0.45 2.23c-0.3 0.7 -0.71 1.31 -1.23 1.82a5.77 5.77 0 0 1 -1.82 1.23a5.51 5.51 0 0 1 -2.23 0.45Zm0.64 -6.23l1.47 1.46a0.57 0.57 0 0 1 0.18 0.44a0.62 0.62 0 0 1 -0.2 0.44a0.61 0.61 0 0 1 -0.9 0L7.59 8.24a0.66 0.66 0 0 1 -0.16 -0.22a0.63 0.63 0 0 1 -0.06 -0.27V5.42c0 -0.18 0.06 -0.32 0.19 -0.44a0.6 0.6 0 0 1 0.45 -0.18c0.18 0 0.32 0.06 0.45 0.18a0.61 0.61 0 0 1 0.18 0.45Z" fill="currentColor"/>'],
+    download: [24, '<path d="M11.63 15.51a0.85 0.85 0 0 1 -0.32 -0.21l-3.6 -3.6A0.9 0.9 0 0 1 7.41 11c0.01 -0.27 0.1 -0.5 0.28 -0.7c0.2 -0.2 0.44 -0.3 0.72 -0.31a0.93 0.93 0 0 1 0.71 0.28L11 12.15V5c0 -0.28 0.1 -0.52 0.29 -0.71A0.96 0.96 0 0 1 12 4c0.28 0 0.52 0.1 0.71 0.29c0.19 0.19 0.29 0.43 0.29 0.71v7.15l1.88 -1.87c0.2 -0.2 0.44 -0.29 0.71 -0.28a1.02 1.02 0 0 1 1 1.01a0.9 0.9 0 0 1 -0.28 0.7l-3.6 3.6a0.85 0.85 0 0 1 -0.32 0.21a1.08 1.08 0 0 1 -0.37 0.06a1.08 1.08 0 0 1 -0.37 -0.06ZM6 20c-0.55 0 -1.02 -0.19 -1.41 -0.59A1.94 1.94 0 0 1 4 18v-2c0 -0.28 0.1 -0.52 0.29 -0.71A0.96 0.96 0 0 1 5 15c0.28 0 0.52 0.1 0.71 0.29c0.19 0.19 0.29 0.43 0.29 0.71v2h12v-2c0 -0.28 0.1 -0.52 0.29 -0.71A0.96 0.96 0 0 1 19 15c0.28 0 0.52 0.1 0.71 0.29c0.19 0.19 0.29 0.43 0.29 0.71v2c0 0.55 -0.19 1.02 -0.59 1.41c-0.39 0.39 -0.86 0.59 -1.41 0.59Z" fill="currentColor"/>'],
+    star: [16, '<path d="M5.94 11.01L8 9.79l2.07 1.22l-0.55 -2.31l1.79 -1.53l-2.36 -0.21L8 4.76L7.05 6.97l-2.36 0.2l1.8 1.52ZM8 11.4l-2.75 1.64a0.71 0.71 0 0 1 -0.41 0.1a0.67 0.67 0 0 1 -0.36 -0.14a0.67 0.67 0 0 1 -0.23 -0.32a0.64 0.64 0 0 1 -0.02 -0.41l0.72 -3.06l-2.43 -2.06a0.6 0.6 0 0 1 -0.21 -0.35a0.83 0.83 0 0 1 0.01 -0.39a0.63 0.63 0 0 1 0.22 -0.32a0.68 0.68 0 0 1 0.39 -0.15l3.18 -0.28l1.26 -2.92a0.67 0.67 0 0 1 0.27 -0.32a0.7 0.7 0 0 1 0.73 0a0.67 0.67 0 0 1 0.27 0.32L9.89 5.68l3.18 0.27a0.64 0.64 0 0 1 0.39 0.16c0.11 0.09 0.18 0.2 0.22 0.32a0.69 0.69 0 0 1 -0.21 0.73l-2.41 2.06l0.72 3.06a0.64 0.64 0 0 1 -0.02 0.41a0.67 0.67 0 0 1 -0.23 0.32a0.67 0.67 0 0 1 -0.36 0.14a0.71 0.71 0 0 1 -0.41 -0.1Zm0 -3.34Z" fill="currentColor"/>'],
+    gridView: [20, '<path d="M4.5 9a1.42 1.42 0 0 1 -1.06 -0.45A1.45 1.45 0 0 1 3 7.5v-3c0 -0.41 0.15 -0.77 0.44 -1.06A1.45 1.45 0 0 1 4.5 3h3c0.41 0 0.77 0.15 1.06 0.44c0.29 0.29 0.44 0.65 0.44 1.06v3c0 0.4 -0.15 0.75 -0.44 1.05C8.27 8.85 7.91 9 7.5 9Zm0 8c-0.41 0 -0.77 -0.15 -1.06 -0.44A1.45 1.45 0 0 1 3 15.5v-3c0 -0.41 0.15 -0.77 0.44 -1.06A1.45 1.45 0 0 1 4.5 11h3c0.41 0 0.77 0.15 1.06 0.44c0.29 0.29 0.44 0.65 0.44 1.06v3c0 0.41 -0.15 0.77 -0.44 1.06A1.45 1.45 0 0 1 7.5 17ZM12.5 9c-0.4 0 -0.75 -0.15 -1.05 -0.45c-0.3 -0.3 -0.45 -0.65 -0.45 -1.05v-3c0 -0.41 0.15 -0.77 0.45 -1.06A1.45 1.45 0 0 1 12.5 3h3c0.41 0 0.77 0.15 1.06 0.44c0.29 0.29 0.44 0.65 0.44 1.06v3c0 0.4 -0.15 0.75 -0.44 1.05c-0.29 0.3 -0.64 0.45 -1.06 0.45Zm0 8a1.45 1.45 0 0 1 -1.05 -0.44c-0.3 -0.29 -0.45 -0.65 -0.45 -1.06v-3c0 -0.41 0.15 -0.77 0.45 -1.06A1.45 1.45 0 0 1 12.5 11h3c0.41 0 0.77 0.15 1.06 0.44c0.29 0.29 0.44 0.65 0.44 1.06v3c0 0.41 -0.15 0.77 -0.44 1.06A1.44 1.44 0 0 1 15.5 17Zm-8 -9.5h3v-3h-3Zm8 0h3v-3h-3Zm0 8h3v-3h-3Zm-8 0h3v-3h-3Zm8 -8Zm0 5Zm-5 0Zm0 -5Z" fill="currentColor"/>'],
+    chromeExtension: [20, '<path d="M4.5 17c-0.41 0 -0.77 -0.15 -1.06 -0.44A1.44 1.44 0 0 1 3 15.5v-2.89c0 -0.18 0.06 -0.34 0.17 -0.48a0.65 0.65 0 0 1 0.44 -0.25a2.28 2.28 0 0 0 1 -0.73C4.87 10.81 5 10.43 5 10c0 -0.43 -0.13 -0.81 -0.39 -1.14a2.28 2.28 0 0 0 -1 -0.73a0.64 0.64 0 0 1 -0.44 -0.25A0.78 0.78 0 0 1 3 7.38V4.5c0 -0.41 0.15 -0.77 0.44 -1.06A1.44 1.44 0 0 1 4.5 3H8c0 -0.56 0.19 -1.03 0.58 -1.42A1.93 1.93 0 0 1 10 1c0.56 0 1.03 0.19 1.42 0.58c0.39 0.39 0.58 0.86 0.58 1.42h3.5c0.41 0 0.77 0.15 1.06 0.44c0.29 0.29 0.44 0.65 0.44 1.06V8a1.94 1.94 0 0 1 1.42 0.58c0.39 0.39 0.58 0.86 0.58 1.42c0 0.56 -0.19 1.03 -0.58 1.42A1.94 1.94 0 0 1 17 12v3.5c0 0.41 -0.15 0.77 -0.44 1.06A1.44 1.44 0 0 1 15.5 17Zm0 -1.5h11v-11h-11v2.33a3.23 3.23 0 0 1 1.47 1.28C6.32 8.69 6.5 9.32 6.5 10c0 0.7 -0.18 1.33 -0.53 1.91A3.12 3.12 0 0 1 4.5 13.17ZM10 10Z" fill="currentColor"/>'],
+    delete: [20, '<path d="M6.5 17c-0.41 0 -0.77 -0.15 -1.06 -0.44A1.44 1.44 0 0 1 5 15.5v-10h-0.25c-0.21 0 -0.39 -0.07 -0.53 -0.21A0.71 0.71 0 0 1 4 4.75c0 -0.21 0.07 -0.39 0.22 -0.53A0.73 0.73 0 0 1 4.75 4H8v-0.25c0 -0.21 0.07 -0.39 0.22 -0.53A0.73 0.73 0 0 1 8.75 3h2.5c0.21 0 0.39 0.07 0.54 0.22A0.73 0.73 0 0 1 12 3.75V4h3.25c0.21 0 0.39 0.07 0.54 0.22c0.14 0.14 0.22 0.32 0.22 0.53c0 0.21 -0.07 0.39 -0.21 0.54a0.73 0.73 0 0 1 -0.53 0.22H15v9.99c0 0.42 -0.15 0.78 -0.44 1.07A1.44 1.44 0 0 1 13.5 17Zm7 -11.5h-7v10h7Zm-4.22 8.29a0.73 0.73 0 0 0 0.22 -0.53v-5.5c0 -0.21 -0.07 -0.39 -0.21 -0.53A0.71 0.71 0 0 0 8.75 7c-0.21 0 -0.39 0.07 -0.53 0.22A0.73 0.73 0 0 0 8 7.75v5.5c0 0.21 0.07 0.39 0.22 0.54c0.14 0.14 0.32 0.22 0.53 0.22c0.21 0 0.39 -0.07 0.54 -0.21Zm2.5 0A0.73 0.73 0 0 0 12 13.25v-5.5c0 -0.21 -0.07 -0.39 -0.21 -0.53A0.71 0.71 0 0 0 11.25 7c-0.21 0 -0.39 0.07 -0.53 0.22a0.73 0.73 0 0 0 -0.22 0.54v5.5c0 0.21 0.07 0.39 0.22 0.54c0.14 0.14 0.32 0.22 0.53 0.22c0.21 0 0.39 -0.07 0.54 -0.21ZM6.5 5.5v10Z" fill="currentColor"/>'],
+    zoomIn: [20, '<path d="M7.25 8.75h-0.75c-0.21 0 -0.39 -0.07 -0.53 -0.21a0.72 0.72 0 0 1 -0.22 -0.53c0 -0.21 0.07 -0.39 0.22 -0.53a0.73 0.73 0 0 1 0.54 -0.22h0.75v-0.75c0 -0.21 0.07 -0.39 0.22 -0.54a0.72 0.72 0 0 1 0.53 -0.21c0.21 0 0.39 0.07 0.53 0.22a0.73 0.73 0 0 1 0.22 0.54v0.75h0.75c0.21 0 0.39 0.07 0.54 0.22c0.14 0.14 0.22 0.32 0.22 0.53c0 0.21 -0.07 0.39 -0.21 0.53a0.73 0.73 0 0 1 -0.54 0.22h-0.75v0.75a0.73 0.73 0 0 1 -0.22 0.54a0.72 0.72 0 0 1 -0.53 0.22c-0.21 0 -0.39 -0.07 -0.53 -0.21A0.73 0.73 0 0 1 7.25 9.5ZM8 13c-1.39 0 -2.57 -0.48 -3.54 -1.46C3.48 10.57 3 9.39 3 8c0 -1.39 0.48 -2.57 1.46 -3.54C5.43 3.48 6.61 3 8 3c1.39 0 2.57 0.48 3.54 1.46C12.52 5.43 13 6.61 13 8c0 0.56 -0.09 1.09 -0.26 1.59c-0.17 0.5 -0.41 0.96 -0.72 1.37l4.46 4.46a0.71 0.71 0 0 1 0.23 0.52a0.71 0.71 0 0 1 -0.23 0.52a0.73 0.73 0 0 1 -1.06 0l-4.46 -4.44a4.99 4.99 0 0 1 -1.37 0.72A4.71 4.71 0 0 1 8 13Zm0 -1.5c0.97 0 1.8 -0.34 2.48 -1.02c0.68 -0.68 1.02 -1.51 1.02 -2.48c0 -0.97 -0.34 -1.8 -1.02 -2.48C9.8 4.84 8.97 4.5 8 4.5c-0.97 0 -1.8 0.34 -2.48 1.02C4.84 6.2 4.5 7.03 4.5 8c0 0.97 0.34 1.8 1.02 2.48c0.68 0.68 1.51 1.02 2.48 1.02Z" fill="currentColor"/>'],
+    remove: [16, '<path d="M4.42 8.69a0.67 0.67 0 0 1 -0.49 -0.2a0.66 0.66 0 0 1 -0.2 -0.49c0 -0.19 0.07 -0.36 0.2 -0.49a0.67 0.67 0 0 1 0.49 -0.2h7.16c0.19 0 0.35 0.07 0.49 0.2a0.66 0.66 0 0 1 0.2 0.49a0.68 0.68 0 0 1 -0.2 0.49a0.67 0.67 0 0 1 -0.49 0.2Z" fill="currentColor"/>'],
+    add: [16, '<path d="M7.31 8.69H4.56a0.67 0.67 0 0 1 -0.49 -0.2a0.66 0.66 0 0 1 -0.2 -0.49a0.67 0.67 0 0 1 0.2 -0.49a0.66 0.66 0 0 1 0.49 -0.2h2.75V4.56c0 -0.19 0.07 -0.36 0.2 -0.49a0.66 0.66 0 0 1 0.49 -0.2a0.67 0.67 0 0 1 0.49 0.2a0.66 0.66 0 0 1 0.2 0.49v2.75h2.75c0.19 0 0.36 0.07 0.49 0.2a0.66 0.66 0 0 1 0.2 0.49a0.67 0.67 0 0 1 -0.2 0.49a0.66 0.66 0 0 1 -0.49 0.2H8.69v2.75a0.67 0.67 0 0 1 -0.2 0.49a0.66 0.66 0 0 1 -0.49 0.2a0.67 0.67 0 0 1 -0.49 -0.2a0.66 0.66 0 0 1 -0.2 -0.49Z" fill="currentColor"/>'],
+    fullscreen: [16, '<path d="M3.65 12.35h1.36c0.2 0 0.36 0.07 0.49 0.2c0.13 0.13 0.2 0.3 0.2 0.49c0 0.2 -0.07 0.36 -0.2 0.49a0.66 0.66 0 0 1 -0.49 0.2H2.96a0.67 0.67 0 0 1 -0.49 -0.2a0.67 0.67 0 0 1 -0.2 -0.49v-2.06c0 -0.19 0.07 -0.36 0.2 -0.49a0.67 0.67 0 0 1 0.49 -0.2c0.19 0 0.36 0.07 0.49 0.2a0.66 0.66 0 0 1 0.2 0.49Zm8.7 0v-1.36c0 -0.19 0.07 -0.36 0.2 -0.49a0.67 0.67 0 0 1 0.49 -0.2c0.2 0 0.36 0.07 0.49 0.2a0.66 0.66 0 0 1 0.2 0.49v2.06c0 0.2 -0.07 0.36 -0.2 0.49a0.67 0.67 0 0 1 -0.49 0.2h-2.05a0.67 0.67 0 0 1 -0.49 -0.2a0.67 0.67 0 0 1 -0.2 -0.49c0 -0.19 0.07 -0.36 0.2 -0.49a0.66 0.66 0 0 1 0.49 -0.2ZM3.65 3.65v1.36c0 0.2 -0.07 0.36 -0.2 0.49a0.67 0.67 0 0 1 -0.49 0.2a0.67 0.67 0 0 1 -0.49 -0.2a0.66 0.66 0 0 1 -0.2 -0.49V2.96c0 -0.19 0.07 -0.36 0.2 -0.49a0.67 0.67 0 0 1 0.49 -0.2h2.06c0.2 0 0.36 0.07 0.49 0.2c0.13 0.13 0.2 0.3 0.2 0.49a0.68 0.68 0 0 1 -0.2 0.49a0.66 0.66 0 0 1 -0.49 0.2Zm8.7 0h-1.36a0.67 0.67 0 0 1 -0.49 -0.2a0.67 0.67 0 0 1 -0.2 -0.49c0 -0.19 0.07 -0.36 0.2 -0.49a0.66 0.66 0 0 1 0.49 -0.2h2.05c0.2 0 0.36 0.07 0.49 0.2c0.13 0.13 0.2 0.3 0.2 0.49v2.05c0 0.2 -0.07 0.36 -0.2 0.49a0.67 0.67 0 0 1 -0.49 0.2a0.68 0.68 0 0 1 -0.49 -0.2a0.66 0.66 0 0 1 -0.2 -0.49Z" fill="currentColor"/>'],
+    print: [16, '<path d="M5.25 13.81a1.33 1.33 0 0 1 -0.98 -0.41a1.33 1.33 0 0 1 -0.41 -0.98v-1.11H2.85c-0.38 0 -0.71 -0.14 -0.98 -0.41a1.33 1.33 0 0 1 -0.4 -0.98V7.2c0 -0.48 0.17 -0.89 0.5 -1.23c0.33 -0.34 0.74 -0.51 1.22 -0.51h9.63c0.48 0 0.89 0.17 1.22 0.51c0.33 0.34 0.5 0.75 0.5 1.23v2.73c0 0.38 -0.13 0.71 -0.4 0.98c-0.27 0.27 -0.6 0.41 -0.98 0.41H12.14v1.11c0 0.38 -0.14 0.71 -0.41 0.98c-0.27 0.27 -0.6 0.41 -0.98 0.41ZM2.85 9.93h1.25a1.05 1.05 0 0 1 0.38 -0.68c0.22 -0.19 0.47 -0.28 0.76 -0.28h5.51c0.29 0 0.54 0.09 0.76 0.28c0.22 0.19 0.35 0.41 0.38 0.68h1.27v-2.5a0.53 0.53 0 0 0 -0.18 -0.41a0.61 0.61 0 0 0 -0.42 -0.17H3.42c-0.16 0 -0.3 0.06 -0.41 0.17a0.58 0.58 0 0 0 -0.16 0.42Zm7.91 -4.46V3.65H5.25v1.82H3.86V3.65c0 -0.39 0.14 -0.71 0.41 -0.98c0.27 -0.27 0.59 -0.4 0.98 -0.4h5.51c0.38 0 0.71 0.13 0.98 0.4c0.27 0.27 0.41 0.6 0.41 0.98v1.82Zm0.95 3.11a0.65 0.65 0 0 0 0.66 -0.66a0.66 0.66 0 0 0 -0.19 -0.47a0.63 0.63 0 0 0 -0.47 -0.19a0.67 0.67 0 0 0 -0.47 0.19a0.64 0.64 0 0 0 -0.19 0.47a0.66 0.66 0 0 0 0.66 0.66Zm-0.95 3.88v-2.1H5.25v2.09ZM2.85 6.85h10.32Z" fill="currentColor"/>'],
+    findInPage: [16, '<path d="M4.45 14.54c-0.38 0 -0.71 -0.13 -0.98 -0.4a1.34 1.34 0 0 1 -0.4 -0.98V2.85c0 -0.38 0.13 -0.71 0.4 -0.98c0.27 -0.27 0.6 -0.4 0.98 -0.4H9.07c0.19 0 0.36 0.04 0.53 0.1c0.16 0.07 0.32 0.17 0.45 0.31l2.49 2.47a1.34 1.34 0 0 1 0.39 0.97v7.63c0 0.3 -0.14 0.52 -0.42 0.64c-0.28 0.12 -0.53 0.07 -0.75 -0.15L9.25 10.92c-0.17 0.11 -0.36 0.2 -0.57 0.25c-0.21 0.05 -0.44 0.07 -0.68 0.07a2.38 2.38 0 0 1 -1.75 -0.72a2.39 2.39 0 0 1 -0.72 -1.75c0 -0.69 0.24 -1.27 0.72 -1.75A2.39 2.39 0 0 1 8 6.3c0.69 0 1.27 0.24 1.75 0.72c0.48 0.48 0.72 1.06 0.72 1.75c0 0.25 -0.03 0.47 -0.09 0.69c-0.06 0.22 -0.14 0.41 -0.25 0.57l1.41 1.4V5.3L9.1 2.85H4.45v10.3h4.96c0.22 0 0.38 0.07 0.5 0.22c0.12 0.14 0.18 0.31 0.18 0.48a0.72 0.72 0 0 1 -0.17 0.47c-0.11 0.15 -0.29 0.22 -0.52 0.22Zm4.39 -5.01c0.21 -0.26 0.32 -0.57 0.32 -0.92a0.87 0.87 0 0 0 -0.34 -0.71A1.25 1.25 0 0 0 8 7.61c-0.31 0 -0.58 0.09 -0.81 0.28a0.87 0.87 0 0 0 -0.34 0.71c0 0.36 0.11 0.67 0.32 0.93c0.21 0.26 0.49 0.39 0.84 0.39c0.35 0 0.63 -0.13 0.84 -0.39ZM8 8.6Zm0 0Z" fill="currentColor"/>'],
+    fileSave: [24, '<path d="m17 17.2l-0.9 -0.9a0.95 0.95 0 0 0 -0.7 -0.28a0.94 0.94 0 0 0 -0.97 0.98c0 0.28 0.09 0.52 0.27 0.7l2.6 2.6a0.96 0.96 0 0 0 1.4 0l2.6 -2.6a0.94 0.94 0 0 0 0.27 -0.7a0.94 0.94 0 0 0 -0.97 -0.98a0.95 0.95 0 0 0 -0.7 0.28l-0.9 0.9v-3.18a0.97 0.97 0 0 0 -0.29 -0.71a0.96 0.96 0 0 0 -0.71 -0.29a0.96 0.96 0 0 0 -0.71 0.29a0.97 0.97 0 0 0 -0.29 0.71ZM15 22h6c0.28 0 0.52 0.1 0.71 0.29c0.19 0.19 0.29 0.43 0.29 0.71c0 0.28 -0.1 0.52 -0.29 0.71A0.96 0.96 0 0 1 21 24h-6a0.96 0.96 0 0 1 -0.71 -0.29A0.96 0.96 0 0 1 14 23c0 -0.28 0.1 -0.52 0.29 -0.71A0.96 0.96 0 0 1 15 22Zm-9 -2c-0.55 0 -1.02 -0.19 -1.41 -0.59A1.94 1.94 0 0 1 4 18V4c0 -0.55 0.2 -1.02 0.59 -1.41C4.98 2.2 5.45 2 6 2h6.18a1.96 1.96 0 0 1 1.4 0.57l4.85 4.85A1.96 1.96 0 0 1 19 8.82v1.2a0.97 0.97 0 0 1 -0.29 0.71a0.96 0.96 0 0 1 -0.71 0.28a0.96 0.96 0 0 1 -0.71 -0.28a0.97 0.97 0 0 1 -0.29 -0.71V9h-3.5c-0.42 0 -0.77 -0.14 -1.06 -0.44A1.44 1.44 0 0 1 12 7.5V4H6v14h5c0.28 0 0.52 0.1 0.71 0.29c0.19 0.19 0.29 0.43 0.29 0.71c0 0.28 -0.1 0.52 -0.29 0.71A0.96 0.96 0 0 1 11 20Zm0 -2V4Z" fill="currentColor"/>'],
+    homeRepairService: [16, '<path d="M8 9.23Zm-5.73 3.01V6.91c0 -0.38 0.13 -0.71 0.4 -0.98a1.35 1.35 0 0 1 0.98 -0.4h1.42V4.45c0 -0.39 0.13 -0.71 0.4 -0.98c0.27 -0.27 0.6 -0.4 0.98 -0.4h3.1c0.38 0 0.71 0.13 0.98 0.4c0.27 0.27 0.4 0.6 0.4 0.98v1.08h1.42c0.38 0 0.71 0.14 0.98 0.41c0.27 0.27 0.4 0.59 0.4 0.98v5.33a0.68 0.68 0 0 1 -0.69 0.7H2.96a0.67 0.67 0 0 1 -0.49 -0.2a0.67 0.67 0 0 1 -0.2 -0.49ZM6.15 9.91a0.59 0.59 0 0 1 -0.17 0.43a0.57 0.57 0 0 1 -0.42 0.18H5.37a0.58 0.58 0 0 1 -0.6 -0.6H3.65v1.64h8.7V9.91H11.23a0.58 0.58 0 0 1 -0.17 0.43a0.57 0.57 0 0 1 -0.42 0.17h-0.18a0.59 0.59 0 0 1 -0.6 -0.6Zm-2.5 -3v1.64H4.77c0 -0.17 0.05 -0.31 0.17 -0.42a0.56 0.56 0 0 1 0.42 -0.17h0.18c0.17 0 0.31 0.06 0.43 0.17a0.57 0.57 0 0 1 0.18 0.43h3.7a0.58 0.58 0 0 1 0.17 -0.42a0.57 0.57 0 0 1 0.43 -0.18h0.18c0.17 0 0.31 0.06 0.43 0.17a0.57 0.57 0 0 1 0.17 0.43h1.13V6.91ZM6.45 5.53h3.1V4.45H6.45Z" fill="currentColor"/>'],
+    info: [16, '<path d="M8.47 11.07a0.65 0.65 0 0 0 0.19 -0.47V7.86a0.62 0.62 0 0 0 -0.19 -0.47a0.62 0.62 0 0 0 -0.46 -0.19a0.65 0.65 0 0 0 -0.47 0.19a0.64 0.64 0 0 0 -0.19 0.47v2.74a0.63 0.63 0 0 0 0.19 0.47a0.64 0.64 0 0 0 0.47 0.19a0.66 0.66 0 0 0 0.47 -0.19Zm0.01 -5.18a0.66 0.66 0 0 0 0.2 -0.48a0.67 0.67 0 0 0 -0.2 -0.48a0.64 0.64 0 0 0 -0.48 -0.2a0.66 0.66 0 0 0 -0.48 0.2a0.65 0.65 0 0 0 -0.2 0.48a0.67 0.67 0 0 0 0.68 0.68a0.67 0.67 0 0 0 0.48 -0.19Zm-0.48 8.65c-0.9 0 -1.75 -0.17 -2.54 -0.51a6.52 6.52 0 0 1 -2.08 -1.4a6.52 6.52 0 0 1 -1.4 -2.08a6.33 6.33 0 0 1 -0.51 -2.55c0 -0.91 0.17 -1.75 0.51 -2.54A6.53 6.53 0 0 1 3.38 3.38A6.52 6.52 0 0 1 5.46 1.98a6.33 6.33 0 0 1 2.55 -0.51c0.91 0 1.75 0.17 2.54 0.51c0.79 0.34 1.48 0.8 2.07 1.4a6.5 6.5 0 0 1 1.4 2.08a6.29 6.29 0 0 1 0.51 2.54c0 0.9 -0.17 1.75 -0.51 2.54a6.52 6.52 0 0 1 -1.4 2.08a6.5 6.5 0 0 1 -2.08 1.4a6.29 6.29 0 0 1 -2.54 0.51ZM8 13.15c1.43 0 2.65 -0.5 3.65 -1.5c1 -1 1.5 -2.22 1.5 -3.65c0 -1.43 -0.5 -2.65 -1.5 -3.65S9.43 2.85 8 2.85c-1.43 0 -2.65 0.5 -3.65 1.5S2.85 6.57 2.85 8c0 1.43 0.5 2.65 1.5 3.65c1 1 2.22 1.5 3.65 1.5ZM8 8Z" fill="currentColor"/>'],
+    edit: [24, '<path d="M5 19h1.43l9.77 -9.77L14.77 7.8L5 17.57Zm-1 2a0.96 0.96 0 0 1 -0.71 -0.29A0.96 0.96 0 0 1 3 20v-2.43a1.96 1.96 0 0 1 0.57 -1.4L16.2 3.57c0.2 -0.18 0.42 -0.32 0.66 -0.43A2.02 2.02 0 0 1 17.63 3c0.27 0 0.52 0.05 0.77 0.15c0.25 0.1 0.47 0.25 0.65 0.45L20.43 5c0.2 0.18 0.34 0.4 0.44 0.65a2.18 2.18 0 0 1 0 1.52c-0.09 0.24 -0.24 0.46 -0.44 0.66L7.82 20.43A1.96 1.96 0 0 1 6.43 21ZM19 6.4L17.6 5Zm-3.52 2.13l-0.7 -0.72L16.2 9.23Z" fill="currentColor"/>'],
+    settings: [16, '<path d="M7.26 14.54a0.78 0.78 0 0 1 -0.52 -0.18a0.75 0.75 0 0 1 -0.26 -0.46l-0.25 -1.3c-0.23 -0.09 -0.46 -0.2 -0.68 -0.32a3.78 3.78 0 0 1 -0.62 -0.43l-1.25 0.43a0.84 0.84 0 0 1 -0.54 -0.01a0.73 0.73 0 0 1 -0.42 -0.35l-0.74 -1.3a0.76 0.76 0 0 1 -0.09 -0.53a0.8 0.8 0 0 1 0.27 -0.46l0.98 -0.87a6.3 6.3 0 0 1 -0.05 -0.37A4.13 4.13 0 0 1 3.06 8c0 -0.13 0.01 -0.26 0.02 -0.39c0.01 -0.12 0.03 -0.24 0.05 -0.37l-0.98 -0.86a0.76 0.76 0 0 1 -0.27 -0.46a0.77 0.77 0 0 1 0.09 -0.53l0.74 -1.3a0.75 0.75 0 0 1 0.42 -0.35a0.84 0.84 0 0 1 0.54 -0.01l1.26 0.43c0.2 -0.16 0.4 -0.3 0.62 -0.43c0.22 -0.12 0.45 -0.23 0.68 -0.32l0.25 -1.31a0.75 0.75 0 0 1 0.27 -0.47a0.78 0.78 0 0 1 0.52 -0.18h1.48c0.2 0 0.38 0.06 0.52 0.18c0.14 0.12 0.23 0.27 0.27 0.47l0.25 1.31c0.24 0.09 0.46 0.2 0.68 0.32c0.22 0.12 0.43 0.26 0.63 0.43l1.25 -0.43a0.84 0.84 0 0 1 0.54 0.01c0.19 0.07 0.33 0.18 0.42 0.35l0.74 1.3a0.77 0.77 0 0 1 0.09 0.53a0.76 0.76 0 0 1 -0.27 0.47l-0.98 0.86a4.15 4.15 0 0 1 0.06 0.75a4.15 4.15 0 0 1 -0.06 0.75l0.98 0.86a0.76 0.76 0 0 1 0.27 0.47a0.77 0.77 0 0 1 -0.09 0.53l-0.74 1.31a0.75 0.75 0 0 1 -0.42 0.35a0.84 0.84 0 0 1 -0.54 0.01l-1.26 -0.43a4.07 4.07 0 0 1 -0.62 0.43a5.2 5.2 0 0 1 -0.68 0.32l-0.25 1.31a0.75 0.75 0 0 1 -0.26 0.46a0.78 0.78 0 0 1 -0.52 0.18Zm0.48 -1.38h0.51l0.32 -1.64a3.73 3.73 0 0 0 1.2 -0.44a3.28 3.28 0 0 0 0.96 -0.82l1.59 0.53l0.25 -0.43l-1.25 -1.11c0.07 -0.19 0.12 -0.39 0.16 -0.6c0.04 -0.21 0.06 -0.42 0.06 -0.65c0 -0.23 -0.02 -0.44 -0.06 -0.65c-0.04 -0.21 -0.09 -0.41 -0.16 -0.61l1.26 -1.11l-0.26 -0.42l-1.59 0.53a3.4 3.4 0 0 0 -0.96 -0.82a3.72 3.72 0 0 0 -1.2 -0.44l-0.32 -1.64h-0.52L7.43 4.48a3.76 3.76 0 0 0 -1.21 0.44a3.42 3.42 0 0 0 -0.96 0.82l-1.59 -0.53l-0.26 0.43l1.25 1.11a4.45 4.45 0 0 0 -0.16 0.61c-0.04 0.21 -0.06 0.43 -0.06 0.65c0 0.23 0.02 0.44 0.06 0.65c0.04 0.21 0.09 0.41 0.16 0.61l-1.25 1.1l0.26 0.43l1.59 -0.53c0.27 0.33 0.59 0.6 0.97 0.81c0.38 0.22 0.78 0.36 1.2 0.44Zm0.25 -2.75a2.3 2.3 0 0 0 1.7 -0.7A2.3 2.3 0 0 0 10.39 8a2.3 2.3 0 0 0 -0.7 -1.7a2.3 2.3 0 0 0 -1.7 -0.7c-0.66 0 -1.23 0.23 -1.7 0.7A2.3 2.3 0 0 0 5.59 8a2.3 2.3 0 0 0 0.7 1.7c0.47 0.47 1.03 0.7 1.7 0.7ZM8 8Z" fill="currentColor"/>'],
+    chevronRight: [16, '<path d="M8.57 8L5.9 5.33a0.68 0.68 0 0 1 0 -0.98a0.67 0.67 0 0 1 0.98 0l3.16 3.16a0.67 0.67 0 0 1 0.2 0.48a0.67 0.67 0 0 1 -0.2 0.48l-3.16 3.16c-0.14 0.14 -0.3 0.21 -0.48 0.2a0.71 0.71 0 0 1 -0.48 -0.22a0.67 0.67 0 0 1 0 -0.98Z" fill="currentColor"/>'],
+    chevronDown: [16, '<path d="M8 10.24a0.67 0.67 0 0 1 -0.48 -0.2L4.36 6.88a0.67 0.67 0 0 1 0 -0.98a0.68 0.68 0 0 1 0.98 0L8 8.57l2.67 -2.67a0.68 0.68 0 0 1 0.98 0a0.67 0.67 0 0 1 0 0.98l-3.16 3.16a0.67 0.67 0 0 1 -0.49 0.2Z" fill="currentColor"/>'],
+    moreHoriz: [16, '<path d="M4 9.25a1.25 1.25 0 1 1 0-2.5 1.25 1.25 0 0 1 0 2.5Zm4 0a1.25 1.25 0 1 1 0-2.5 1.25 1.25 0 0 1 0 2.5Zm4 0a1.25 1.25 0 1 1 0-2.5 1.25 1.25 0 0 1 0 2.5Z" fill="currentColor"/>'],
+    toolbar: [16, '<path d="M3.57 13.73c-0.38 0 -0.69 -0.12 -0.93 -0.37c-0.25 -0.25 -0.37 -0.56 -0.37 -0.93V3.57c0 -0.39 0.12 -0.7 0.37 -0.94c0.25 -0.24 0.55 -0.36 0.93 -0.36h8.87c0.39 0 0.7 0.12 0.94 0.36c0.24 0.24 0.36 0.56 0.36 0.94v8.87c0 0.38 -0.12 0.69 -0.36 0.93c-0.24 0.25 -0.56 0.37 -0.94 0.37Zm0.08 -8.56h8.7V3.65H3.65Zm8.7 1.38H3.65v5.79h8.7ZM3.65 5.18v1.38Zm0 0V3.65Zm0 1.38v5.79Z" fill="currentColor"/>'],
+    hotelClass: [20, '<path d="m13.75 11.81l3.04 -2.61l0.41 0.04c0.21 0.03 0.38 0.12 0.5 0.27a0.73 0.73 0 0 1 0.19 0.48a0.92 0.92 0 0 1 -0.05 0.31a0.57 0.57 0 0 1 -0.2 0.25l-2.23 1.89l0.66 2.81a0.18 0.18 0 0 1 0.02 0.09v0.08c0 0.21 -0.08 0.39 -0.23 0.53a0.74 0.74 0 0 1 -0.53 0.21a0.84 0.84 0 0 1 -0.18 -0.02a0.66 0.66 0 0 1 -0.19 -0.09l-0.25 -0.14Zm-1.81 -5.52l-0.89 -2.06l0.27 -0.62a0.74 0.74 0 0 1 0.3 -0.34a0.73 0.73 0 0 1 0.39 -0.12c0.13 0 0.27 0.04 0.39 0.12a0.74 0.74 0 0 1 0.3 0.34l1.23 2.85Zm-5.6 7.6l2.68 -1.58l2.68 1.58l-0.71 -3l2.31 -1.98l-3.06 -0.27L9 5.79L7.78 8.64l-3.07 0.28l2.34 1.98ZM4.48 15.27l0.9 -3.81l-3.02 -2.56a0.49 0.49 0 0 1 -0.2 -0.25a0.99 0.99 0 0 1 -0.05 -0.3c0 -0.18 0.06 -0.35 0.19 -0.5a0.77 0.77 0 0 1 0.5 -0.26L6.75 7.23l1.56 -3.62a0.75 0.75 0 0 1 0.29 -0.34a0.73 0.73 0 0 1 0.79 0a0.75 0.75 0 0 1 0.29 0.34L11.25 7.25l3.96 0.33c0.21 0.03 0.38 0.12 0.5 0.27a0.74 0.74 0 0 1 0.13 0.8a0.55 0.55 0 0 1 -0.21 0.25l-3 2.56l0.9 3.82c0.02 0.04 0.02 0.1 0.02 0.18c0 0.22 -0.08 0.39 -0.23 0.54a0.73 0.73 0 0 1 -0.52 0.22c-0.02 0 -0.14 -0.04 -0.37 -0.1L9 14.06l-3.42 2.04a0.83 0.83 0 0 1 -0.19 0.08a0.65 0.65 0 0 1 -0.18 0.02a0.75 0.75 0 0 1 -0.6 -0.28c-0.16 -0.18 -0.2 -0.4 -0.13 -0.66Zm4.52 -5Z" fill="currentColor"/>'],
+    bookmarkManager: [20, '<path d="M3.5 14.5v-9Zm0 1.5a1.45 1.45 0 0 1 -1.05 -0.44C2.15 15.27 2 14.91 2 14.5V5.5c0 -0.41 0.15 -0.77 0.44 -1.06A1.44 1.44 0 0 1 3.5 4h3.87c0.2 0 0.39 0.04 0.57 0.11c0.18 0.07 0.35 0.18 0.5 0.33L10 6h6.5c0.41 0 0.77 0.15 1.06 0.44c0.29 0.29 0.44 0.65 0.44 1.06v1.25c0 0.21 -0.07 0.39 -0.21 0.54a0.71 0.71 0 0 1 -0.53 0.22c-0.21 0 -0.39 -0.07 -0.53 -0.21a0.73 0.73 0 0 1 -0.22 -0.53V7.5H9.38l-2 -2H3.5v9h6.25c0.21 0 0.39 0.07 0.54 0.22c0.14 0.14 0.22 0.32 0.22 0.53c0 0.21 -0.07 0.39 -0.21 0.54A0.73 0.73 0 0 1 9.75 16Zm8.5 1.25v-1.3c0 -0.11 0.02 -0.2 0.06 -0.29a0.8 0.8 0 0 1 0.17 -0.24l4.14 -4.12a0.84 0.84 0 0 1 0.34 -0.22c0.13 -0.05 0.25 -0.07 0.37 -0.07a1 1 0 0 1 0.72 0.29l0.91 0.94c0.09 0.1 0.16 0.21 0.22 0.34a0.96 0.96 0 0 1 0.01 0.74a0.81 0.81 0 0 1 -0.22 0.34l-4.12 4.13a0.8 0.8 0 0 1 -0.24 0.17a0.67 0.67 0 0 1 -0.29 0.06H12.75c-0.21 0 -0.39 -0.07 -0.53 -0.21A0.73 0.73 0 0 1 12 17.25Zm6 -4.31L17.06 12ZM13 17h0.94l2.39 -2.39l-0.46 -0.48l-0.46 -0.46L13 16.06Zm2.88 -2.87l-0.46 -0.46l0.91 0.94Z" fill="currentColor"/>'],
+    menuBook: [20, '<path d="M5.33 14c0.69 0 1.36 0.08 2 0.23c0.65 0.15 1.29 0.37 1.91 0.65V5.42a7.33 7.33 0 0 0 -1.86 -0.7a8.98 8.98 0 0 0 -3.47 -0.09a4.94 4.94 0 0 0 -1.42 0.46V14.5a5.21 5.21 0 0 1 1.39 -0.39c0.48 -0.07 0.96 -0.1 1.45 -0.1Zm5.42 0.88a10.71 10.71 0 0 1 1.91 -0.64a8.73 8.73 0 0 1 2 -0.23c0.48 0 0.97 0.04 1.45 0.11c0.48 0.07 0.94 0.2 1.39 0.4V5.08c-0.48 -0.18 -0.99 -0.32 -1.51 -0.43a7.87 7.87 0 0 0 -1.57 -0.16c-0.64 0 -1.27 0.08 -1.87 0.24c-0.61 0.16 -1.21 0.39 -1.79 0.68ZM9.51 16.73a12.41 12.41 0 0 0 -0.45 -0.25a7.42 7.42 0 0 0 -1.75 -0.73a7.02 7.02 0 0 0 -1.87 -0.25c-0.45 0 -0.89 0.03 -1.34 0.08a4.79 4.79 0 0 0 -1.3 0.36c-0.43 0.2 -0.84 0.22 -1.22 0.08c-0.38 -0.15 -0.57 -0.41 -0.57 -0.78V4.75c0 -0.19 0.06 -0.37 0.17 -0.53c0.11 -0.16 0.25 -0.29 0.41 -0.39a5.63 5.63 0 0 1 1.84 -0.66C4.07 3.06 4.73 3 5.4 3c0.81 0 1.57 0.08 2.3 0.25A9.82 9.82 0 0 1 10 4.13a9.82 9.82 0 0 1 2.3 -0.87c0.73 -0.17 1.5 -0.25 2.31 -0.25c0.62 0 1.22 0.05 1.82 0.16c0.59 0.11 1.16 0.28 1.7 0.53c0.23 0.11 0.45 0.25 0.63 0.43c0.18 0.18 0.27 0.39 0.27 0.64v10.48c0 0.33 -0.16 0.57 -0.49 0.73c-0.33 0.15 -0.68 0.16 -1.05 0.02a6.69 6.69 0 0 0 -1.49 -0.37a11.08 11.08 0 0 0 -1.53 -0.1c-0.62 0 -1.23 0.08 -1.82 0.24a6.05 6.05 0 0 0 -1.68 0.74a4.5 4.5 0 0 1 -0.46 0.26c-0.15 0.08 -0.32 0.12 -0.5 0.12a0.98 0.98 0 0 1 -0.49 -0.12ZM5.88 9.77Zm5.88 -2.75c0 -0.19 0.06 -0.37 0.18 -0.52a0.81 0.81 0 0 1 0.47 -0.29c0.35 -0.07 0.69 -0.12 1.03 -0.16a8.4 8.4 0 0 1 1.78 -0.03c0.25 0.02 0.49 0.05 0.74 0.09c0.17 0.03 0.3 0.11 0.41 0.24a0.7 0.7 0 0 1 0.16 0.45c0 0.23 -0.08 0.43 -0.25 0.58a0.7 0.7 0 0 1 -0.6 0.18c-0.19 -0.02 -0.39 -0.04 -0.58 -0.07a5.77 5.77 0 0 0 -0.59 -0.03c-0.32 0 -0.63 0.02 -0.93 0.06c-0.3 0.04 -0.6 0.09 -0.9 0.17a0.65 0.65 0 0 1 -0.63 -0.1a0.67 0.67 0 0 1 -0.27 -0.56Zm0.04 4.9c0 -0.19 0.06 -0.37 0.18 -0.52a0.76 0.76 0 0 1 0.47 -0.29c0.35 -0.07 0.69 -0.12 1.03 -0.17a8.4 8.4 0 0 1 1.78 -0.03c0.25 0.02 0.49 0.06 0.73 0.09c0.17 0.03 0.3 0.11 0.41 0.24a0.77 0.77 0 0 1 -0.09 1.03a0.72 0.72 0 0 1 -0.6 0.18c-0.2 -0.02 -0.39 -0.05 -0.58 -0.07a4.82 4.82 0 0 0 -0.59 -0.03c-0.32 0 -0.63 0.02 -0.93 0.05a6.23 6.23 0 0 0 -0.9 0.18a0.68 0.68 0 0 1 -0.9 -0.66Zm0 -2.44c0 -0.19 0.06 -0.37 0.18 -0.52a0.76 0.76 0 0 1 0.47 -0.29c0.35 -0.07 0.69 -0.12 1.03 -0.17a8.4 8.4 0 0 1 1.78 -0.03c0.25 0.02 0.49 0.05 0.73 0.09c0.17 0.03 0.3 0.11 0.41 0.24a0.77 0.77 0 0 1 -0.09 1.03a0.72 0.72 0 0 1 -0.6 0.18c-0.2 -0.02 -0.39 -0.05 -0.58 -0.07a4.82 4.82 0 0 0 -0.59 -0.03c-0.32 0 -0.63 0.02 -0.93 0.05a6.23 6.23 0 0 0 -0.9 0.18a0.68 0.68 0 0 1 -0.9 -0.66Z" fill="currentColor"/>'],
+    contentCopy: [24, '<path d="M9 18c-0.55 0 -1.02 -0.19 -1.41 -0.59A1.94 1.94 0 0 1 7 16V4c0 -0.55 0.2 -1.02 0.59 -1.41C7.98 2.2 8.45 2 9 2h9c0.55 0 1.02 0.2 1.41 0.59c0.39 0.39 0.59 0.86 0.59 1.41v12c0 0.55 -0.19 1.02 -0.59 1.41c-0.39 0.39 -0.86 0.59 -1.41 0.59Zm0 -2h9V4H9Zm-4 6c-0.55 0 -1.02 -0.19 -1.41 -0.59A1.94 1.94 0 0 1 3 20V7c0 -0.28 0.1 -0.52 0.29 -0.71A0.96 0.96 0 0 1 4 6c0.28 0 0.52 0.1 0.71 0.29c0.19 0.19 0.29 0.43 0.29 0.71v13h10c0.28 0 0.52 0.1 0.71 0.29c0.19 0.19 0.29 0.43 0.29 0.71c0 0.28 -0.1 0.52 -0.29 0.71A0.96 0.96 0 0 1 15 22Zm4 -6V4Z" fill="currentColor"/>'],
+    link: [20, '<path d="M6 14c-1.1 0 -2.05 -0.39 -2.83 -1.17C2.39 12.05 2 11.1 2 10c0 -1.11 0.39 -2.05 1.17 -2.83C3.95 6.39 4.89 6 6 6h2.25c0.21 0 0.39 0.07 0.54 0.22c0.14 0.14 0.22 0.32 0.22 0.53c0 0.21 -0.07 0.39 -0.21 0.54a0.73 0.73 0 0 1 -0.53 0.22H6c-0.69 0 -1.28 0.24 -1.77 0.73A2.4 2.4 0 0 0 3.5 10c0 0.7 0.24 1.29 0.73 1.77c0.49 0.49 1.08 0.73 1.77 0.73h2.25c0.21 0 0.39 0.07 0.54 0.22c0.14 0.14 0.22 0.32 0.22 0.53c0 0.21 -0.07 0.39 -0.21 0.54A0.73 0.73 0 0 1 8.25 14Zm1.75 -3.25c-0.21 0 -0.39 -0.07 -0.53 -0.21A0.72 0.72 0 0 1 7 10c0 -0.21 0.07 -0.39 0.22 -0.53a0.73 0.73 0 0 1 0.54 -0.22h4.5c0.21 0 0.39 0.07 0.54 0.22c0.14 0.14 0.22 0.32 0.22 0.53c0 0.21 -0.07 0.39 -0.21 0.54a0.73 0.73 0 0 1 -0.53 0.22ZM11.75 14c-0.21 0 -0.39 -0.07 -0.53 -0.21a0.71 0.71 0 0 1 -0.21 -0.53c0 -0.21 0.07 -0.39 0.22 -0.53a0.73 0.73 0 0 1 0.54 -0.22H14c0.7 0 1.29 -0.24 1.77 -0.73c0.49 -0.48 0.73 -1.07 0.73 -1.77c0 -0.69 -0.24 -1.28 -0.73 -1.77A2.4 2.4 0 0 0 14 7.5h-2.25c-0.21 0 -0.39 -0.07 -0.53 -0.21A0.72 0.72 0 0 1 11 6.75c0 -0.21 0.07 -0.39 0.22 -0.53A0.73 0.73 0 0 1 11.75 6H14c1.11 0 2.05 0.39 2.83 1.17C17.61 7.95 18 8.9 18 10c0 1.11 -0.39 2.05 -1.17 2.83C16.05 13.61 15.11 14 14 14Z" fill="currentColor"/>'],
+    qrCode: [20, '<path d="M3 8.25V3.75c0 -0.21 0.07 -0.39 0.22 -0.53A0.73 0.73 0 0 1 3.75 3h4.5c0.21 0 0.39 0.07 0.54 0.22c0.14 0.14 0.22 0.32 0.22 0.54v4.5c0 0.21 -0.07 0.39 -0.21 0.54A0.73 0.73 0 0 1 8.25 9H3.75c-0.21 0 -0.39 -0.07 -0.53 -0.21A0.73 0.73 0 0 1 3 8.25Zm1.5 -0.75h3v-3h-3ZM3 16.25v-4.5c0 -0.21 0.07 -0.39 0.22 -0.53A0.73 0.73 0 0 1 3.75 11h4.5c0.21 0 0.39 0.07 0.54 0.22c0.14 0.14 0.22 0.32 0.22 0.54v4.5c0 0.21 -0.07 0.39 -0.21 0.54A0.73 0.73 0 0 1 8.25 17H3.75c-0.21 0 -0.39 -0.07 -0.53 -0.21A0.73 0.73 0 0 1 3 16.25Zm1.5 -0.75h3v-3h-3ZM11 8.25V3.75c0 -0.21 0.07 -0.39 0.22 -0.53A0.73 0.73 0 0 1 11.75 3h4.5c0.21 0 0.39 0.07 0.54 0.22c0.14 0.14 0.22 0.32 0.22 0.54v4.5c0 0.21 -0.07 0.39 -0.21 0.54A0.73 0.73 0 0 1 16.25 9h-4.5c-0.21 0 -0.39 -0.07 -0.53 -0.21A0.73 0.73 0 0 1 11 8.25Zm1.5 -0.75h3v-3h-3Zm3 9.5v-1.5H17V17ZM11 12.5V11h1.5v1.5Zm1.5 1.5v-1.5H14V14ZM11 15.5V14h1.5v1.5Zm1.5 1.5v-1.5H14V17Zm1.5 -1.5V14h1.5v1.5Zm0 -3V11h1.5v1.5Zm1.5 1.5v-1.5H17V14Z" fill="currentColor"/>'],
+    webAsset: [16, '<path d="M2.85 12.93c-0.38 0 -0.71 -0.13 -0.98 -0.4a1.34 1.34 0 0 1 -0.4 -0.98V4.44c0 -0.38 0.13 -0.71 0.4 -0.98c0.27 -0.27 0.6 -0.4 0.98 -0.4h10.31c0.38 0 0.71 0.13 0.98 0.4c0.27 0.27 0.4 0.6 0.4 0.98v7.11c0 0.38 -0.13 0.71 -0.4 0.98c-0.27 0.27 -0.6 0.4 -0.98 0.4Zm0 -1.38h10.3V5.73H2.85Z" fill="currentColor"/>'],
+    tableChart: [16, '<path d="M12.35 13.73H3.65c-0.37 0 -0.7 -0.14 -0.97 -0.41a1.33 1.33 0 0 1 -0.41 -0.97V3.65c0 -0.38 0.14 -0.71 0.41 -0.98c0.27 -0.27 0.6 -0.4 0.97 -0.4h8.7c0.38 0 0.7 0.13 0.97 0.4c0.27 0.27 0.41 0.6 0.41 0.98v8.7c0 0.38 -0.14 0.7 -0.41 0.97a1.33 1.33 0 0 1 -0.97 0.41ZM3.65 5.41h8.7V3.65H3.65Zm1.57 1.2h-1.57v5.74h1.57Zm5.56 0v5.74h1.57V6.61Zm-1.2 0H6.42v5.74h3.16Z" fill="currentColor"/>'],
+    code: [16, '<path d="m3.37 8l2.67 2.67c0.14 0.14 0.21 0.31 0.21 0.49a0.69 0.69 0 0 1 -0.21 0.49a0.67 0.67 0 0 1 -0.98 0L1.9 8.48a0.68 0.68 0 0 1 -0.2 -0.48a0.68 0.68 0 0 1 0.2 -0.48l3.16 -3.17a0.67 0.67 0 0 1 0.98 0c0.14 0.14 0.21 0.3 0.21 0.49c0 0.19 -0.07 0.35 -0.21 0.49Zm9.26 0.01L9.96 5.34a0.69 0.69 0 0 1 -0.21 -0.49c0 -0.18 0.07 -0.35 0.21 -0.49a0.67 0.67 0 0 1 0.98 0l3.16 3.16a0.68 0.68 0 0 1 0.2 0.48a0.68 0.68 0 0 1 -0.2 0.48l-3.16 3.17a0.65 0.65 0 0 1 -0.48 0.2a0.69 0.69 0 0 1 -0.48 -0.22a0.68 0.68 0 0 1 0 -0.98Z" fill="currentColor"/>'],
+    exitToApp: [16, '<path d="M3.65 13.73c-0.38 0 -0.71 -0.13 -0.98 -0.4a1.34 1.34 0 0 1 -0.4 -0.98v-1.97c0 -0.19 0.07 -0.35 0.2 -0.49a0.67 0.67 0 0 1 0.49 -0.2c0.19 0 0.36 0.07 0.49 0.2a0.66 0.66 0 0 1 0.2 0.49v1.97h8.7V3.65H3.65v1.97a0.68 0.68 0 0 1 -0.2 0.49a0.67 0.67 0 0 1 -0.49 0.2a0.67 0.67 0 0 1 -0.49 -0.2a0.66 0.66 0 0 1 -0.2 -0.49V3.65c0 -0.38 0.13 -0.71 0.4 -0.98c0.27 -0.27 0.6 -0.4 0.98 -0.4h8.7c0.38 0 0.71 0.13 0.98 0.4c0.27 0.27 0.4 0.6 0.4 0.98v8.7c0 0.38 -0.13 0.71 -0.4 0.98c-0.27 0.27 -0.6 0.4 -0.98 0.4Zm4.34 -5.04H2.96a0.67 0.67 0 0 1 -0.49 -0.2a0.67 0.67 0 0 1 -0.2 -0.49c0 -0.19 0.07 -0.36 0.2 -0.49a0.66 0.66 0 0 1 0.49 -0.2h5.03L6.77 6.09a0.67 0.67 0 0 1 -0.21 -0.48a0.68 0.68 0 0 1 0.2 -0.49a0.69 0.69 0 0 1 0.49 -0.21a0.7 0.7 0 0 1 0.49 0.21l2.4 2.4c0.06 0.07 0.11 0.14 0.14 0.23c0.04 0.08 0.05 0.17 0.05 0.26a0.68 0.68 0 0 1 -0.19 0.48L7.75 10.88a0.64 0.64 0 0 1 -0.48 0.2a0.69 0.69 0 0 1 -0.48 -0.21a0.67 0.67 0 0 1 -0.2 -0.49a0.66 0.66 0 0 1 0.21 -0.49Z" fill="currentColor"/>'],
+    check: [16, '<path d="m6.48 9.72l4.91 -4.91a0.66 0.66 0 0 1 0.49 -0.21c0.19 0 0.35 0.07 0.49 0.22a0.68 0.68 0 0 1 0 0.98l-5.39 5.41a0.68 0.68 0 0 1 -0.49 0.22a0.68 0.68 0 0 1 -0.49 -0.21L3.63 8.82a0.68 0.68 0 0 1 -0.21 -0.49c0 -0.19 0.07 -0.35 0.21 -0.49a0.67 0.67 0 0 1 0.98 0Z" fill="currentColor"/>'],
+    starOmnibox: [20, '<path d="M7.33 13.9L10 12.31l2.69 1.58l-0.71 -3l2.31 -1.98l-3.06 -0.27L10 5.79L8.77 8.65l-3.06 0.27l2.34 1.98Zm2.67 0.17l-3.42 2.04a0.76 0.76 0 0 1 -0.83 -0.04a0.76 0.76 0 0 1 -0.25 -0.34a0.71 0.71 0 0 1 -0.02 -0.45l0.9 -3.81l-3.02 -2.56a0.67 0.67 0 0 1 -0.23 -0.38a0.94 0.94 0 0 1 0.02 -0.43a0.72 0.72 0 0 1 0.23 -0.34c0.11 -0.09 0.25 -0.14 0.42 -0.16L7.75 7.23l1.56 -3.62a0.75 0.75 0 0 1 0.29 -0.34a0.73 0.73 0 0 1 0.79 0a0.75 0.75 0 0 1 0.29 0.34L12.25 7.25l3.96 0.33c0.17 0.02 0.31 0.07 0.42 0.17c0.11 0.1 0.19 0.22 0.23 0.36c0.04 0.14 0.04 0.28 0.01 0.42a0.73 0.73 0 0 1 -0.24 0.38l-3 2.56l0.9 3.81a0.71 0.71 0 0 1 -0.02 0.45a0.73 0.73 0 0 1 -0.64 0.49a0.76 0.76 0 0 1 -0.44 -0.1Zm0 -4Z" fill="currentColor"/>'],
+    starFilled: [20, '<path d="m10 14.06l-3.42 2.04a0.76 0.76 0 0 1 -0.83 -0.04a0.76 0.76 0 0 1 -0.25 -0.34a0.71 0.71 0 0 1 -0.02 -0.45l0.9 -3.81l-3.02 -2.56a0.67 0.67 0 0 1 -0.23 -0.38a0.94 0.94 0 0 1 0.02 -0.43a0.72 0.72 0 0 1 0.23 -0.34c0.11 -0.09 0.25 -0.14 0.42 -0.16L7.75 7.23l1.56 -3.62a0.75 0.75 0 0 1 0.29 -0.34a0.73 0.73 0 0 1 0.79 0a0.75 0.75 0 0 1 0.29 0.34L12.25 7.25l3.96 0.33c0.17 0.02 0.31 0.07 0.42 0.17c0.11 0.1 0.19 0.22 0.23 0.36c0.04 0.14 0.04 0.28 0.01 0.42a0.73 0.73 0 0 1 -0.24 0.38l-3 2.56l0.9 3.81a0.71 0.71 0 0 1 -0.02 0.45a0.73 0.73 0 0 1 -0.64 0.49a0.76 0.76 0 0 1 -0.44 -0.1Z" fill="currentColor"/>'],
+    personAdd: [16, '<path d="M11.87 7.26h-0.73a0.62 0.62 0 0 1 -0.63 -0.63c0 -0.17 0.06 -0.33 0.18 -0.45a0.61 0.61 0 0 1 0.45 -0.19h0.73v-0.73a0.62 0.62 0 0 1 0.63 -0.63c0.18 0 0.33 0.06 0.45 0.18a0.61 0.61 0 0 1 0.19 0.45v0.73h0.73a0.61 0.61 0 0 1 0.45 0.18c0.12 0.12 0.18 0.27 0.18 0.45a0.62 0.62 0 0 1 -0.18 0.45a0.6 0.6 0 0 1 -0.45 0.19h-0.73v0.73a0.61 0.61 0 0 1 -0.18 0.45a0.61 0.61 0 0 1 -0.44 0.18a0.62 0.62 0 0 1 -0.45 -0.18a0.6 0.6 0 0 1 -0.19 -0.45Zm-7.26 -0.07a2.45 2.45 0 0 1 -0.74 -1.8c0 -0.71 0.25 -1.31 0.74 -1.8a2.45 2.45 0 0 1 1.8 -0.74c0.71 0 1.31 0.25 1.8 0.74c0.49 0.49 0.74 1.09 0.74 1.8a2.45 2.45 0 0 1 -0.74 1.8a2.45 2.45 0 0 1 -1.8 0.74a2.45 2.45 0 0 1 -1.8 -0.74Zm-3.14 4.43v-0.29c0 -0.31 0.08 -0.6 0.23 -0.86c0.15 -0.26 0.36 -0.47 0.63 -0.62a8.32 8.32 0 0 1 1.96 -0.82a7.86 7.86 0 0 1 2.11 -0.29a8.04 8.04 0 0 1 4.08 1.11c0.27 0.16 0.48 0.36 0.63 0.62c0.15 0.26 0.23 0.55 0.23 0.87v0.29c0 0.38 -0.14 0.71 -0.41 0.98a1.33 1.33 0 0 1 -0.98 0.41h-7.11c-0.38 0 -0.71 -0.14 -0.98 -0.41a1.33 1.33 0 0 1 -0.4 -0.98Zm1.38 0h7.11v-0.27a0.36 0.36 0 0 0 -0.05 -0.19a0.39 0.39 0 0 0 -0.13 -0.13a7.14 7.14 0 0 0 -1.61 -0.67a6.62 6.62 0 0 0 -1.76 -0.23c-0.59 0 -1.18 0.08 -1.75 0.24a6.93 6.93 0 0 0 -1.61 0.67a0.39 0.39 0 0 0 -0.13 0.13a0.36 0.36 0 0 0 -0.05 0.19Zm4.37 -5.41c0.23 -0.23 0.34 -0.5 0.34 -0.82c0 -0.32 -0.11 -0.59 -0.33 -0.81a1.12 1.12 0 0 0 -0.82 -0.33c-0.32 0 -0.59 0.11 -0.81 0.34a1.1 1.1 0 0 0 -0.34 0.81c0 0.32 0.11 0.59 0.34 0.82c0.23 0.22 0.5 0.34 0.82 0.34c0.32 0 0.59 -0.11 0.81 -0.34Zm-0.82 -0.83Zm0 6.24Z" fill="currentColor"/>'],
+    manageAccounts: [16, '<path d="M4.6 7.2a2.45 2.45 0 0 1 -0.74 -1.8c0 -0.71 0.25 -1.31 0.74 -1.8a2.45 2.45 0 0 1 1.8 -0.74c0.71 0 1.31 0.25 1.8 0.74c0.49 0.49 0.74 1.09 0.74 1.8c0 0.7 -0.24 1.31 -0.73 1.8a2.45 2.45 0 0 1 -1.8 0.74a2.45 2.45 0 0 1 -1.8 -0.74Zm-3.14 4.43v-0.29c0 -0.33 0.08 -0.62 0.25 -0.89c0.16 -0.26 0.37 -0.46 0.61 -0.61a7.43 7.43 0 0 1 2.06 -0.82a9.64 9.64 0 0 1 2.22 -0.26c0.2 0 0.36 0.07 0.5 0.2c0.13 0.14 0.2 0.3 0.2 0.49a0.63 0.63 0 0 1 -0.2 0.48a0.68 0.68 0 0 1 -0.49 0.2c-0.62 0 -1.24 0.07 -1.85 0.22a6.22 6.22 0 0 0 -1.72 0.69a0.41 0.41 0 0 0 -0.13 0.14a0.34 0.34 0 0 0 -0.05 0.19v0.27h3.76c0.2 0 0.36 0.07 0.49 0.2a0.66 0.66 0 0 1 0.2 0.49a0.68 0.68 0 0 1 -0.2 0.49a0.66 0.66 0 0 1 -0.49 0.2H2.85c-0.38 0 -0.71 -0.14 -0.98 -0.41a1.33 1.33 0 0 1 -0.4 -0.98Zm9.15 1.66l-0.11 -0.49a3.09 3.09 0 0 1 -0.41 -0.19a3.31 3.31 0 0 1 -0.37 -0.25l-0.51 0.16a0.58 0.58 0 0 1 -0.37 -0.02a0.57 0.57 0 0 1 -0.27 -0.24l-0.14 -0.23a0.63 0.63 0 0 1 -0.07 -0.36a0.54 0.54 0 0 1 0.17 -0.34l0.38 -0.37a1.36 1.36 0 0 1 -0.06 -0.46a2.43 2.43 0 0 1 0.06 -0.46l-0.37 -0.36a0.56 0.56 0 0 1 -0.17 -0.33a0.61 0.61 0 0 1 0.06 -0.37l0.14 -0.23a0.52 0.52 0 0 1 0.27 -0.26a0.58 0.58 0 0 1 0.38 -0.02l0.48 0.14c0.11 -0.1 0.24 -0.19 0.38 -0.28c0.14 -0.08 0.28 -0.14 0.43 -0.18l0.11 -0.51a0.55 0.55 0 0 1 0.2 -0.32a0.6 0.6 0 0 1 0.36 -0.12h0.25c0.13 0 0.26 0.04 0.36 0.12c0.11 0.08 0.18 0.18 0.2 0.32l0.11 0.52c0.14 0.05 0.29 0.11 0.43 0.19c0.14 0.08 0.27 0.17 0.38 0.27l0.5 -0.14a0.53 0.53 0 0 1 0.37 0.02a0.58 0.58 0 0 1 0.27 0.25l0.14 0.23a0.54 0.54 0 0 1 0.07 0.36a0.6 0.6 0 0 1 -0.18 0.34l-0.35 0.34c0.02 0.16 0.04 0.32 0.04 0.48c0 0.16 -0.02 0.31 -0.05 0.46l0.37 0.35c0.1 0.1 0.16 0.21 0.18 0.34c0.02 0.13 0 0.25 -0.07 0.36l-0.14 0.23a0.54 0.54 0 0 1 -0.27 0.24a0.57 0.57 0 0 1 -0.37 0.02l-0.51 -0.14c-0.11 0.09 -0.24 0.18 -0.37 0.26c-0.13 0.08 -0.27 0.14 -0.42 0.18l-0.13 0.52a0.54 0.54 0 0 1 -0.19 0.32a0.54 0.54 0 0 1 -0.35 0.12h-0.27a0.55 0.55 0 0 1 -0.35 -0.12a0.59 0.59 0 0 1 -0.2 -0.33Zm1.52 -1.98c0.23 -0.23 0.34 -0.51 0.34 -0.83c0 -0.32 -0.12 -0.59 -0.35 -0.82a1.13 1.13 0 0 0 -0.82 -0.34c-0.32 0 -0.6 0.11 -0.82 0.34a1.13 1.13 0 0 0 -0.34 0.83c0 0.32 0.11 0.59 0.35 0.82c0.23 0.23 0.51 0.34 0.83 0.34c0.32 0 0.59 -0.12 0.82 -0.35ZM7.22 6.21c0.23 -0.23 0.34 -0.5 0.34 -0.82c0 -0.32 -0.11 -0.59 -0.34 -0.81a1.12 1.12 0 0 0 -0.81 -0.33c-0.32 0 -0.59 0.11 -0.82 0.34a1.12 1.12 0 0 0 -0.34 0.81c0 0.32 0.11 0.59 0.34 0.81c0.23 0.23 0.5 0.34 0.82 0.34c0.32 0 0.59 -0.11 0.81 -0.34Zm-0.82 -0.81Zm0.58 6.22Z" fill="currentColor"/>'],
+    close: [20, '<path d="M10 11.06L6.58 14.48a0.69 0.69 0 0 1 -0.52 0.22a0.76 0.76 0 0 1 -0.52 -0.24a0.73 0.73 0 0 1 0 -1.06L8.94 10L5.52 6.58a0.7 0.7 0 0 1 -0.22 -0.53a0.78 0.78 0 0 1 0.24 -0.53a0.73 0.73 0 0 1 0.53 -0.23c0.2 0 0.38 0.07 0.53 0.23L10 8.94l3.42 -3.42a0.73 0.73 0 0 1 0.53 -0.23c0.2 0 0.38 0.07 0.53 0.23a0.73 0.73 0 0 1 0.23 0.53a0.73 0.73 0 0 1 -0.23 0.53L11.06 10l3.42 3.42a0.71 0.71 0 0 1 0.23 0.52a0.71 0.71 0 0 1 -0.23 0.52a0.73 0.73 0 0 1 -1.06 0Z" fill="currentColor"/>'],
+    closeWeight500: [24, '<path d="m12 13.59l-4.8 4.81a1.08 1.08 0 0 1 -0.8 0.32A1.08 1.08 0 0 1 5.29 17.6c0 -0.32 0.11 -0.58 0.32 -0.8L10.41 12L5.61 7.2a1.08 1.08 0 0 1 -0.32 -0.8A1.08 1.08 0 0 1 6.4 5.29c0.32 0 0.59 0.11 0.8 0.32L12 10.41l4.81 -4.8c0.21 -0.21 0.48 -0.32 0.8 -0.32A1.08 1.08 0 0 1 18.71 6.4c0 0.32 -0.11 0.59 -0.32 0.8L13.59 12l4.81 4.81c0.21 0.21 0.32 0.48 0.32 0.8a1.08 1.08 0 0 1 -1.11 1.11a1.08 1.08 0 0 1 -0.8 -0.32Z" fill="currentColor"/>'],
+    volumeUp: [20, '<path d="M15.5 9.98a5.24 5.24 0 0 0 -0.89 -2.97a5.61 5.61 0 0 0 -2.35 -2.02a0.92 0.92 0 0 1 -0.44 -0.42a0.63 0.63 0 0 1 -0.02 -0.57a0.75 0.75 0 0 1 0.45 -0.44a0.82 0.82 0 0 1 0.64 0.01a6.77 6.77 0 0 1 3.01 2.58A6.99 6.99 0 0 1 17 10c0 1.4 -0.37 2.68 -1.11 3.83a6.8 6.8 0 0 1 -3.01 2.57a0.82 0.82 0 0 1 -0.64 0.01a0.76 0.76 0 0 1 -0.44 -0.44a0.63 0.63 0 0 1 0.02 -0.57a0.94 0.94 0 0 1 0.44 -0.42a5.61 5.61 0 0 0 2.35 -2.02c0.6 -0.9 0.9 -1.89 0.9 -2.98ZM6 12H3.75c-0.21 0 -0.39 -0.07 -0.53 -0.21A0.73 0.73 0 0 1 3 11.25v-2.5c0 -0.21 0.07 -0.39 0.22 -0.53A0.73 0.73 0 0 1 3.75 8H6l2.73 -2.73c0.24 -0.23 0.5 -0.29 0.81 -0.16c0.31 0.13 0.46 0.37 0.46 0.7v8.36c0 0.34 -0.15 0.57 -0.46 0.71c-0.31 0.13 -0.58 0.08 -0.81 -0.16Zm7.5 -2c0 0.52 -0.12 1.04 -0.37 1.58c-0.25 0.54 -0.6 0.95 -1.06 1.23a0.38 0.38 0 0 1 -0.37 0.01c-0.13 -0.06 -0.19 -0.18 -0.19 -0.34V7.51c0 -0.16 0.06 -0.27 0.19 -0.34a0.38 0.38 0 0 1 0.37 0.01c0.46 0.27 0.81 0.67 1.06 1.22c0.25 0.55 0.38 1.08 0.38 1.59Zm-5 -2.37L6.63 9.5H4.5v1h2.13L8.5 12.38ZM6.48 10Z" fill="currentColor"/>'],
+    volumeOff: [20, '<path d="M13.77 15.9a6.29 6.29 0 0 1 -0.48 0.27c-0.17 0.08 -0.35 0.16 -0.54 0.25a0.75 0.75 0 0 1 -0.59 0A0.69 0.69 0 0 1 11.75 16a0.72 0.72 0 0 1 0.03 -0.57a0.83 0.83 0 0 1 0.43 -0.41l0.25 -0.12c0.09 -0.04 0.16 -0.07 0.23 -0.1L10 12.13v2.08c0 0.34 -0.15 0.57 -0.46 0.7c-0.31 0.13 -0.58 0.08 -0.81 -0.16L6 12.02H3.75a0.71 0.71 0 0 1 -0.53 -0.22a0.72 0.72 0 0 1 -0.22 -0.53v-2.5c0 -0.21 0.07 -0.38 0.22 -0.53a0.73 0.73 0 0 1 0.53 -0.22h2.13l-3.48 -3.5a0.73 0.73 0 0 1 -0.23 -0.53c0 -0.2 0.07 -0.38 0.23 -0.53a0.73 0.73 0 0 1 0.53 -0.23c0.2 0 0.38 0.08 0.53 0.23l13.09 13.09a0.71 0.71 0 0 1 0.23 0.52a0.71 0.71 0 0 1 -0.23 0.52a0.73 0.73 0 0 1 -1.06 0Zm1.73 -5.87a5.26 5.26 0 0 0 -0.89 -2.99A5.58 5.58 0 0 0 12.25 5.02a0.96 0.96 0 0 1 -0.44 -0.43a0.63 0.63 0 0 1 -0.02 -0.57a0.76 0.76 0 0 1 0.44 -0.44a0.76 0.76 0 0 1 0.63 0.02a6.87 6.87 0 0 1 3.01 2.55C16.62 7.3 17 8.58 17 10c0 0.45 -0.04 0.88 -0.12 1.31c-0.08 0.43 -0.21 0.85 -0.37 1.25c-0.11 0.28 -0.27 0.45 -0.46 0.52a0.78 0.78 0 0 1 -0.56 0a0.83 0.83 0 0 1 -0.43 -0.36a0.54 0.54 0 0 1 -0.01 -0.55a5.18 5.18 0 0 0 0.34 -1.04c0.07 -0.36 0.11 -0.73 0.11 -1.1Zm-3.44 -2.81c0.45 0.28 0.8 0.69 1.05 1.23c0.26 0.54 0.39 1.07 0.39 1.58v0.25c0 0.09 -0.01 0.16 -0.02 0.23a0.37 0.37 0 0 1 -0.27 0.3c-0.15 0.05 -0.29 0.01 -0.41 -0.11L11.73 9.63a0.85 0.85 0 0 1 -0.17 -0.24a0.7 0.7 0 0 1 -0.06 -0.3V7.52c0 -0.15 0.06 -0.26 0.19 -0.32a0.39 0.39 0 0 1 0.37 0.01Zm-3.73 -0.98a0.38 0.38 0 0 1 -0.1 -0.27c0 -0.11 0.04 -0.2 0.1 -0.27l0.4 -0.39c0.24 -0.24 0.5 -0.29 0.81 -0.16c0.31 0.13 0.46 0.36 0.46 0.7V7c0 0.17 -0.08 0.28 -0.24 0.33c-0.16 0.06 -0.3 0.03 -0.41 -0.08Zm0.17 6.17v-1.77L7 9.13l-0.37 0.4H4.5v1h2.13Zm-0.75 -2.52Z" fill="currentColor"/>'],
+    search: [24, '<path d="M9.5 16c-1.82 0 -3.35 -0.63 -4.61 -1.89C3.63 12.86 3 11.32 3 9.5c0 -1.82 0.63 -3.35 1.89 -4.61C6.15 3.63 7.68 3 9.5 3c1.82 0 3.36 0.63 4.61 1.89C15.37 6.15 16 7.68 16 9.5c0 0.73 -0.12 1.43 -0.35 2.07a5.82 5.82 0 0 1 -0.95 1.73l5.6 5.6a0.95 0.95 0 0 1 0.27 0.7c0 0.28 -0.09 0.52 -0.27 0.7a0.95 0.95 0 0 1 -0.7 0.27a0.95 0.95 0 0 1 -0.7 -0.27l-5.6 -5.6c-0.5 0.4 -1.07 0.72 -1.73 0.95A6.06 6.06 0 0 1 9.5 16Zm0 -2c1.25 0 2.31 -0.44 3.19 -1.31C13.56 11.81 14 10.75 14 9.5c0 -1.25 -0.44 -2.31 -1.31 -3.19C11.81 5.44 10.75 5 9.5 5c-1.25 0 -2.31 0.44 -3.19 1.31S5 8.25 5 9.5c0 1.25 0.44 2.31 1.31 3.19C7.19 13.56 8.25 14 9.5 14Z" fill="currentColor"/>'],
+    globe: [16, '<path d="M8 14.54c-0.9 0 -1.75 -0.17 -2.54 -0.51a6.52 6.52 0 0 1 -2.08 -1.4a6.52 6.52 0 0 1 -1.4 -2.08a6.33 6.33 0 0 1 -0.51 -2.55c0 -0.91 0.17 -1.75 0.51 -2.54A6.53 6.53 0 0 1 3.38 3.38A6.52 6.52 0 0 1 5.46 1.98a6.33 6.33 0 0 1 2.55 -0.51c0.91 0 1.75 0.17 2.54 0.51c0.79 0.34 1.48 0.8 2.07 1.4a6.5 6.5 0 0 1 1.4 2.08a6.29 6.29 0 0 1 0.51 2.54c0 0.9 -0.17 1.75 -0.51 2.54a6.52 6.52 0 0 1 -1.4 2.08a6.5 6.5 0 0 1 -2.08 1.4a6.29 6.29 0 0 1 -2.54 0.51ZM8 13.15c1.3 0 2.42 -0.41 3.37 -1.25a5.06 5.06 0 0 0 1.72 -3.1c0 0.02 0 0.04 0 0.06v0.05a1.72 1.72 0 0 1 -0.34 0.09c-0.11 0.02 -0.23 0.03 -0.36 0.03h-2.37a1.2 1.2 0 0 1 -0.88 -0.37a1.21 1.21 0 0 1 -0.36 -0.88v-0.82H5.87V5.34c0 -0.34 0.13 -0.64 0.37 -0.88c0.25 -0.25 0.54 -0.37 0.88 -0.37h0.82v-0.4c0 -0.17 0.03 -0.33 0.09 -0.48a0.89 0.89 0 0 1 0.24 -0.35a0.76 0.76 0 0 0 -0.16 -0.01H8c-1.43 0 -2.65 0.5 -3.65 1.5S2.85 6.57 2.85 8c0 0.01 0 0.03 0 0.04v0.04h3.36c0.7 0 1.29 0.24 1.77 0.73c0.48 0.48 0.73 1.07 0.73 1.77v0.82H6.23v1.45c0.27 0.11 0.56 0.18 0.85 0.23c0.29 0.05 0.6 0.07 0.91 0.07Z" fill="currentColor"/>'],
+    sidebarLeft: [24, '<path d="M3.59 19.41C3.98 19.8 4.45 20 5 20H19C19.55 20 20.02 19.8 20.41 19.41C20.8 19.02 21 18.55 21 18V6C21 5.45 20.8 4.98 20.41 4.59C20.02 4.2 19.55 4 19 4H5C4.45 4 3.98 4.2 3.59 4.59C3.2 4.98 3 5.45 3 6V18C3 18.55 3.2 19.02 3.59 19.41ZM5 18V6H8V18H5ZM19 18H10V6H19V18Z" fill="currentColor"/>'],
+    sidebarRight: [24, '<path d="M20.41 19.41C20.02 19.8 19.55 20 19 20H5C4.45 20 3.98 19.8 3.59 19.41C3.2 19.02 3 18.55 3 18V6C3 5.45 3.2 4.98 3.59 4.59C3.98 4.2 4.45 4 5 4H19C19.55 4 20.02 4.2 20.41 4.59C20.8 4.98 21 5.45 21 6V18C21 18.55 20.8 19.02 20.41 19.41ZM19 18V6H16V18H19ZM5 18H14V6H5V18Z" fill="currentColor"/>'],
+    shieldCheck: [20, '<path d="M9.13 10.81L7.88 9.56C7.73 9.41 7.55 9.33 7.36 9.33C7.16 9.33 6.99 9.41 6.83 9.56C6.68 9.72 6.6 9.89 6.6 10.1C6.6 10.3 6.68 10.48 6.83 10.63L8.58 12.4C8.73 12.55 8.91 12.63 9.11 12.63C9.32 12.63 9.49 12.55 9.65 12.4L13.19 8.85C13.34 8.7 13.42 8.53 13.42 8.33C13.42 8.14 13.34 7.97 13.19 7.81C13.03 7.66 12.86 7.58 12.65 7.58C12.45 7.58 12.27 7.66 12.13 7.81L9.13 10.81ZM9.75 17.91C9.67 17.9 9.59 17.88 9.52 17.85C7.7 17.26 6.24 16.15 5.15 14.54C4.05 12.93 3.5 11.17 3.5 9.27V5.52C3.5 5.21 3.59 4.92 3.76 4.67C3.93 4.42 4.17 4.24 4.46 4.13L9.46 2.21C9.64 2.14 9.82 2.1 10 2.1C10.18 2.1 10.36 2.14 10.54 2.21L15.54 4.13C15.83 4.24 16.07 4.42 16.24 4.67C16.41 4.92 16.5 5.21 16.5 5.52V9.27C16.5 11.17 15.95 12.93 14.85 14.54C13.76 16.15 12.3 17.26 10.48 17.85C10.41 17.88 10.33 17.9 10.25 17.91C10.17 17.91 10.08 17.92 10 17.92C9.92 17.92 9.83 17.91 9.75 17.91ZM10 16.44C11.44 15.99 12.64 15.09 13.58 13.75C14.53 12.41 15 10.91 15 9.27V5.52L10 3.6L5 5.52V9.27C5 10.91 5.47 12.41 6.42 13.75C7.36 15.09 8.56 15.99 10 16.44Z" fill="currentColor"/>'],
+    shieldCross: [20, '<path d="M10 11.04L11.18 12.23C11.34 12.38 11.51 12.46 11.71 12.46C11.9 12.46 12.08 12.38 12.23 12.23C12.38 12.08 12.46 11.9 12.46 11.71C12.46 11.51 12.38 11.34 12.23 11.18L11.04 10L12.23 8.82C12.38 8.66 12.46 8.49 12.46 8.29C12.46 8.1 12.38 7.92 12.23 7.77C12.08 7.62 11.9 7.54 11.71 7.54C11.51 7.54 11.34 7.62 11.18 7.77L10 8.96L8.82 7.77C8.66 7.62 8.49 7.54 8.29 7.54C8.1 7.54 7.92 7.62 7.77 7.77C7.62 7.92 7.54 8.1 7.54 8.29C7.54 8.49 7.62 8.66 7.77 8.82L8.96 10L7.77 11.18C7.62 11.34 7.54 11.51 7.54 11.71C7.54 11.9 7.62 12.08 7.77 12.23C7.92 12.38 8.1 12.46 8.29 12.46C8.49 12.46 8.66 12.38 8.82 12.23L10 11.04ZM9.75 17.91C9.67 17.9 9.59 17.88 9.52 17.85C7.7 17.26 6.24 16.15 5.15 14.54C4.05 12.93 3.5 11.17 3.5 9.27V5.52C3.5 5.21 3.59 4.92 3.76 4.67C3.93 4.42 4.17 4.24 4.46 4.13L9.46 2.21C9.64 2.14 9.82 2.1 10 2.1C10.18 2.1 10.36 2.14 10.54 2.21L15.54 4.13C15.83 4.24 16.07 4.42 16.24 4.67C16.41 4.92 16.5 5.21 16.5 5.52V9.27C16.5 11.17 15.95 12.93 14.85 14.54C13.76 16.15 12.3 17.26 10.48 17.85C10.41 17.88 10.33 17.9 10.25 17.91C10.17 17.91 10.08 17.92 10 17.92C9.92 17.92 9.83 17.91 9.75 17.91ZM10 16.44C11.44 15.99 12.64 15.09 13.58 13.75C14.53 12.41 15 10.91 15 9.27V5.52L10 3.6L5 5.52V9.27C5 10.91 5.47 12.41 6.42 13.75C7.36 15.09 8.56 15.99 10 16.44Z" fill="currentColor"/>'],
+    arrowBack: [24, '<path d="M20 11H7.83l5.59-5.59L12 4l-8 8 8 8 1.41-1.41L7.83 13H20v-2z" fill="currentColor"/>'],
+    arrowForward: [24, '<path d="M4 11h12.17l-5.59-5.59L12 4l8 8-8 8-1.41-1.41L16.17 13H4v-2z" fill="currentColor"/>'],
+    splitView: [20, '<path d="M4.5 16c-.41 0-.77-.15-1.06-.44A1.44 1.44 0 0 1 3 14.5v-9c0-.41.15-.77.44-1.06C3.73 4.15 4.09 4 4.5 4h11c.41 0 .77.15 1.06.44.29.29.44.65.44 1.06v9c0 .41-.15.77-.44 1.06-.29.29-.65.44-1.06.44h-11Zm0-1.5h4.75v-9H4.5v9Zm6.25 0h4.75v-9h-4.75v9Z" fill="currentColor"/>'],
+    splitActiveLeft: [20, '<path d="M4.5 16c-.41 0-.77-.15-1.06-.44A1.44 1.44 0 0 1 3 14.5v-9c0-.41.15-.77.44-1.06C3.73 4.15 4.09 4 4.5 4h11c.41 0 .77.15 1.06.44.29.29.44.65.44 1.06v9c0 .41-.15.77-.44 1.06-.29.29-.65.44-1.06.44h-11Zm6.25-1.5h4.75v-9h-4.75v9Z" fill="currentColor"/>'],
+    splitActiveRight: [20, '<path d="M4.5 16c-.41 0-.77-.15-1.06-.44A1.44 1.44 0 0 1 3 14.5v-9c0-.41.15-.77.44-1.06C3.73 4.15 4.09 4 4.5 4h11c.41 0 .77.15 1.06.44.29.29.44.65.44 1.06v9c0 .41-.15.77-.44 1.06-.29.29-.65.44-1.06.44h-11Zm0-1.5h4.75v-9H4.5v9Z" fill="currentColor"/>'],
+    splitActiveTop: [20, '<path d="M4.5 16c-.41 0-.77-.15-1.06-.44A1.44 1.44 0 0 1 3 14.5v-9c0-.41.15-.77.44-1.06C3.73 4.15 4.09 4 4.5 4h11c.41 0 .77.15 1.06.44.29.29.44.65.44 1.06v9c0 .41-.15.77-.44 1.06-.29.29-.65.44-1.06.44h-11Zm0-1.5h11v-3.75h-11v3.75Z" fill="currentColor"/>'],
+    splitActiveBottom: [20, '<path d="M4.5 16c-.41 0-.77-.15-1.06-.44A1.44 1.44 0 0 1 3 14.5v-9c0-.41.15-.77.44-1.06C3.73 4.15 4.09 4 4.5 4h11c.41 0 .77.15 1.06.44.29.29.44.65.44 1.06v9c0 .41-.15.77-.44 1.06-.29.29-.65.44-1.06.44h-11Zm0-5.25h11V5.5h-11v3.75Z" fill="currentColor"/>'],
+    splitVertical: [20, '<path d="M4.5 16c-.41 0-.77-.15-1.06-.44A1.44 1.44 0 0 1 3 14.5v-9c0-.41.15-.77.44-1.06C3.73 4.15 4.09 4 4.5 4h11c.41 0 .77.15 1.06.44.29.29.44.65.44 1.06v9c0 .41-.15.77-.44 1.06-.29.29-.65.44-1.06.44h-11Zm0-1.5h11v-3.75h-11v3.75Zm0-5.25h11V5.5h-11v3.75Z" fill="currentColor"/>'],
+    separateViews: [20, '<path d="M3.75 17a.73.73 0 0 1-.53-.22.73.73 0 0 1-.22-.53v-4.5c0-.21.07-.39.22-.53a.73.73 0 0 1 .53-.22c.21 0 .39.07.53.22.15.14.22.32.22.53v2.69l9.94-9.94h-2.69a.73.73 0 0 1-.53-.22.73.73 0 0 1-.22-.53c0-.21.07-.39.22-.53a.73.73 0 0 1 .53-.22h4.5c.21 0 .39.07.53.22.15.14.22.32.22.53v4.5a.73.73 0 0 1-.22.53.73.73 0 0 1-.53.22.73.73 0 0 1-.53-.22.73.73 0 0 1-.22-.53V5.56L5.56 15.5h2.69c.21 0 .39.07.53.22.15.14.22.32.22.53a.73.73 0 0 1-.22.53.73.73 0 0 1-.53.22h-4.5Z" fill="currentColor"/>'],
+    reverseSplit: [20, '<path d="M6.75 16.5a.73.73 0 0 1-.53-.22l-3-3a.74.74 0 0 1 0-1.06l3-3a.75.75 0 0 1 1.06 1.06L5.56 12h7.69a.75.75 0 0 1 0 1.5H5.56l1.72 1.72a.74.74 0 0 1 0 1.06.73.73 0 0 1-.53.22Zm6.5-6a.73.73 0 0 1-.53-.22.74.74 0 0 1 0-1.06L14.44 7.5H6.75a.75.75 0 0 1 0-1.5h7.69l-1.72-1.72a.75.75 0 0 1 1.06-1.06l3 3a.74.74 0 0 1 0 1.06l-3 3a.73.73 0 0 1-.53.22Z" fill="currentColor"/>'],
+    pin: [20, '<path d="M13.5 10.5 15 12v1.5h-4.25V17l-.75.75-.75-.75v-3.5H5V12l1.5-1.5V4.5H5.5V3h9v1.5h-1v6ZM7.15 12h5.7L12 11.15V4.5H8v6.65L7.15 12Z" fill="currentColor"/>'],
+    unpin: [20, '<path d="M13.5 10.5 15 12v1.5h-4.25V17l-.75.75-.75-.75v-3.5H5V12l1.5-1.5V4.5H5.5V3h9v1.5h-1v6Z" fill="currentColor"/>'],
+    duplicate: [20, '<path d="M7.5 14c-.41 0-.77-.15-1.06-.44A1.44 1.44 0 0 1 6 12.5v-8c0-.41.15-.77.44-1.06C6.73 3.15 7.09 3 7.5 3h8c.41 0 .77.15 1.06.44.29.29.44.65.44 1.06v8c0 .41-.15.77-.44 1.06-.29.29-.65.44-1.06.44h-8Zm0-1.5h8v-8h-8v8Zm-3 4.5c-.41 0-.77-.15-1.06-.44A1.44 1.44 0 0 1 3 15.5V6.75a.75.75 0 0 1 1.5 0v8.75h8.75a.75.75 0 0 1 0 1.5H4.5Z" fill="currentColor"/>'],
+    hibernate: [20, '<path d="M10.18 17c-1.95 0-3.6-.68-4.97-2.04C3.85 13.6 3.17 11.95 3.17 10c0-1.95.68-3.6 2.04-4.96 1.36-1.36 3.02-2.04 4.97-2.04.26 0 .52.01.79.04a.75.75 0 0 1 .48 1.25 4.86 4.86 0 0 0-1.27 3.29c0 1.35.47 2.5 1.42 3.45.95.95 2.1 1.42 3.45 1.42.58 0 1.15-.1 1.71-.3a.75.75 0 0 1 .94 1.02A6.95 6.95 0 0 1 10.18 17Zm0-1.5c1.66 0 3.07-.57 4.24-1.7a6.38 6.38 0 0 1-4.18-1.99 6.38 6.38 0 0 1-1.6-4.23c0-.99.22-1.93.65-2.81a5.4 5.4 0 0 0-3.02 1.66A5.3 5.3 0 0 0 4.67 10c0 1.53.53 2.83 1.6 3.9 1.07 1.07 2.37 1.6 3.91 1.6Z" fill="currentColor"/>'],
+    closeOther: [20, '<path d="M4.5 16c-.41 0-.77-.15-1.06-.44A1.44 1.44 0 0 1 3 14.5v-9c0-.41.15-.77.44-1.06C3.73 4.15 4.09 4 4.5 4h11c.41 0 .77.15 1.06.44.29.29.44.65.44 1.06v9c0 .41-.15.77-.44 1.06-.29.29-.65.44-1.06.44h-11Zm0-1.5h11v-9h-11v9Zm3.35-1.85L10 10.5l2.15 2.15a.53.53 0 0 0 .75-.75L10.75 9.75l2.15-2.15a.53.53 0 0 0-.75-.75L10 9 7.85 6.85a.53.53 0 0 0-.75.75l2.15 2.15L7.1 11.9a.53.53 0 0 0 .75.75Z" fill="currentColor"/>'],
+    tabSearch: [20, '<path d="M4.5 16c-.41 0-.77-.15-1.06-.44A1.44 1.44 0 0 1 3 14.5v-9c0-.41.15-.77.44-1.06C3.73 4.15 4.09 4 4.5 4h11c.41 0 .77.15 1.06.44.29.29.44.65.44 1.06v9c0 .41-.15.77-.44 1.06-.29.29-.65.44-1.06.44h-11Zm0-1.5h11v-9h-11v9Zm5.5-2.16a.72.72 0 0 1-.52-.22L6.68 9.32a.68.68 0 0 1 0-.98.67.67 0 0 1 .98 0L10 10.68l2.34-2.34a.67.67 0 0 1 .98 0 .68.68 0 0 1 0 .98l-2.8 2.8a.72.72 0 0 1-.52.22Z" fill="currentColor"/>'],
+    media: [20, '<path d="M8.25 16.5A2.75 2.75 0 0 1 5.5 13.75a2.75 2.75 0 0 1 2.75-2.75c.35 0 .68.06.98.18V4.4c0-.46.32-.86.77-.96l4.6-.98a.75.75 0 0 1 .9.73v2.56c0 .35-.24.66-.59.73l-4.18.89v6.38a2.75 2.75 0 0 1-2.48 2.75Zm0-1.5a1.25 1.25 0 1 0 0-2.5 1.25 1.25 0 0 0 0 2.5Z" fill="currentColor"/>'],
+    installApp: [20, '<path d="M4.5 17c-.41 0-.77-.15-1.06-.44A1.44 1.44 0 0 1 3 15.5v-11c0-.41.15-.77.44-1.06C3.73 3.15 4.09 3 4.5 3h5c.21 0 .39.07.53.21.14.15.22.33.22.54 0 .21-.07.39-.21.53a.73.73 0 0 1-.54.22h-5v11h11v-5c0-.21.07-.39.21-.53a.73.73 0 0 1 .54-.22c.21 0 .39.07.53.21.15.14.22.32.22.54v5c0 .41-.15.77-.44 1.06-.29.29-.65.44-1.06.44h-11Zm9.25-6.94a.75.75 0 0 1-.53-.22l-2.3-2.3a.72.72 0 0 1-.22-.52.73.73 0 0 1 .22-.54.73.73 0 0 1 .53-.22.73.73 0 0 1 .53.22l1.02 1.02V3.75c0-.21.07-.39.22-.53A.73.73 0 0 1 13.75 3c.21 0 .39.07.54.22.14.14.21.32.21.53V7.5l1.02-1.02a.73.73 0 0 1 .53-.22.73.73 0 0 1 .53.22.73.73 0 0 1 .22.54.72.72 0 0 1-.22.52l-2.3 2.3a.75.75 0 0 1-.53.22Z" fill="currentColor"/>'],
+    drm: [20, '<path d="M6 17c-.41 0-.77-.15-1.06-.44A1.44 1.44 0 0 1 4.5 15.5V9.5c0-.41.15-.77.44-1.06.29-.29.65-.44 1.06-.44H7V6.5c0-.83.29-1.54.88-2.12C8.46 3.79 9.17 3.5 10 3.5c.83 0 1.54.29 2.13.88.58.58.87 1.29.87 2.12V8h1c.41 0 .77.15 1.06.44.29.29.44.65.44 1.06v6c0 .41-.15.77-.44 1.06-.29.29-.65.44-1.06.44H6Zm2.5-9h3V6.5c0-.41-.15-.77-.44-1.06A1.44 1.44 0 0 0 10 5c-.41 0-.77.15-1.06.44A1.44 1.44 0 0 0 8.5 6.5V8ZM6 15.5h8v-6H6v6Zm4-2a1 1 0 1 0 0-2 1 1 0 0 0 0 2Z" fill="currentColor"/>'],
+    refresh: [20, '<path d="M10 16.67c-1.86 0-3.43-.64-4.73-1.94C3.98 13.44 3.33 11.86 3.33 10s.65-3.43 1.94-4.73C6.57 3.98 8.14 3.33 10 3.33c.96 0 1.88.2 2.75.59A6.37 6.37 0 0 1 15 5.63V4.17c0-.23.08-.43.24-.59a.8.8 0 0 1 .59-.25c.23 0 .43.08.59.25.16.16.25.36.25.59v4.17c0 .23-.09.43-.25.59a.8.8 0 0 1-.59.24h-4.17a.8.8 0 0 1-.59-.24.8.8 0 0 1-.24-.59c0-.23.08-.43.24-.59a.8.8 0 0 1 .59-.24h2.67a4.83 4.83 0 0 0-1.83-1.84A4.93 4.93 0 0 0 10 5c-1.39 0-2.57.48-3.54 1.46C5.48 7.43 5 8.61 5 10s.48 2.57 1.46 3.54C7.43 14.52 8.61 15 10 15c.94 0 1.81-.24 2.59-.72a4.94 4.94 0 0 0 1.83-1.92c.11-.19.27-.33.47-.41.2-.08.41-.08.62-.01a.75.75 0 0 1 .48.44c.1.23.09.43-.03.63a6.74 6.74 0 0 1-2.43 2.67A6.77 6.77 0 0 1 10 16.67Z" fill="currentColor"/>'],
+    spark: [16, '<path d="M8 1.5 9.2 6.8 14.5 8 9.2 9.2 8 14.5 6.8 9.2 1.5 8 6.8 6.8 8 1.5Z" fill="currentColor"/>'],
+  };
+  const CONTAINER_ICONS = {
+    personal:  'M12 12c2.21 0 4-1.79 4-4s-1.79-4-4-4-4 1.79-4 4 1.79 4 4 4zm0 2c-2.67 0-8 1.34-8 4v2h16v-2c0-2.66-5.33-4-8-4z',
+    work:      'M20 6h-4V4c0-1.1-.9-2-2-2h-4c-1.1 0-2 .9-2 2v2H4c-1.1 0-2 .9-2 2v11c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2zm-8-2h2v2h-4V4h2z',
+    shopping:  'M7 18c-1.1 0-1.99.9-1.99 2S5.9 22 7 22s2-.9 2-2-.9-2-2-2zm10 0c-1.1 0-1.99.9-1.99 2s.89 2 1.99 2 2-.9 2-2-.9-2-2-2zM7.16 14.26l.03-.12.9-1.64h7.45c.75 0 1.41-.41 1.75-1.03l3.58-6.49A1 1 0 0019.99 3H5.21l-.94-2H1v2h2l3.6 7.59-1.35 2.44C4.52 14.37 5.48 16 7 16h12v-2H7.42c-.14 0-.25-.11-.26-.25z',
+    social:    'M16 11c1.66 0 2.99-1.34 2.99-3S17.66 5 16 5c-1.66 0-3 1.34-3 3s1.34 3 3 3zm-8 0c1.66 0 2.99-1.34 2.99-3S9.66 5 8 5C6.34 5 5 6.34 5 8s1.34 3 3 3zm0 2c-2.33 0-7 1.17-7 3.5V19h14v-2.5c0-2.33-4.67-3.5-7-3.5zm8 0c-.29 0-.62.02-.97.05 1.16.84 1.97 1.97 1.97 3.45V19h6v-2.5c0-2.33-4.67-3.5-7-3.5z',
+    events:    'M19 4h-1V2h-2v2H8V2H6v2H5c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2V6c0-1.1-.9-2-2-2zm0 16H5V9h14v11z',
+    banking:   'M4 10v7h3v-7H4zm6 0v7h3v-7h-3zM2 22h19v-3H2v3zm14-12v7h3v-7h-3zm-4.5-9L2 6v2h19V6l-9.5-5z',
+    star:      'M12 17.27L18.18 21l-1.64-7.03L22 9.24l-7.19-.61L12 2 9.19 8.63 2 9.24l5.46 4.73L5.82 21z',
+    travel:    'M21 16v-2l-8-5V3.5c0-.83-.67-1.5-1.5-1.5S10 2.67 10 3.5V9l-8 5v2l8-2.5V19l-2 1.5V22l3.5-1 3.5 1v-1.5L13 19v-5.5l8 2.5z',
+    school:    'M5 13.18v4L12 21l7-3.82v-4L12 17l-7-3.82zM12 3L1 9l11 6 9-4.91V17h2V9L12 3z',
+    private:   'M12 2C9.24 2 7 4.24 7 7c0 1.79.94 3.36 2.35 4.24C6.18 12.19 4 15.13 4 18.6V21h16v-2.4c0-3.47-2.18-6.41-5.35-7.36C16.06 10.36 17 8.79 17 7c0-2.76-2.24-5-5-5zm0 2c1.65 0 3 1.35 3 3s-1.35 3-3 3-3-1.35-3-3 1.35-3 3-3z',
+    messaging: 'M20 2H4c-1.1 0-2 .9-2 2v18l4-4h14c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2z',
+  };
+  const containerIconSvg = (iconId, color) => {
+    const path = CONTAINER_ICONS[iconId] || CONTAINER_ICONS.personal;
+    return `<svg viewBox="0 0 24 24" fill="${esc(color || '#1a73e8')}" aria-hidden="true"><path d="${path}"/></svg>`;
+  };
+  const DEFAULT_PROFILE_SVG = $('btn-profile')?.innerHTML || '';
+  const vecSvg = (v, attrs = '') => `<svg viewBox="0 0 ${v[0]} ${v[0]}" fill="none"${attrs ? ' ' + attrs : ''}>${v[1]}</svg>`;
+
+  const FAVICON_WIKI = '<svg viewBox="0 0 16 16" fill="none"><text x="8" y="12.2" text-anchor="middle" fill="currentColor" font-family="Georgia,serif" font-size="11.5" font-weight="600">W</text></svg>';
+  const FAVICON_GITHUB = '<svg viewBox="0 0 16 16" fill="currentColor"><path fill-rule="evenodd" clip-rule="evenodd" d="M8 1.2a6.8 6.8 0 0 0-2.15 13.25c.34.06.46-.15.46-.33v-1.15c-1.89.41-2.29-.91-2.29-.91-.31-.78-.75-.99-.75-.99-.62-.42.05-.41.05-.41.68.05 1.04.7 1.04.7.61 1.04 1.59.74 1.98.57.06-.44.24-.74.43-.91-1.51-.17-3.1-.76-3.1-3.36 0-.74.27-1.35.7-1.82-.07-.17-.3-.86.07-1.8 0 0 .57-.18 1.87.7a6.5 6.5 0 0 1 3.4 0c1.3-.88 1.87-.7 1.87-.7.37.94.14 1.63.07 1.8.43.47.7 1.08.7 1.82 0 2.61-1.59 3.19-3.11 3.36.25.21.46.63.46 1.26v1.87c0 .18.12.4.47.33A6.8 6.8 0 0 0 8 1.2Z"/></svg>';
+  const FAVICON_MDN = '<svg viewBox="0 0 16 16" fill="none"><rect x="1.5" y="1.5" width="13" height="13" rx="3" fill="#1B1B1B"/><text x="8" y="11.3" text-anchor="middle" fill="#83D0F2" font-family="ui-monospace,Consolas,monospace" font-size="8.5" font-weight="700">M</text></svg>';
+  const FAVICON_HN = '<svg viewBox="0 0 16 16" fill="none"><rect x="1.5" y="1.5" width="13" height="13" rx="2.5" fill="#F26522"/><text x="8" y="11.5" text-anchor="middle" fill="#FFFFFF" font-family="system-ui,sans-serif" font-size="9.5" font-weight="700">Y</text></svg>';
+  const FAVICON_NTS = '<svg viewBox="0 0 16 16" fill="none"><rect x="1.5" y="1.5" width="13" height="13" rx="3" fill="#111111"/><text x="8" y="10.8" text-anchor="middle" fill="#FFFFFF" font-family="system-ui,sans-serif" font-size="6.4" font-weight="700" letter-spacing="-0.3">NTS</text></svg>';
+  const FAVICON_YT = '<svg viewBox="0 0 16 16" fill="none"><rect x="1" y="3" width="14" height="10" rx="3" fill="#D92B2B"/><path d="M6.6 5.6 10.9 8 6.6 10.4Z" fill="#FFFFFF"/></svg>';
+  const FAVICON_CIU = '<svg viewBox="0 0 16 16" fill="none"><rect x="1.5" y="1.5" width="13" height="13" rx="3" fill="#B55B18"/><text x="8" y="11.2" text-anchor="middle" fill="#FFFFFF" font-family="system-ui,sans-serif" font-size="7.5" font-weight="700">CIU</text></svg>';
+  const FAVICON_RUST = '<svg viewBox="0 0 16 16" fill="none"><circle cx="8" cy="8" r="6.2" stroke="currentColor" stroke-width="1.5"/><text x="8" y="11.1" text-anchor="middle" fill="currentColor" font-family="Georgia,serif" font-size="9.2" font-weight="700">R</text></svg>';
+  const FAVICON_W3C = '<svg viewBox="0 0 16 16" fill="none"><rect x="1.5" y="1.5" width="13" height="13" rx="3" fill="#005A9C"/><text x="8" y="10.8" text-anchor="middle" fill="#FFFFFF" font-family="system-ui,sans-serif" font-size="6.3" font-weight="700">W3C</text></svg>';
+  const FAVICON_SETTINGS = vecSvg(VEC.settings);
+  const FAVICON_EXT = vecSvg(VEC.chromeExtension);
+  const FAVICON_BM = vecSvg(VEC.star);
+  const FAVICON_HIST = vecSvg(VEC.history);
+  const FAVICON_DL = vecSvg(VEC.download);
+  const FAVICON_GLOBE = vecSvg(VEC.globe);
+
+  const NTP_TILES = [
+    { title: 'Wikipedia',   url: 'https://wikipedia.org' },
+    { title: 'GitHub',      url: 'https://github.com' },
+    { title: 'Helium',      url: 'https://helium.computer' },
+    { title: 'MDN Docs',    url: 'https://developer.mozilla.org' },
+    { title: 'Hacker News', url: 'https://news.ycombinator.com' },
+    { title: 'NTS Radio',   url: 'https://nts.live/infinite-mixtapes' },
+    { title: 'Can I use',   url: 'https://caniuse.com/view-transitions' },
+    { title: 'Settings',    url: 'helium://settings/appearance' },
+  ];
+
+  let appState = null;
+  let omniItems = [];
+  let omniIndex = -1;
+  let omniReqSeq = 0;
+  let lastActiveTabId = null;
+  let lastActiveUrl = null;
+  let dragTabId = null;
+  let tabDrag = null;
+  let pendingRenderState = null;
+  let verticalInitialized = false;
+  let knownVerticalTabIds = new Set();
+  let lastVerticalRenderSig = '';
+  let verticalHoverBlockUntil = 0;
+  let verticalFloatTimer = null;
+  let splitDropTimer = null;
+  let splitDropPendingSide = null;
+  let toastTimer = null;
+  let zenTopTimer = null;
+  let zenSideTimer = null;
+  let zenWindowTimer = null;
+  let zenHoverTimer = null;
+  let zenLastCursor = null;
+  let zenSideContextOpen = false;
+  let progressTimer = null;
+  let findMatches = [];
+  let findCursor = -1;
+  let activeSubmenuKey = null;
+  let heliumLogoSeq = 0;
+  let tempContainerSeq = 0;
+  let customVtabWidth = null;
+  try {
+    const savedW = Number(localStorage.getItem('helium_vtab_w'));
+    if (savedW >= 160 && savedW <= 400) customVtabWidth = savedW;
+  } catch {}
+  let localSplit = null; // { leftTabId, rightTabId, ratio, vertical }
+  const runtimeContainers = new Map();
+  const tabContainerOverrides = new Map();
+  const hibernatedIds = new Set();
+  const pinnedUrls = new Map();
+  const siteDrmAllow = new Set();
+  let hoverCardTimer = null;
+  let pageInfoSubview = 'main';
+
+  function uniqueHeliumLogo() {
+    const id = `helium-logo-grad-${++heliumLogoSeq}`;
+    return String(webui.HELIUM_LOGO || '').replace(/helium-logo-grad/g, id);
   }
 
-  const tabNodeCache = new Map();
-  let lastTabLayoutKey = '';
-
-  function getTabNode(tab, vertical) {
-    const key = `${vertical ? 'v' : 'h'}:${tab.id}`;
-    let el = tabNodeCache.get(key);
-    if (!el) { el = createTabNode(tab, vertical); tabNodeCache.set(key, el); }
-    patchTab(el, tab, state.activeTabId);
-    return el;
+  function esc(str) {
+    return String(str || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
   }
 
-  function renderTabs() {
-    const tabs = state.tabs || [];
-    const groups = new Map((state.groups || []).map((g) => [g.id, g]));
-    const activeId = state.activeTabId;
-    const layout = state.settings?.appearance?.layout || 'vertical';
-    document.documentElement.dataset.dynamicTabs = String(tabs.length > 1);
+  function showToast(msg) {
+    const el = $('status-toast');
+    el.textContent = msg;
+    el.hidden = false;
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => { el.hidden = true; }, 1800);
+  }
 
-    const alive = new Set(tabs.map((t) => t.id));
-    for (const [k] of tabNodeCache) if (!alive.has(k.slice(2))) tabNodeCache.delete(k);
+  function getAppearance() {
+    return (appState && appState.settings && appState.settings.appearance) || {};
+  }
 
-    const structureKey = `${layout}|${state.splitView?.leftTabId || ''}:${state.splitView?.rightTabId || ''}|${tabs.map((t) => `${t.id}:${t.pinned ? 1 : 0}:${t.groupId || ''}`).join(',')}|${(state.groups || []).map((g) => `${g.id}:${g.collapsed ? 1 : 0}:${g.title}:${g.color}`).join(',')}`;
-    if (structureKey === lastTabLayoutKey) {
-      for (const t of tabs) {
-        const el = tabNodeCache.get(`${layout === 'vertical' && !t.pinned ? 'v' : 'h'}:${t.id}`);
-        if (el) patchTab(el, t, activeId);
+  function getToolbarPrefs() {
+    return (appState && appState.settings && appState.settings.toolbar) || {};
+  }
+
+  function getActiveTab() {
+    if (!appState || !appState.tabs) return null;
+    return appState.tabs.find((t) => t.id === appState.activeTabId) || appState.tabs[0] || null;
+  }
+
+  function isTabHibernated(tab) {
+    return Boolean(tab && (tab.hibernated || tab.discarded || hibernatedIds.has(tab.id)));
+  }
+
+  function getAllContainers() {
+    const base = (appState && appState.settings && appState.settings.people && appState.settings.people.containers) || [];
+    const seen = new Set(base.map((c) => c.id));
+    const list = base.slice();
+    for (const c of runtimeContainers.values()) {
+      if (!seen.has(c.id)) list.push(c);
+    }
+    return list;
+  }
+
+  function getTabContainerId(tab) {
+    if (!tab) return null;
+    if (tab.containerId !== undefined) return tab.containerId || null;
+    return tabContainerOverrides.get(tab.id) || null;
+  }
+
+  function getTabContainer(tab) {
+    const cid = getTabContainerId(tab);
+    if (!cid) return null;
+    return getAllContainers().find((c) => c.id === cid) || null;
+  }
+
+  function assignTabContainer(tabId, containerId) {
+    const t = appState && appState.tabs && appState.tabs.find((x) => x.id === tabId);
+    if (typeof api.setTabContainer === 'function') {
+      try {
+        const res = api.setTabContainer(tabId, containerId || null);
+        if (res && typeof res.catch === 'function') res.catch(() => {});
+        if (t) t.containerId = containerId || null;
+        return;
+      } catch {}
+    }
+    if (containerId) tabContainerOverrides.set(tabId, containerId);
+    else tabContainerOverrides.delete(tabId);
+    if (t) t.containerId = containerId || null;
+    if (appState) render(appState);
+  }
+
+  function createTemporaryContainerForTab(tab) {
+    const temp = {
+      id: `temp-${Date.now()}-${++tempContainerSeq}`,
+      name: `Temporary ${tempContainerSeq}`,
+      color: '#5f6368',
+      icon: 'private',
+      temporary: true,
+    };
+    runtimeContainers.set(temp.id, temp);
+    if (tab) {
+      assignTabContainer(tab.id, temp.id);
+      showToast(`Opened in ${temp.name}`);
+    }
+  }
+
+  function getSplitState() {
+    const tabs = (appState && appState.tabs) || [];
+    const ext = appState && appState.splitView;
+    const extIds = Array.isArray(appState?.splitTabIds) && appState.splitTabIds.length === 2 ? appState.splitTabIds : null;
+    let candidate = null;
+    if (ext && typeof ext === 'object') {
+      const leftTabId = ext.leftTabId || ext.startTabId || (Array.isArray(ext.tabs) && ext.tabs[0]) || (Array.isArray(ext.tabIds) && ext.tabIds[0]);
+      const rightTabId = ext.rightTabId || ext.endTabId || (Array.isArray(ext.tabs) && ext.tabs[1]) || (Array.isArray(ext.tabIds) && ext.tabIds[1]);
+      if (leftTabId && rightTabId) {
+        candidate = {
+          leftTabId,
+          rightTabId,
+          ratio: Number(ext.ratio) || (localSplit ? localSplit.ratio : 0.5),
+          vertical: Boolean(ext.vertical),
+        };
       }
+    } else if (extIds) {
+      candidate = {
+        leftTabId: extIds[0],
+        rightTabId: extIds[1],
+        ratio: localSplit ? localSplit.ratio : 0.5,
+        vertical: localSplit ? Boolean(localSplit.vertical) : false,
+      };
+    }
+    if (!candidate && localSplit) candidate = localSplit;
+    if (!candidate) return null;
+    const hasL = tabs.some((t) => t.id === candidate.leftTabId);
+    const hasR = tabs.some((t) => t.id === candidate.rightTabId);
+    if (!hasL || !hasR || candidate.leftTabId === candidate.rightTabId) {
+      localSplit = null;
+      return null;
+    }
+    return candidate;
+  }
+
+  function setSplitViewState(leftTabId, rightTabId, ratio = 0.5, vertical = false) {
+    if (!leftTabId || !rightTabId || leftTabId === rightTabId) {
+      localSplit = null;
+      if (typeof api.closeSplitView === 'function') {
+        try {
+          const r = api.closeSplitView();
+          if (r && typeof r.catch === 'function') r.catch(() => {});
+        } catch {}
+      } else if (typeof api.setSplitView === 'function') {
+        try {
+          const r = api.setSplitView(null);
+          if (r && typeof r.catch === 'function') r.catch(() => {});
+        } catch {}
+      }
+      if (appState) render(appState);
       return;
     }
-    lastTabLayoutKey = structureKey;
+    localSplit = { leftTabId, rightTabId, ratio: Math.max(0.15, Math.min(0.85, ratio)), vertical: Boolean(vertical) };
+    if (typeof api.setSplitView === 'function') {
+      try {
+        const r = api.setSplitView(leftTabId, rightTabId, { ratio: localSplit.ratio, vertical: localSplit.vertical });
+        if (r && typeof r.catch === 'function') r.catch(() => {});
+      } catch {}
+    }
+    if (appState) render(appState);
+  }
 
-    if (layout === 'vertical') {
-      const pinnedEl = $('#vertical-pinned'); const listEl = $('#vertical-tabstrip');
-      pinnedEl.replaceChildren(); listEl.replaceChildren();
-      const split = state.splitView; const seenG = new Set(); const seenS = new Set();
-      for (const tab of tabs) {
-        if (tab.pinned) { pinnedEl.appendChild(getTabNode(tab, false)); continue; }
-        if (split?.leftTabId && split?.rightTabId && (tab.id === split.leftTabId || tab.id === split.rightTabId)) {
-          if (seenS.has(split.leftTabId)) continue;
-          seenS.add(split.leftTabId);
-          const w = Object.assign(document.createElement('div'), { className: 'h-vsplit-group' });
-          for (const sid of [split.leftTabId, split.rightTabId]) {
-            const st = tabs.find((x) => x.id === sid);
-            if (st) w.appendChild(getTabNode(st, true));
-          }
-          listEl.appendChild(w); continue;
+  async function openSplitViewWithPicker(leftTab) {
+    if (!leftTab || !appState || !appState.tabs) return;
+    const prevIds = new Set(appState.tabs.map((t) => t.id));
+    const idx = appState.tabs.findIndex((t) => t.id === leftTab.id);
+    await api.createTab({ url: 'helium://split-view-new-tab', index: idx >= 0 ? idx + 1 : undefined, activate: true });
+    const st = await api.getState();
+    const pickerTab = st?.tabs?.find((t) => !prevIds.has(t.id));
+    if (pickerTab) {
+      setSplitViewState(leftTab.id, pickerTab.id, 0.5, false);
+      api.activateTab(pickerTab.id);
+    }
+  }
+
+  async function replaceSplitPickerWithTab(pickerTabId, chosenTabId) {
+    const split = getSplitState();
+    if (!split || !chosenTabId || chosenTabId === split.leftTabId || chosenTabId === split.rightTabId) return;
+    const isRight = split.rightTabId === pickerTabId;
+    const keepId = isRight ? split.leftTabId : split.rightTabId;
+    const nextLeft = isRight ? keepId : chosenTabId;
+    const nextRight = isRight ? chosenTabId : keepId;
+    setSplitViewState(nextLeft, nextRight, split.ratio, split.vertical);
+    await api.closeTab(pickerTabId);
+    setSplitViewState(nextLeft, nextRight, split.ratio, split.vertical);
+    await api.activateTab(chosenTabId);
+  }
+
+  function toggleSplitForTab(tab, opts = {}) {
+    if (!tab || !appState || !appState.tabs) return;
+    const split = getSplitState();
+    if (split && (split.leftTabId === tab.id || split.rightTabId === tab.id)) {
+      setSplitViewState(null);
+      return;
+    }
+    const active = getActiveTab();
+    // Clicking the toolbar Split View icon (or splitting the active tab) opens Helium's right-pane picker page
+    if (opts.usePicker || !active || tab.id === active.id) {
+      openSplitViewWithPicker(tab);
+      return;
+    }
+    // Right-clicking a background tab -> pair active tab (left) with that tab (right)
+    setSplitViewState(active.id, tab.id, 0.5, false);
+  }
+
+  function getHomeUrl() {
+    const p = getAppearance();
+    if (p.toolbarHomeUrl === 'custom' && p.toolbarHomeCustomUrl && String(p.toolbarHomeCustomUrl).trim()) {
+      return String(p.toolbarHomeCustomUrl).trim();
+    }
+    return 'helium://newtab';
+  }
+
+  async function openUrlInSplitView(url) {
+    if (!url || !appState || !appState.tabs) return;
+    const active = getActiveTab();
+    const prevIds = new Set(appState.tabs.map((t) => t.id));
+    const idx = active ? appState.tabs.findIndex((t) => t.id === active.id) : -1;
+    await api.createTab({ url, index: idx >= 0 ? idx + 1 : undefined });
+    const st = await api.getState();
+    const added = st?.tabs?.find((t) => !prevIds.has(t.id));
+    if (added && active && active.id !== added.id) {
+      setSplitViewState(active.id, added.id, 0.5, false);
+      api.activateTab(added.id);
+    }
+  }
+
+  function extractDomain(url) {
+    if (!url || url === 'helium://newtab' || url === 'helium://split-view-new-tab') return 'New Tab';
+    if (url.startsWith('helium://')) return url.split('?')[0];
+    try { return new URL(url).hostname.replace(/^www\./, '') || url; } catch { return url; }
+  }
+
+  function extractOrigin(url) {
+    try { return new URL(url).origin; } catch { return ''; }
+  }
+
+  function faviconSvgForUrl(url) {
+    const u = String(url || '');
+    if (u.includes('wikipedia.org')) return FAVICON_WIKI;
+    if (u.includes('github.com')) return FAVICON_GITHUB;
+    if (u.includes('developer.mozilla.org')) return FAVICON_MDN;
+    if (u.includes('news.ycombinator.com')) return FAVICON_HN;
+    if (u.includes('nts.live')) return FAVICON_NTS;
+    if (u.includes('youtube.com')) return FAVICON_YT;
+    if (u.includes('caniuse.com')) return FAVICON_CIU;
+    if (u.includes('doc.rust-lang.org')) return FAVICON_RUST;
+    if (u.includes('w3.org')) return FAVICON_W3C;
+    if (u.includes('helium.computer') || u === 'helium://newtab' || u === 'helium://split-view-new-tab') return uniqueHeliumLogo();
+    if (u.startsWith('helium://settings')) return FAVICON_SETTINGS;
+    if (u.startsWith('helium://extensions')) return FAVICON_EXT;
+    if (u.startsWith('helium://bookmarks')) return FAVICON_BM;
+    if (u.startsWith('helium://history')) return FAVICON_HIST;
+    if (u.startsWith('helium://downloads')) return FAVICON_DL;
+    return FAVICON_GLOBE;
+  }
+
+  /* ── Apply Helium State to DOM ───────────────────────────────────────── */
+  function updateLocationBarGeometry() {
+    const slot = $('location-slot');
+    const toolbar = $('toolbar-view');
+    if (!slot || !toolbar) return;
+    const tbRect = toolbar.getBoundingClientRect();
+    const slotRect = slot.getBoundingClientRect();
+    if (!tbRect.width || !slotRect.width) return;
+    const pct = tbRect.width >= 1000 ? 12 : tbRect.width >= 800 ? 10 : tbRect.width >= 600 ? 5 : 0;
+    const reduction = Math.floor((tbRect.width * pct) / 100);
+    const centeredW = Math.max(180, Math.min(700, Math.floor(slotRect.width - reduction)));
+    const idealLeftInToolbar = (tbRect.width - centeredW) / 2;
+    const slotStartInToolbar = slotRect.left - tbRect.left;
+    const slotEndInToolbar = slotRect.right - tbRect.left;
+    const clampedLeftInToolbar = Math.max(
+      slotStartInToolbar,
+      Math.min(slotEndInToolbar - centeredW, idealLeftInToolbar)
+    );
+    const offsetInSlot = Math.max(0, Math.round(clampedLeftInToolbar - slotStartInToolbar));
+    root.style.setProperty('--h-centered-w', `${centeredW}px`);
+    root.style.setProperty('--h-centered-offset', `${offsetInSlot}px`);
+    root.style.setProperty('--h-centered-right', '0px');
+  }
+
+  function applyStateToDom() {
+    const p = getAppearance();
+    const tb = getToolbarPrefs();
+    const perf = (appState && appState.settings && appState.settings.performance) || {};
+    const tabCount = (appState && appState.tabs && appState.tabs.length) || 0;
+    const showHome = tb.showHome !== undefined ? Boolean(tb.showHome) : Boolean(p.showHomeButton);
+
+    root.dataset.layout = 'vertical';
+    root.dataset.density = 'default';
+    root.dataset.theme = p.theme || 'light';
+    root.dataset.accent = p.accent || 'grayscale';
+    root.dataset.atmosphere = p.atmosphereTheme || 'off';
+    root.dataset.ambientGlow = String(p.ambientPageGlow !== false);
+    root.dataset.zen = String(Boolean(p.zen));
+    root.dataset.zenSidebarPinned = String(Boolean(p.zenSidebarPinned));
+    root.dataset.zenTopPinned = String(Boolean(p.zenTopPinned));
+    root.dataset.centeredBar = 'true';
+    root.dataset.minimalUrl = 'true';
+    root.dataset.showProgress = String(p.showProgressBar !== false);
+    root.dataset.showHome = String(showHome);
+    root.dataset.showZoom = String(p.showZoomIndicator !== false);
+    root.dataset.roundedFrame = String(Boolean(p.roundedFrame));
+    root.dataset.bookmarks = String(Boolean(p.bookmarksBar));
+    const prevSide = root.dataset.verticalSide;
+    const hadSidebarState = root.dataset.sidebarHidden !== undefined;
+    const prevSidebarHidden = root.dataset.sidebarHidden === 'true';
+    const nextSide = p.verticalSide === 'right' ? 'right' : 'left';
+    const nextCollapsed = Boolean(p.verticalCollapsed);
+    const sidebarAlwaysShown = p.zen ? Boolean(p.zenSidebarPinned && !nextCollapsed) : !nextCollapsed;
+    const nextSidebarHidden = !sidebarAlwaysShown;
+    if (prevSide && prevSide !== nextSide) {
+      root.classList.add('is-vtab-resizing');
+      requestAnimationFrame(() => requestAnimationFrame(() => root.classList.remove('is-vtab-resizing')));
+    }
+    if (!hadSidebarState) {
+      root.classList.toggle('is-vtab-floating', nextSidebarHidden);
+    } else if (!prevSidebarHidden && nextSidebarHidden) {
+      // Slide out docked in lockstep first, then switch off-screen sidebar to independent rounded floating card
+      verticalHoverBlockUntil = Date.now() + 280;
+      clearTimeout(zenHoverTimer); zenHoverTimer = null;
+      clearTimeout(verticalFloatTimer); verticalFloatTimer = null;
+      root.classList.remove('is-vertical-hover-expanded', 'is-zen-side-open', 'is-vtab-floating');
+      verticalFloatTimer = setTimeout(() => {
+        verticalFloatTimer = null;
+        if (root.dataset.sidebarHidden === 'true' && !root.classList.contains('is-vtab-floating')) {
+          root.classList.add('is-vtab-resizing', 'is-vtab-floating');
+          void $('vertical-sidebar')?.offsetWidth;
+          root.classList.remove('is-vtab-resizing');
         }
-        if (tab.groupId && groups.has(tab.groupId)) {
-          if (seenG.has(tab.groupId)) continue;
-          seenG.add(tab.groupId);
-          const g = groups.get(tab.groupId);
-          const gEl = Object.assign(document.createElement('div'), { className: `h-vtab-group${g.collapsed ? ' is-collapsed' : ''}` });
-          gEl.style.setProperty('--tab-group-color', GROUP_COLORS[g.color] || g.color || '#3551D2');
-          const hdr = Object.assign(document.createElement('div'), { className: 'h-vtab-group-header', innerHTML: `<span>${g.collapsed ? '▸' : '▾'}</span><span class="h-tab-title">${esc(g.title || 'Group')}</span>` });
-          hdr.onclick = () => api.setGroupCollapsed(g.id, !g.collapsed);
-          const body = Object.assign(document.createElement('div'), { className: 'h-vtab-group-body' });
-          tabs.filter((x) => x.groupId === g.id && !x.pinned).forEach((gt) => body.appendChild(getTabNode(gt, true)));
-          gEl.append(hdr, body); listEl.appendChild(gEl); continue;
-        }
-        listEl.appendChild(getTabNode(tab, true));
+      }, 260);
+    } else if (prevSidebarHidden && !nextSidebarHidden) {
+      clearTimeout(verticalFloatTimer); verticalFloatTimer = null;
+      const wasHoverOpen = root.classList.contains('is-vertical-hover-expanded');
+      if (!wasHoverOpen && root.classList.contains('is-vtab-floating')) {
+        // Snap invisible off-screen sidebar back to docked geometry before sliding in
+        root.classList.add('is-vtab-resizing');
+        root.classList.remove('is-vtab-floating');
+        void $('vertical-sidebar')?.offsetWidth;
+        root.classList.remove('is-vtab-resizing');
+      } else {
+        root.classList.remove('is-vtab-floating', 'is-vertical-hover-expanded');
       }
-      return;
     }
 
-    const box = layout === 'compact' ? $('#compact-tabstrip-scroll') : $('#tabstrip-scroll');
-    if (!box) return;
-    box.replaceChildren();
-    const seenG = new Set();
-    for (const tab of tabs) {
-      if (tab.groupId && groups.has(tab.groupId) && !seenG.has(tab.groupId)) {
-        seenG.add(tab.groupId);
-        const g = groups.get(tab.groupId);
-        const c = Object.assign(document.createElement('button'), { type: 'button', className: 'h-group-chip', textContent: g.title || 'Group' });
-        c.style.setProperty('--tab-group-color', GROUP_COLORS[g.color] || g.color || '#3551D2');
-        c.onclick = () => api.setGroupCollapsed(g.id, !g.collapsed); box.appendChild(c);
-      }
-      if (tab.groupId && groups.get(tab.groupId)?.collapsed) continue;
-      box.appendChild(getTabNode(tab, false));
-    }
-  }
+    root.dataset.verticalCollapsed = String(nextCollapsed);
+    root.dataset.sidebarHidden = String(nextSidebarHidden);
+    root.dataset.verticalSide = nextSide;
+    root.dataset.verticalExpandHover = String(Boolean(p.verticalExpandOnHover));
+    root.dataset.dynamicTabs = String(tabCount > 1);
+    root.dataset.sidePanel = String(Boolean(appState && appState.sidePanelOpen));
+    root.dataset.sidePanelRight = String(p.sidePanelRight !== false);
+    root.dataset.incognito = String(Boolean(appState && appState.incognito));
+    root.dataset.dimHibernated = String(perf.dimHibernatedTabs !== false);
+    root.dataset.reducedMotion = String(Boolean(appState && appState.settings && appState.settings.accessibility && appState.settings.accessibility.reducedMotion));
 
-  function renderToolbar() {
-    const tab = getActiveTab();
-    $('#btn-back').disabled = !tab?.canGoBack;
-    $('#btn-forward').disabled = !tab?.canGoForward;
-    $('#btn-reload').title = tab?.loading ? 'Stop (Esc)' : 'Reload (Ctrl+R)';
-    const inp = $('#omnibox-input');
-    if (document.activeElement !== inp) {
-      inp.value = isInternalUrl(tab?.url) ? '' : (tab?.url || '');
-      const u = String(tab?.url || '').trim();
-      let host = '';
-      if (u && !isInternalUrl(u)) {
-        try { const p = new URL(u); host = state?.settings?.appearance?.minimalUrl !== false ? p.hostname.replace(/^www\./, '') : `${p.hostname}${p.pathname === '/' ? '' : p.pathname}`; } catch { host = u; }
-      }
-      $('#omnibox-display').innerHTML = host ? `<span class="h-loc-host">${esc(host)}</span>` : '<span class="h-loc-placeholder">Search or enter web address</span>';
-      $('#location-bar').classList.remove('has-input');
-    }
-    const prog = $('#location-progress');
-    prog.classList.toggle('is-loading', Boolean(tab?.loading));
-    prog.style.setProperty('--prog', tab?.loading ? '72%' : '0%');
-    const zPct = Math.round((tab?.zoomFactor || 1) * 100);
-    const zBtn = $('#btn-zoom-pill');
-    zBtn.hidden = !(state.settings?.toolbar?.showZoom !== false && zPct !== 100);
-    if (!zBtn.hidden) zBtn.textContent = `${zPct}%`;
-    $('#btn-bookmark-star').classList.toggle('is-bookmarked', Boolean(tab?.url && (state.bookmarks || []).some((b) => b.url === tab.url)));
-    $('#btn-split-view').classList.toggle('is-split-active', Boolean(state.splitView?.leftTabId));
-    $('#btn-split-view').setAttribute('aria-pressed', String(Boolean(state.splitView?.leftTabId)));
-    $('#btn-ublock').classList.toggle('is-paused', state.ublockEnabled === false);
-    $('#btn-side-panel').setAttribute('aria-pressed', String(Boolean(state.sidePanelOpen)));
-    if (state.settings?.appearance?.bookmarksBar) {
-      const items = (state.bookmarks || []).filter((b) => !b.parentId || b.parentId === 'root-bar' || b.parentId === 'bar').slice(0, 30);
-      $('#bookmarks-bar').innerHTML = items.map((b) => `<button class="h-bm-btn" type="button" data-url="${esc(b.url)}" title="${esc(b.url)}">${esc(b.title || b.url)}</button>`).join('');
-    }
-  }
-
-  async function renderPane(el, tab, fallback = 'browser') {
-    const kind = internalKind(tab, fallback);
-    if (!kind) {
-      el.classList.add('is-remote');
-      if (el.dataset.renderKey !== 'remote') { el.dataset.renderKey = 'remote'; el.innerHTML = ''; }
-      return;
-    }
-    el.classList.remove('is-remote');
-    const ui = await loadWebUI();
-    ui.renderPage(el, kind, tab?.url || '', state, api);
-  }
-
-  function renderViewports() {
-    if (!state || state.stealthCover) return;
-    const frame = $('#contents-frame');
-    const sp = state.splitView;
-    const isSplit = Boolean(state.visiblePage === 'browser' && sp?.leftTabId && sp?.rightTabId);
-    frame.classList.toggle('is-split', isSplit);
-    frame.classList.toggle('is-split-vertical', isSplit && splitOrientation === 'vertical');
-    $('#split-resizer').hidden = !isSplit;
-    $('#split-pane-end').hidden = !isSplit;
-    if (isSplit) {
-      $('#split-pane-start').style.flex = `${splitRatio} 1 0`;
-      $('#split-pane-end').style.flex = `${1 - splitRatio} 1 0`;
-      $('#split-pane-start').classList.toggle('is-active', state.activeTabId === sp.leftTabId);
-      $('#split-pane-end').classList.toggle('is-active', state.activeTabId === sp.rightTabId);
-      renderPane($('#viewport'), state.tabs.find((t) => t.id === sp.leftTabId), 'browser');
-      renderPane($('#viewport-secondary'), state.tabs.find((t) => t.id === sp.rightTabId), 'browser');
+    if (customVtabWidth >= 160 && customVtabWidth <= 400) {
+      root.style.setProperty('--h-vtab-w', `${customVtabWidth}px`);
     } else {
-      $('#split-pane-start').style.flex = '1 1 0';
-      $('#split-pane-start').classList.add('is-active');
-      renderPane($('#viewport'), getActiveTab(), state.visiblePage);
-      $('#viewport-secondary').innerHTML = ''; $('#viewport-secondary').dataset.renderKey = '';
+      root.style.removeProperty('--h-vtab-w');
     }
-    const side = $('#side-panel');
-    side.hidden = !state.sidePanelOpen;
-    if (state.sidePanelOpen) {
-      const view = state.sidePanelView || 'bookmarks';
-      $('#side-panel-select').value = view;
-      loadWebUI().then((ui) => ui.renderSidePanel($('#side-panel-body'), view, state, api));
+
+    // Track initial pinned URLs cleanly
+    if (appState && Array.isArray(appState.tabs)) {
+      for (const t of appState.tabs) {
+        if (t.pinned) {
+          if (!t.pinnedUrl && !pinnedUrls.has(t.id)) pinnedUrls.set(t.id, t.url);
+        } else {
+          pinnedUrls.delete(t.id);
+        }
+      }
     }
-    reportViewport(false);
+
+    // Single sidebar toggle button (#btn-vertical-collapse): switches strictly between
+    // Always Show tab bar and Hidden (hover edge to reveal), sitting above whichever side the sidebar is on.
+    const colBtn = $('btn-vertical-collapse');
+    const tbLeft = document.querySelector('.h-toolbar-left');
+    const tbRight = document.querySelector('.h-toolbar-right');
+    const appMenuBtn = $('btn-app-menu');
+    if (colBtn && tbLeft && tbRight && appMenuBtn) {
+      colBtn.hidden = tb.showSidePanel === false;
+      colBtn.innerHTML = vecSvg(p.verticalSide === 'right' ? VEC.sidebarRight : VEC.sidebarLeft);
+      colBtn.setAttribute('aria-pressed', String(sidebarAlwaysShown));
+      colBtn.title = sidebarAlwaysShown ? 'Hide tab bar (hover edge to show) (Ctrl+S)' : 'Always show tab bar (Ctrl+S)';
+      colBtn.setAttribute('aria-label', sidebarAlwaysShown ? 'Hide tab bar' : 'Always show tab bar');
+      if (p.verticalSide === 'right') {
+        if (colBtn.parentElement !== tbRight || appMenuBtn.nextElementSibling !== colBtn) {
+          appMenuBtn.after(colBtn);
+        }
+      } else if (colBtn.parentElement !== tbLeft || tbLeft.firstElementChild !== colBtn) {
+        tbLeft.prepend(colBtn);
+      }
+    }
+
+    // Toolbar visibility prefs (toolbar-button-prefs.patch + split_tabs_button.cc)
+    const activeTab = getActiveTab();
+    const curSplit = getSplitState();
+    const isActiveInSplit = Boolean(curSplit && activeTab && (activeTab.id === curSplit.leftTabId || activeTab.id === curSplit.rightTabId));
+
+    $('btn-back').hidden = tb.showBack === false;
+    $('btn-forward').hidden = tb.showForward === false;
+    $('btn-reload').hidden = tb.showReload === false;
+    $('btn-home').hidden = !showHome;
+    $('btn-tab-search').hidden = tb.showTabSearch === false;
+    // Split View toolbar button stays visible at the top bar at all times
+    $('btn-split-view').hidden = false;
+    $('btn-downloads').hidden = tb.showDownloads === false;
+    $('btn-media').hidden = tb.showMedia === false;
+    $('btn-extensions').hidden = tb.showExtensions === false;
+    $('btn-profile').hidden = !(appState && appState.incognito) && tb.showProfile === false;
+    $('btn-app-menu').hidden = tb.showMenu === false;
+
+    // Update #btn-profile with active tab container or customized profile avatar
+    const activeContainer = getTabContainer(activeTab);
+    const profBtn = $('btn-profile');
+    const pe = (appState && appState.settings && appState.settings.people) || {};
+    const profList = Array.isArray(pe.profiles) && pe.profiles.length
+      ? pe.profiles
+      : [{ id: 'prof-1', name: pe.profileName || 'Person 1', color: '#3450d1', avatar: 'default' }];
+    const activeProf = profList.find((x) => x.id === pe.activeProfileId) || profList[0];
+    const isCustomProf = Boolean(
+      activeProf && (
+        (activeProf.avatar && activeProf.avatar !== 'default') ||
+        (activeProf.color && activeProf.color.toLowerCase() !== '#3450d1' && activeProf.color.toLowerCase() !== '#3551d2') ||
+        (activeProf.name && activeProf.name !== 'Person 1') ||
+        profList.length > 1
+      )
+    );
+    if (appState && appState.incognito) {
+      profBtn.innerHTML = vecSvg(VEC.incognito);
+      profBtn.title = 'Incognito';
+      profBtn.setAttribute('aria-label', 'Incognito');
+      delete profBtn.dataset.containerId;
+    } else if (activeContainer) {
+      profBtn.innerHTML = containerIconSvg(activeContainer.icon, activeContainer.color);
+      profBtn.title = `${activeContainer.name} container`;
+      profBtn.setAttribute('aria-label', `${activeContainer.name} container`);
+      profBtn.dataset.containerId = activeContainer.id;
+    } else if (isCustomProf) {
+      const av = activeProf.avatar || 'default';
+      const bg = esc(activeProf.color || '#3450d1');
+      let inner = esc((activeProf.name || 'P')[0].toUpperCase());
+      if (typeof av === 'string' && av.startsWith('data:image/')) {
+        inner = `<img src="${esc(av)}" alt="" />`;
+      } else {
+        const preset = (webui.PROFILE_AVATARS || []).find((a) => a.id === av);
+        if (preset && preset.svg) inner = preset.svg;
+      }
+      profBtn.innerHTML = `<span class="h-tb-prof-avatar" style="background:${bg};">${inner}</span>`;
+      profBtn.title = activeProf.name || 'Profile';
+      profBtn.setAttribute('aria-label', activeProf.name || 'Profile');
+      delete profBtn.dataset.containerId;
+    } else {
+      profBtn.innerHTML = DEFAULT_PROFILE_SVG;
+      profBtn.title = activeProf?.name || 'Profile';
+      profBtn.setAttribute('aria-label', activeProf?.name || 'Profile');
+      delete profBtn.dataset.containerId;
+    }
+
+    $('bookmarks-bar').hidden = !p.bookmarksBar;
+    $('side-panel').hidden = !(appState && appState.sidePanelOpen);
+    $('btn-ublock').classList.toggle('is-paused', !(appState && appState.ublockEnabled));
+    $('btn-ublock').classList.toggle('is-disabled', !(appState && appState.ublockEnabled));
+
+    if (appState && appState.sidePanelOpen) {
+      const spView = (appState.sidePanelView === 'history') ? 'history' : 'bookmarks';
+      $('side-panel-select').value = spView;
+      webui.renderSidePanelBody($('side-panel-body'), spView, appState, api, showToast, faviconSvgForUrl);
+    }
+
+    if (!p.zen) {
+      clearTimeout(zenTopTimer); zenTopTimer = null;
+      clearTimeout(zenSideTimer); zenSideTimer = null;
+      clearTimeout(zenWindowTimer); zenWindowTimer = null;
+      root.classList.remove('is-zen-top-open', 'is-zen-side-open');
+    } else {
+      if (p.zenTopPinned) { clearTimeout(zenTopTimer); zenTopTimer = null; root.classList.remove('is-zen-top-open'); }
+      if (p.zenSidebarPinned) { clearTimeout(zenSideTimer); zenSideTimer = null; root.classList.remove('is-zen-side-open'); }
+    }
+    if (!nextSidebarHidden) {
+      clearTimeout(zenHoverTimer); zenHoverTimer = null;
+      root.classList.remove('is-vertical-hover-expanded');
+    }
+    updateZenSideTopVar();
+    if (p.zen) updateZenRevealLocks();
+    updateLocationBarGeometry();
+    requestAnimationFrame(updateLocationBarGeometry);
+
+    reportElectronViewport();
   }
 
-  function reportViewport(force = false) {
-    if (document.body.classList.contains('stealth-cover')) return;
-    const r = $('#viewport')?.getBoundingClientRect();
-    if (!r || r.width < 10 || r.height < 10) return;
-    const p = { x: Math.round(r.left), y: Math.round(r.top), width: Math.max(1, Math.round(r.width)), height: Math.max(1, Math.round(r.height)), version: ++viewportVer, stable: true, secondary: null };
-    if (!$('#split-pane-end').hidden) {
-      const r2 = $('#viewport-secondary').getBoundingClientRect();
-      if (r2.width >= 10 && r2.height >= 10) p.secondary = { x: Math.round(r2.left), y: Math.round(r2.top), width: Math.max(1, Math.round(r2.width)), height: Math.max(1, Math.round(r2.height)) };
+  
+  let lastViewportKey = '';
+  let overlayMirrorActive = false;
+  let overlaySyncRaf = 0;
+
+  function normalizeInternalUrl(tab) {
+    if (!tab) return 'helium://newtab';
+    const raw = String(tab.url || '').trim();
+    const lp = String(tab.localPage || '').trim().toLowerCase();
+    if (!raw || raw === 'about:blank' || raw === 'gemini://home' || raw === 'helium://home') return 'helium://newtab';
+    if (raw.startsWith('gemini://settings')) return raw.replace('gemini://', 'helium://');
+    if (raw.startsWith('gemini://favorites')) return 'helium://bookmarks';
+    if (raw.startsWith('gemini://bookmarks')) return 'helium://bookmarks';
+    if (raw.startsWith('gemini://history')) return 'helium://history';
+    if (raw.startsWith('gemini://downloads')) return 'helium://downloads';
+    if (raw.startsWith('gemini://extensions')) return 'helium://extensions';
+    if (raw.startsWith('helium://')) return raw;
+    if (/^(https?:|file:|data:|chrome-extension:)/i.test(raw)) return raw;
+    if (lp === 'settings') return 'helium://settings';
+    if (lp === 'favorites' || lp === 'bookmarks') return 'helium://bookmarks';
+    if (lp === 'history') return 'helium://history';
+    if (lp === 'downloads') return 'helium://downloads';
+    if (lp === 'extensions') return 'helium://extensions';
+    if (lp === 'split-view-new-tab') return 'helium://split-view-new-tab';
+    return 'helium://newtab';
+  }
+
+  function isRemoteUrl(url) {
+    return /^(https?:|file:)/i.test(String(url || '').trim());
+  }
+
+  function hasLiveRemoteView() {
+    if (document.body.classList.contains('stealth-cover')) return false;
+    const active = getActiveTab();
+    if (active && isRemoteUrl(active.url)) return true;
+    const split = getSplitState();
+    if (split && Array.isArray(appState?.tabs)) {
+      const lt = appState.tabs.find((t) => t.id === split.leftTabId);
+      const rt = appState.tabs.find((t) => t.id === split.rightTabId);
+      if ((lt && isRemoteUrl(lt.url)) || (rt && isRemoteUrl(rt.url))) return true;
     }
-    const key = JSON.stringify([p.x, p.y, p.width, p.height, p.secondary]);
+    return false;
+  }
+
+  function dismissOverlayMirror() {
+    overlaySyncRaf = 0;
+    if (!overlayMirrorActive) return;
+    overlayMirrorActive = false;
+    api.dismissOverlay?.();
+  }
+
+  function syncOverlayMirrorNow() {
+    overlaySyncRaf = 0;
+    if (api.isMock || typeof api.showOverlay !== 'function') return;
+    const openMenus = [...ALL_POPUPS, 'modal-backdrop'].map((id) => $(id)).filter((el) => el && !el.hidden);
+    const omni = $('omnibox-popup');
+    const omniOpen = Boolean(omni && !omni.hidden);
+    const findBar = $('find-bar');
+    const findOpen = Boolean(findBar && !findBar.hidden);
+
+    if (!hasLiveRemoteView() || (!openMenus.length && !omniOpen && !findOpen)) {
+      dismissOverlayMirror();
+      return;
+    }
+
+    const targets = [];
+    if (openMenus.length) targets.push(...openMenus);
+    if (omniOpen) targets.push(omni);
+    if (findOpen) targets.push(findBar);
+
+    let seq = 0;
+    let html = '';
+    for (const el of targets) {
+      el.querySelectorAll('button, a, input, select, textarea, [role="menuitem"], [role="option"], [data-sub], [data-cmd], [data-nav], [data-action], .h-omni-row').forEach((n) => {
+        n.dataset.ovId = 'ov-' + (seq++);
+      });
+      const clone = el.cloneNode(true);
+      clone.removeAttribute('hidden');
+      const origInputs = el.querySelectorAll('input, select, textarea');
+      const cloneInputs = clone.querySelectorAll('input, select, textarea');
+      origInputs.forEach((src, i) => {
+        const dst = cloneInputs[i];
+        if (!dst) return;
+        if (src.tagName === 'SELECT') {
+          [...dst.options].forEach((opt) => {
+            if (opt.value === src.value) opt.setAttribute('selected', '');
+            else opt.removeAttribute('selected');
+          });
+        } else if (src.type === 'checkbox' || src.type === 'radio') {
+          if (src.checked) dst.setAttribute('checked', '');
+          else dst.removeAttribute('checked');
+        } else if (src.tagName === 'TEXTAREA') {
+          dst.textContent = src.value || '';
+        } else {
+          dst.setAttribute('value', src.value || '');
+        }
+      });
+      if (el === omni) {
+        const r = omni.getBoundingClientRect();
+        clone.style.position = 'fixed';
+        clone.style.left = Math.round(r.left) + 'px';
+        clone.style.top = Math.round(r.top) + 'px';
+        clone.style.width = Math.round(r.width) + 'px';
+      } else if (el === findBar) {
+        const r = findBar.getBoundingClientRect();
+        clone.style.position = 'fixed';
+        clone.style.left = Math.round(r.left) + 'px';
+        clone.style.top = Math.round(r.top) + 'px';
+        clone.style.right = 'auto';
+      }
+      html += clone.outerHTML;
+    }
+
+    const onlyPanelEl = (!openMenus.length && omniOpen && !findOpen) ? omni
+      : (!openMenus.length && !omniOpen && findOpen) ? findBar : null;
+    const boundsMode = onlyPanelEl ? 'panel' : 'viewport';
+    let bounds = null;
+    if (onlyPanelEl) {
+      const r = onlyPanelEl.getBoundingClientRect();
+      bounds = { x: Math.max(0, Math.floor(r.left - 2)), y: Math.max(0, Math.floor(r.top - 2)), width: Math.max(1, Math.ceil(r.width + 6)), height: Math.max(1, Math.ceil(r.height + 10)) };
+    }
+    const themeAttrs = {
+      theme: root.dataset.theme || 'light',
+      accent: root.dataset.accent || 'grayscale',
+      atmosphere: root.dataset.atmosphere || 'off',
+      density: root.dataset.density || 'default',
+      incognito: root.dataset.incognito || 'false',
+    };
+    overlayMirrorActive = true;
+    api.showOverlay('html-mirror', { html, themeAttrs, boundsMode }, bounds, { focus: !onlyPanelEl });
+  }
+
+  function scheduleOverlayMirror() {
+    if (overlaySyncRaf) return;
+    overlaySyncRaf = 1;
+    queueMicrotask(syncOverlayMirrorNow);
+  }
+
+  function reportElectronViewport(force = false) {
+    if (api.isMock || typeof api.reportViewport !== 'function') return;
+    if (document.body.classList.contains('stealth-cover')) return;
+    const primaryEl = $('viewport') || $('contents-frame');
+    if (!primaryEl) return;
+    const r = primaryEl.getBoundingClientRect();
+    if (r.width < 1 || r.height < 1) return;
+    const payload = {
+      x: Math.round(r.left), y: Math.round(r.top),
+      width: Math.max(0, Math.round(r.width)), height: Math.max(0, Math.round(r.height)),
+    };
+    const pEnd = $('split-pane-end');
+    const secEl = $('viewport-secondary');
+    if (pEnd && !pEnd.hidden && secEl) {
+      const sr = secEl.getBoundingClientRect();
+      if (sr.width >= 1 && sr.height >= 1) {
+        payload.secondary = { x: Math.round(sr.left), y: Math.round(sr.top), width: Math.round(sr.width), height: Math.round(sr.height) };
+      }
+    }
+    const key = JSON.stringify(payload);
     if (!force && key === lastViewportKey) return;
     lastViewportKey = key;
-    api.reportViewport(p);
+    api.reportViewport(payload);
   }
 
-  function applyState(next) {
-    if (!next) return;
-    state = next;
-    applyTheme(state.settings);
-    const isStealth = Boolean(state.stealthCover);
-    document.body.classList.toggle('stealth-cover', isStealth);
-    document.body.classList.toggle('stealth-dark', state.stealthDark === true);
-    document.body.classList.toggle('stealth-light', state.stealthDark === false);
-    if ($('#stealth-bar')) $('#stealth-bar').hidden = !isStealth;
-    if (wasStealth && !isStealth) {
-      closePopups(); lastViewportKey = ''; reportViewport(true);
-      requestAnimationFrame(() => reportViewport(true));
+  function showTabHoverCard(tab, anchorEl) {
+    if (tabDrag) return;
+    const card = $('tab-hover-card');
+    if (!card || !tab || !anchorEl) return;
+    const container = getTabContainer(tab);
+    const domain = extractDomain(tab.url);
+    const hib = isTabHibernated(tab);
+    card.innerHTML = `
+      <div class="h-hover-title">${esc(tab.title || 'New Tab')}</div>
+      <div class="h-hover-domain">
+        ${container ? `<span class="h-hover-container" style="color:${esc(container.color)}">${esc(container.name)}</span> · ` : ''}<span>${esc(domain)}</span>${hib ? ' · Hibernated' : ''}
+      </div>
+    `;
+    card.hidden = false;
+    const ar = anchorEl.getBoundingClientRect();
+    const cw = card.offsetWidth || 200;
+    const ch = card.offsetHeight || 48;
+    const isVert = anchorEl.classList.contains('h-vtab');
+    const rightSide = getAppearance().verticalSide === 'right';
+    let left;
+    let top;
+    if (isVert) {
+      left = rightSide ? Math.max(8, ar.left - cw - 6) : Math.min(window.innerWidth - cw - 8, ar.right + 6);
+      top = Math.max(8, Math.min(window.innerHeight - ch - 8, ar.top));
+    } else {
+      left = Math.max(8, Math.min(window.innerWidth - cw - 8, ar.left));
+      top = Math.min(window.innerHeight - ch - 8, ar.bottom + 6);
     }
-    wasStealth = isStealth;
-    if (isStealth) return;
-    renderTabs(); renderToolbar(); renderViewports();
+    card.style.left = `${Math.round(left)}px`;
+    card.style.top = `${Math.round(top)}px`;
   }
 
-  function closePopups() {
-    $('#popup-layer').hidden = true; $('#popup-layer').innerHTML = '';
-    $('#omnibox-popup').hidden = true; $('#modal-backdrop').hidden = true;
-    $('#location-bar').setAttribute('aria-expanded', 'false');
-    if (hasLiveRemoteView()) api.dismissOverlay();
+  function hideTabHoverCard() {
+    clearTimeout(hoverCardTimer);
+    const card = $('tab-hover-card');
+    if (card) card.hidden = true;
   }
 
-  async function dispatchAction(act, p = {}) {
-    if (act === 'find') return openFindBar();
-    if (act === 'clear-data-modal') return openClearDataModal();
-    if (act === 'split-enter') {
-      const l = p.leftTabId || getActiveTab()?.id; if (!l) return;
-      const other = state.tabs.find((t) => t.id !== l);
-      const r = p.rightTabId || other?.id || await api.createTab('helium://split-view-new-tab', { activate: false });
-      if (l && r && l !== r) return api.setSplitView(l, r);
+  function cancelSplitDropHover() {
+    clearTimeout(splitDropTimer);
+    splitDropTimer = null;
+    splitDropPendingSide = null;
+    updateSplitDropTargetsVisible(false);
+  }
+
+  function updateSplitDropTargetsVisible(visible, side = null) {
+    const startEl = $('split-drop-start');
+    const endEl = $('split-drop-end');
+    if (!startEl || !endEl) return;
+    if (!visible) {
+      startEl.classList.remove('is-visible', 'is-hot');
+      endEl.classList.remove('is-visible', 'is-hot');
       return;
     }
-    if (act === 'split-swap') return state?.splitView?.leftTabId && api.setSplitView(state.splitView.rightTabId, state.splitView.leftTabId);
-    if (act === 'split-orient') { splitOrientation = splitOrientation === 'horizontal' ? 'vertical' : 'horizontal'; return renderViewports(); }
-    if (SHARED_ACTIONS[act]) return SHARED_ACTIONS[act](p);
+    const allow = !appState?.settings?.behavior || appState.settings.behavior.splitViewDragAndDrop !== false;
+    const canSplit = allow && appState && appState.tabs && appState.tabs.length > 1;
+    startEl.classList.toggle('is-visible', Boolean(canSplit && (!side || side === 'start')));
+    endEl.classList.toggle('is-visible', Boolean(canSplit && (!side || side === 'end')));
   }
 
-  const rectOf = (elOrPt) => elOrPt instanceof Element
-    ? (() => { const r = elOrPt.getBoundingClientRect(); return { x: Math.round(r.left), y: Math.round(r.top), width: Math.round(r.width), height: Math.round(r.height) }; })()
-    : { x: Math.round(elOrPt.x), y: Math.round(elOrPt.y), width: 1, height: 1 };
-
-  function showMenu(items, target, { alignRight = false } = {}) {
-    const anchor = rectOf(target);
-    if (hasLiveRemoteView()) return api.showOverlay('menu', { items, anchor, alignRight, settings: state.settings }, anchor);
-    closePopups();
-    const layer = $('#popup-layer'); layer.hidden = false;
-    const m = buildMenuDom(items, (a, p, c) => { if (c) closePopups(); dispatchAction(a, p); });
-    layer.appendChild(m); placeFloating(m, anchor, alignRight);
+  function scheduleSplitDropForEdge(side) {
+    const allow = !appState?.settings?.behavior || appState.settings.behavior.splitViewDragAndDrop !== false;
+    if (!allow || !dragTabId || !appState || appState.tabs.length < 2) {
+      cancelSplitDropHover();
+      return;
+    }
+    const cur = getActiveTab();
+    if (!cur || dragTabId === cur.id) {
+      cancelSplitDropHover();
+      return;
+    }
+    if (splitDropPendingSide === side) return;
+    clearTimeout(splitDropTimer);
+    splitDropPendingSide = side;
+    // Matches MultiContentsDropTargetView kShowDropTargetForTabDelay = 500ms
+    splitDropTimer = setTimeout(() => {
+      splitDropTimer = null;
+      if (dragTabId && splitDropPendingSide === side) {
+        updateSplitDropTargetsVisible(true, side);
+      }
+    }, 500);
   }
 
-  function showBubble(kind, target, data = {}, alignRight = true) {
-    const anchor = rectOf(target);
-    if (hasLiveRemoteView()) return api.showOverlay('bubble', { kind, data, anchor, alignRight, settings: state.settings }, anchor);
-    closePopups();
-    const layer = $('#popup-layer'); layer.hidden = false;
-    const b = Object.assign(document.createElement('div'), { className: 'h-bubble' });
-    renderBubbleContent(b, kind, data, (a, p) => { closePopups(); dispatchAction(a, p); }, closePopups);
-    layer.appendChild(b); placeFloating(b, anchor, alignRight);
+  function clearTabDragIndicators() {
+    document.querySelectorAll('.is-drag-over, .is-drag-over-before, .is-drag-over-after, .is-dragging')
+      .forEach((n) => n.classList.remove('is-drag-over', 'is-drag-over-before', 'is-drag-over-after', 'is-dragging'));
+  }
+
+  function createTabNode(tab, isVertical) {
+    const active = appState && tab.id === appState.activeTabId;
+    const split = getSplitState();
+    const inSplit = Boolean(split && (split.leftTabId === tab.id || split.rightTabId === tab.id));
+    const hib = isTabHibernated(tab);
+    const group = tab.groupId && (appState.groups || []).find((g) => g.id === tab.groupId);
+    const el = document.createElement('div');
+    el.className = (isVertical ? 'h-vtab' : 'h-tab')
+      + (active ? ' is-active' : '')
+      + (tab.pinned ? ' is-pinned' : '')
+      + (hib ? ' is-hibernated' : '')
+      + (inSplit ? ' is-split' : '')
+      + (isVertical && group ? ' is-in-group' : '');
+    el.setAttribute('role', 'tab');
+    el.setAttribute('aria-selected', String(active));
+    el.dataset.tabId = tab.id;
+    el.draggable = !isVertical;
+
+    if (group) {
+      el.dataset.groupColor = group.color;
+      el.style.setProperty('--tab-group-color', group.color);
+    }
+    const container = getTabContainer(tab);
+    if (container) {
+      el.dataset.containerColor = container.color;
+      el.style.setProperty('--tab-container-color', container.color);
+    }
+
+    const fav = document.createElement('span');
+    fav.className = 'h-tab-favicon';
+    fav.innerHTML = faviconSvgForUrl(tab.url);
+    el.appendChild(fav);
+
+    if (tab.audible || tab.muted) {
+      const audioBtn = document.createElement('button');
+      audioBtn.type = 'button';
+      audioBtn.className = 'h-tab-audio';
+      audioBtn.title = tab.muted ? 'Unmute tab' : 'Mute tab';
+      audioBtn.innerHTML = vecSvg(tab.muted ? VEC.volumeOff : VEC.volumeUp);
+      audioBtn.addEventListener('click', (e) => { e.stopPropagation(); api.muteTab(tab.id, !tab.muted); });
+      el.appendChild(audioBtn);
+    }
+
+    const title = document.createElement('span');
+    title.className = 'h-tab-title';
+    title.textContent = tab.title || 'New Tab';
+    el.appendChild(title);
+
+    const closeBtn = document.createElement('button');
+    closeBtn.type = 'button';
+    closeBtn.className = 'h-tab-close';
+    closeBtn.title = 'Close';
+    closeBtn.innerHTML = vecSvg(VEC.closeWeight500);
+    closeBtn.addEventListener('click', (e) => { e.stopPropagation(); hideTabHoverCard(); api.closeTab(tab.id); });
+    el.appendChild(closeBtn);
+
+    el.addEventListener('click', () => {
+      hideTabHoverCard();
+      if (!isVertical) api.activateTab(tab.id);
+    });
+    el.addEventListener('auxclick', (e) => { if (e.button === 1) { e.preventDefault(); hideTabHoverCard(); api.closeTab(tab.id); } });
+    el.addEventListener('contextmenu', (e) => { e.preventDefault(); e.stopPropagation(); hideTabHoverCard(); openTabContextMenu(tab, e.clientX, e.clientY); });
+    el.addEventListener('mouseenter', () => {
+      if (tabDrag) return;
+      clearTimeout(hoverCardTimer);
+      hoverCardTimer = setTimeout(() => showTabHoverCard(tab, el), 80);
+    });
+    el.addEventListener('mouseleave', () => hideTabHoverCard());
+
+    if (!isVertical) {
+      el.addEventListener('dragstart', (e) => {
+        hideTabHoverCard();
+        dragTabId = tab.id;
+        el.classList.add('is-dragging');
+        if (e.dataTransfer) {
+          e.dataTransfer.effectAllowed = 'move';
+          try { e.dataTransfer.setData('text/plain', tab.id); } catch {}
+        }
+        cancelSplitDropHover();
+      });
+      el.addEventListener('dragover', (e) => {
+        if (!dragTabId || dragTabId === tab.id) return;
+        e.preventDefault();
+        if (e.dataTransfer) e.dataTransfer.dropEffect = 'move';
+        cancelSplitDropHover();
+        const rect = el.getBoundingClientRect();
+        const after = e.clientX > rect.left + rect.width / 2;
+        el.classList.toggle('is-drag-over-before', !after);
+        el.classList.toggle('is-drag-over-after', after);
+      });
+      el.addEventListener('dragleave', () => {
+        el.classList.remove('is-drag-over', 'is-drag-over-before', 'is-drag-over-after');
+      });
+      el.addEventListener('drop', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        const pos = el.classList.contains('is-drag-over-after') ? 'after' : 'before';
+        const srcId = dragTabId;
+        dragTabId = null;
+        clearTabDragIndicators();
+        cancelSplitDropHover();
+        if (srcId && srcId !== tab.id) api.reorderTab(srcId, tab.id, pos);
+      });
+      el.addEventListener('dragend', () => {
+        dragTabId = null;
+        clearTabDragIndicators();
+        cancelSplitDropHover();
+      });
+    }
+    return el;
+  }
+
+  function renderHorizontalStrip(container) {
+    container.innerHTML = '';
+    if (!appState) return;
+    const split = getSplitState();
+    const splitIds = split ? new Set([split.leftTabId, split.rightTabId]) : null;
+    let splitRendered = false;
+
+    for (const t of appState.tabs.filter((x) => x.pinned)) container.appendChild(createTabNode(t, false));
+    const shownGroups = new Set();
+    for (const t of appState.tabs.filter((x) => !x.pinned)) {
+      if (t.groupId) {
+        const g = (appState.groups || []).find((x) => x.id === t.groupId);
+        if (g) {
+          if (!shownGroups.has(g.id)) {
+            shownGroups.add(g.id);
+            const chip = document.createElement('button');
+            chip.type = 'button';
+            chip.className = 'h-group-chip';
+            chip.style.setProperty('--tab-group-color', g.color);
+            chip.textContent = g.title + (g.collapsed ? ' ▸' : '');
+            chip.addEventListener('click', () => api.setGroupCollapsed(g.id, !g.collapsed));
+            container.appendChild(chip);
+          }
+          if (g.collapsed && t.id !== appState.activeTabId) continue;
+        }
+      }
+      if (splitIds && splitIds.has(t.id)) {
+        if (splitRendered) continue;
+        splitRendered = true;
+        const leftTab = appState.tabs.find((x) => x.id === split.leftTabId);
+        const rightTab = appState.tabs.find((x) => x.id === split.rightTabId);
+        if (leftTab && rightTab && !leftTab.pinned && !rightTab.pinned) {
+          const wrap = document.createElement('div');
+          wrap.className = 'h-hsplit-group';
+          wrap.appendChild(createTabNode(leftTab, false));
+          wrap.appendChild(createTabNode(rightTab, false));
+          container.appendChild(wrap);
+          continue;
+        }
+      }
+      container.appendChild(createTabNode(t, false));
+    }
+  }
+
+  function renderVerticalStrip() {
+    const pinnedBox = $('vertical-pinned');
+    const sep = $('vertical-pinned-sep');
+    const list = $('vertical-tabstrip');
+    if (!appState) {
+      pinnedBox.innerHTML = '';
+      list.innerHTML = '';
+      lastVerticalRenderSig = '';
+      return;
+    }
+    const split = getSplitState();
+    const renderSig = JSON.stringify({
+      activeTabId: appState.activeTabId,
+      split: split ? [split.leftTabId, split.rightTabId, Boolean(split.vertical)] : null,
+      tabs: (appState.tabs || []).map((t) => {
+        const c = getTabContainer(t);
+        return [t.id, t.title, t.url, Boolean(t.pinned), t.groupId || '', Boolean(t.audible), Boolean(t.muted), isTabHibernated(t), c ? c.color : ''];
+      }),
+      groups: (appState.groups || []).map((g) => [g.id, g.title, g.color, Boolean(g.collapsed)]),
+    });
+    if (renderSig === lastVerticalRenderSig) return;
+    lastVerticalRenderSig = renderSig;
+
+    pinnedBox.innerHTML = '';
+    list.innerHTML = '';
+    const splitIds = split ? new Set([split.leftTabId, split.rightTabId]) : null;
+    let splitRendered = false;
+
+    const pinned = appState.tabs.filter((t) => t.pinned);
+    for (const t of pinned) pinnedBox.appendChild(createTabNode(t, false));
+    sep.hidden = pinned.length === 0;
+
+    const reduced = root.dataset.reducedMotion === 'true' || matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const enteringNodes = [];
+    const nextKnownIds = new Set();
+
+    const unpinned = appState.tabs.filter((x) => !x.pinned);
+    const appendTabOrSplit = (targetList, tabItem) => {
+      if (splitIds && splitIds.has(tabItem.id)) {
+        if (splitRendered) return;
+        splitRendered = true;
+        const leftTab = appState.tabs.find((x) => x.id === split.leftTabId);
+        const rightTab = appState.tabs.find((x) => x.id === split.rightTabId);
+        if (leftTab && rightTab && !leftTab.pinned && !rightTab.pinned) {
+          const splitGroup = document.createElement('div');
+          splitGroup.className = 'h-vsplit-group';
+          splitGroup.dataset.splitLeftId = leftTab.id;
+          splitGroup.dataset.splitRightId = rightTab.id;
+          splitGroup.appendChild(createTabNode(leftTab, true));
+          splitGroup.appendChild(createTabNode(rightTab, true));
+          targetList.appendChild(splitGroup);
+          return;
+        }
+      }
+      const node = createTabNode(tabItem, true);
+      if (verticalInitialized && !reduced && !knownVerticalTabIds.has(tabItem.id)) {
+        enteringNodes.push(node);
+      }
+      targetList.appendChild(node);
+    };
+
+    const shownGroups = new Set();
+    for (const t of unpinned) {
+      nextKnownIds.add(t.id);
+      if (t.groupId) {
+        const g = (appState.groups || []).find((x) => x.id === t.groupId);
+        if (g) {
+          if (shownGroups.has(g.id)) continue;
+          shownGroups.add(g.id);
+          const groupMembers = unpinned.filter((x) => x.groupId === g.id);
+          const groupEl = document.createElement('div');
+          groupEl.className = 'h-vtab-group' + (g.collapsed ? ' is-collapsed' : '');
+          groupEl.dataset.groupId = g.id;
+          groupEl.style.setProperty('--tab-group-color', g.color);
+
+          const hdr = document.createElement('div');
+          hdr.className = 'h-vtab-group-header';
+          hdr.setAttribute('role', 'button');
+          hdr.setAttribute('tabindex', '0');
+          hdr.setAttribute('aria-expanded', String(!g.collapsed));
+          hdr.title = `${g.title || 'Tab group'} (${groupMembers.length})`;
+          hdr.innerHTML = `
+            <span class="h-vtab-group-chevron">${vecSvg(VEC.chevronDown)}</span>
+            <span class="h-vtab-group-name">${esc(g.title || 'Group')}</span>
+            ${g.collapsed ? `<span class="h-vtab-group-count">${groupMembers.length}</span>` : ''}
+            <button type="button" class="h-vtab-group-edit" title="Edit group" aria-label="Edit group">${vecSvg(VEC.moreHoriz)}</button>
+          `;
+          hdr.addEventListener('click', (e) => {
+            if (e.target.closest('.h-vtab-group-edit')) return;
+            api.setGroupCollapsed(g.id, !g.collapsed);
+          });
+          hdr.addEventListener('keydown', (e) => {
+            if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); api.setGroupCollapsed(g.id, !g.collapsed); }
+          });
+          hdr.addEventListener('contextmenu', (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            openGroupEditorBubble(g, hdr);
+          });
+          hdr.querySelector('.h-vtab-group-edit').addEventListener('click', (e) => {
+            e.stopPropagation();
+            openGroupEditorBubble(g, hdr);
+          });
+          groupEl.appendChild(hdr);
+
+          const body = document.createElement('div');
+          body.className = 'h-vtab-group-body';
+          for (const member of groupMembers) {
+            nextKnownIds.add(member.id);
+            if (g.collapsed && member.id !== appState.activeTabId) continue;
+            appendTabOrSplit(body, member);
+          }
+          groupEl.appendChild(body);
+          list.appendChild(groupEl);
+          continue;
+        }
+      }
+      appendTabOrSplit(list, t);
+    }
+
+    knownVerticalTabIds = nextKnownIds;
+    verticalInitialized = true;
+    for (const n of enteringNodes) {
+      n.animate(
+        [{ opacity: 0, transform: 'translateY(4px) scale(.96)' }, { opacity: 1, transform: 'translateY(0) scale(1)' }],
+        { duration: 160, easing: 'cubic-bezier(.2,0,0,1)' }
+      );
+    }
+  }
+
+  /* ── Location Bar & Progress ─────────────────────────────────────────── */
+  function syncInputHasValue() {
+    const bar = $('location-bar');
+    const input = $('omnibox-input');
+    if (bar && input) {
+      bar.classList.toggle('has-input', input.value.length > 0);
+    }
+  }
+
+  function renderLocationBar() {
+    const tab = getActiveTab();
+    const p = getAppearance();
+    const bar = $('location-bar');
+    const input = $('omnibox-input');
+    const display = $('omnibox-display');
+    const star = $('btn-bookmark-star');
+    const zoomPill = $('btn-zoom-pill');
+
+    $('btn-back').disabled = !tab || !tab.canGoBack;
+    $('btn-forward').disabled = !tab || !tab.canGoForward;
+
+    const url = tab ? normalizeInternalUrl(tab) : '';
+    const isNtp = !url || url === 'helium://newtab' || url === 'helium://split-view-new-tab';
+    const isBookmarked = Boolean(appState && appState.bookmarks.some((b) => b.url === url));
+    star.classList.toggle('is-bookmarked', isBookmarked);
+    if (star.dataset.filled !== String(isBookmarked)) {
+      star.dataset.filled = String(isBookmarked);
+      star.innerHTML = vecSvg(isBookmarked ? VEC.starFilled : VEC.starOmnibox);
+    }
+
+    const z = (tab && tab.zoom) || 100;
+    if (z !== 100 && p.showZoomIndicator !== false) { zoomPill.textContent = z + '%'; zoomPill.hidden = false; }
+    else zoomPill.hidden = true;
+
+    if (!bar.classList.contains('is-focused')) {
+      input.value = '';
+      syncInputHasValue();
+      if (isNtp) display.innerHTML = '<span class="h-loc-placeholder">Search or enter web address</span>';
+      else if (url.startsWith('helium://')) display.innerHTML = `<span class="h-loc-host">${esc(url)}</span>`;
+      else {
+        try {
+          const u = new URL(url);
+          const host = u.hostname.replace(/^www\./, '');
+          display.innerHTML = `<span class="h-loc-host">${esc(host)}</span>`;
+        } catch { display.innerHTML = `<span class="h-loc-host">${esc(url)}</span>`; }
+      }
+    }
+
+    const prog = $('location-progress');
+    if (p.showProgressBar !== false && tab && tab.loading && !bar.classList.contains('is-focused')) {
+      prog.classList.add('is-loading');
+      prog.style.setProperty('--prog', '78%');
+      clearTimeout(progressTimer);
+    } else if (prog.classList.contains('is-loading')) {
+      prog.style.setProperty('--prog', '100%');
+      clearTimeout(progressTimer);
+      progressTimer = setTimeout(() => { prog.classList.remove('is-loading'); prog.style.setProperty('--prog', '0%'); }, 280);
+    }
+  }
+
+  function renderBookmarksBar() {
+    const bar = $('bookmarks-bar');
+    bar.innerHTML = '';
+    if (!appState) return;
+    for (const bm of appState.bookmarks.filter((b) => (b.folder || 'bar') === 'bar')) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'h-bm-btn';
+      btn.title = bm.url;
+      btn.dataset.nav = bm.url;
+      btn.dataset.bmId = bm.id;
+      btn.innerHTML = `${faviconSvgForUrl(bm.url)}<span>${esc(bm.title)}</span>`;
+      btn.addEventListener('click', () => api.navigate(bm.url));
+      btn.addEventListener('auxclick', (e) => {
+        if (e.button === 1) {
+          e.preventDefault();
+          e.stopPropagation();
+          api.createTab(bm.url);
+        }
+      });
+      btn.addEventListener('contextmenu', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        openBookmarkContextMenu(bm, e.clientX, e.clientY);
+      });
+      bar.appendChild(btn);
+    }
+  }
+
+  /* ── Omnibox ─────────────────────────────────────────────────────────── */
+  async function renderOmnibox(raw) {
+    const reqSeq = ++omniReqSeq;
+    const popup = $('omnibox-popup');
+    const bar = $('location-bar');
+    const rawStr = String(raw || '');
+    syncInputHasValue();
+    if (!bar.classList.contains('is-focused') && !bar.classList.contains('has-input')) {
+      popup.hidden = true;
+      bar.setAttribute('aria-expanded', 'false');
+      return;
+    }
+    const sr = (appState && appState.settings && appState.settings.search) || {};
+    const engine = ['Google', 'Bing', 'Baidu'].includes(sr.defaultEngine) ? sr.defaultEngine : 'Google';
+    const q = rawStr.trim();
+    const items = [];
+    if (q) {
+      const isUrl = /^(helium|https?):\/\//i.test(q) || (/^[a-z0-9-]+(\.[a-z0-9-]+)+/i.test(q) && !q.includes(' '));
+      items.push({ kind: isUrl ? 'url' : 'search', primary: q, secondary: isUrl ? 'Visit' : `Search with ${engine}`, tag: null, action: () => api.navigate(q) });
+    }
+
+    if (sr.localBookmarks !== false && appState && Array.isArray(appState.bookmarks)) {
+      const ql = q.toLowerCase();
+      for (const bm of appState.bookmarks) {
+        if (ql && !String(bm.title || '').toLowerCase().includes(ql) && !String(bm.url || '').toLowerCase().includes(ql)) continue;
+        if (items.some((x) => x.secondary === bm.url)) continue;
+        items.push({ kind: 'bookmark', primary: bm.title || bm.url, secondary: bm.url, tag: 'Bookmark', action: () => api.navigate(bm.url) });
+        if (items.length >= 4) break;
+      }
+    }
+
+    if (sr.localHistory !== false) {
+      const hist = await api.queryHistory(q);
+      if (reqSeq !== omniReqSeq) return;
+      if (!bar.classList.contains('is-focused') && !bar.classList.contains('has-input')) return;
+      for (const h of (hist || []).slice(0, 6)) {
+        if (items.some((x) => x.secondary === h.url)) continue;
+        items.push({ kind: 'history', primary: h.title, secondary: h.url, tag: null, action: () => api.navigate(h.url) });
+      }
+    }
+
+    omniItems = items.slice(0, 7);
+    omniIndex = omniItems.length ? 0 : -1;
+    if (!omniItems.length) { popup.hidden = true; bar.setAttribute('aria-expanded', 'false'); return; }
+
+    popup.innerHTML = '';
+    omniItems.forEach((it, idx) => {
+      const row = document.createElement('div');
+      row.className = 'h-omni-row' + (idx === omniIndex ? ' is-selected' : '');
+      const icon = it.kind === 'search'
+        ? vecSvg(VEC.search)
+        : it.kind === 'bookmark'
+        ? vecSvg(VEC.star)
+        : faviconSvgForUrl(it.secondary);
+      row.innerHTML = `<span class="h-omni-icon">${icon}</span><span class="h-omni-primary">${esc(it.primary)}</span><span class="h-omni-sep">—</span><span class="h-omni-secondary">${esc(it.secondary)}</span>${it.tag ? `<span class="h-omni-tag">${esc(it.tag)}</span>` : ''}`;
+      row.addEventListener('mousedown', (e) => { e.preventDefault(); closeOmnibox(); it.action(); });
+      popup.appendChild(row);
+    });
+    popup.hidden = false;
+    bar.setAttribute('aria-expanded', 'true');
+    scheduleOverlayMirror();
+  }
+
+  function closeOmnibox() {
+    ++omniReqSeq;
+    $('omnibox-popup').hidden = true;
+    $('location-bar').setAttribute('aria-expanded', 'false');
+    omniItems = [];
+    omniIndex = -1;
+    scheduleOverlayMirror();
+  }
+  function highlightOmniRow() { $('omnibox-popup').querySelectorAll('.h-omni-row').forEach((r, i) => r.classList.toggle('is-selected', i === omniIndex)); scheduleOverlayMirror(); }
+
+  /* ── Viewport Routing + Split View (Full Helium WebUI + Preview Pages) ──── */
+  function renderContentsArea() {
+    const activeTab = getActiveTab();
+    const frame = $('contents-frame');
+    const pStart = $('split-pane-start');
+    const pEnd = $('split-pane-end');
+    const resizer = $('split-resizer');
+    const splitBtn = $('btn-split-view');
+    const split = getSplitState();
+    const showSplit = Boolean(split && activeTab && (activeTab.id === split.leftTabId || activeTab.id === split.rightTabId));
+
+    if (showSplit) {
+      const startTab = appState.tabs.find((t) => t.id === split.leftTabId);
+      const endTab = appState.tabs.find((t) => t.id === split.rightTabId);
+      frame.classList.add('is-split');
+      frame.classList.toggle('is-split-vertical', Boolean(split.vertical));
+      const r = Math.max(0.15, Math.min(0.85, split.ratio || 0.5));
+      pStart.style.flex = `${r} 1 0`;
+      pEnd.style.flex = `${1 - r} 1 0`;
+      pStart.classList.toggle('is-active', activeTab.id === startTab.id);
+      pEnd.classList.toggle('is-active', activeTab.id === endTab.id);
+      pStart.dataset.tabId = startTab.id;
+      pEnd.dataset.tabId = endTab.id;
+      resizer.hidden = false;
+      pEnd.hidden = false;
+      if (splitBtn) {
+        const isStartActive = activeTab.id === startTab.id;
+        const iconKey = split.vertical
+          ? (isStartActive ? 'splitActiveTop' : 'splitActiveBottom')
+          : (isStartActive ? 'splitActiveLeft' : 'splitActiveRight');
+        splitBtn.innerHTML = vecSvg(VEC[iconKey]);
+        splitBtn.classList.add('is-split-active');
+        splitBtn.title = 'Split view options';
+        splitBtn.setAttribute('aria-pressed', 'true');
+      }
+      renderViewport(startTab, $('viewport'));
+      renderViewport(endTab, $('viewport-secondary'));
+    } else {
+      frame.classList.remove('is-split', 'is-split-vertical');
+      pStart.style.flex = '';
+      pStart.classList.add('is-active');
+      if (activeTab) pStart.dataset.tabId = activeTab.id;
+      resizer.hidden = true;
+      pEnd.hidden = true;
+      $('viewport-secondary').innerHTML = '';
+      if (splitBtn) {
+        splitBtn.innerHTML = vecSvg(VEC.splitView);
+        splitBtn.classList.remove('is-split-active');
+        splitBtn.title = 'Split view';
+        splitBtn.setAttribute('aria-pressed', 'false');
+      }
+      renderViewport(activeTab, $('viewport'));
+    }
+    reportElectronViewport();
+  }
+
+  function renderViewport(tab, targetEl = $('viewport')) {
+    const vp = targetEl;
+    if (!vp) return;
+    if (!tab) { vp.innerHTML = ''; vp.classList.remove('is-remote'); return; }
+
+    const url = normalizeInternalUrl(tab);
+    if (isRemoteUrl(url)) {
+      vp.classList.add('is-remote');
+      if (vp.childNodes.length) vp.innerHTML = '';
+      return;
+    }
+    vp.classList.remove('is-remote');
+    vp.style.zoom = ((tab.zoom || 100) / 100).toString();
+
+    if (url.startsWith('helium://settings')) { webui.renderSettingsApp(vp, url, appState, api, showToast); return; }
+    if (url.startsWith('helium://extensions')) { webui.renderExtensionsApp(vp, appState, api, showToast); return; }
+    if (url.startsWith('helium://bookmarks')) { webui.renderBookmarksApp(vp, appState, api, showToast, faviconSvgForUrl); return; }
+    if (url.startsWith('helium://history')) { webui.renderHistoryApp(vp, appState, api, showToast, faviconSvgForUrl); return; }
+    if (url.startsWith('helium://downloads')) { webui.renderDownloadsApp(vp, appState, api, showToast); return; }
+
+    if (url === 'helium://split-view-new-tab') {
+      const split = getSplitState();
+      const splitIdSet = new Set(split ? [split.leftTabId, split.rightTabId] : [tab.id]);
+      const eligible = (appState?.tabs || []).filter((t) => !splitIdSet.has(t.id) && t.url !== 'helium://split-view-new-tab');
+      const groupById = new Map((appState?.groups || []).map((g) => [g.id, g]));
+      const shortcuts = (Array.isArray(appState?.ntpTiles) ? appState.ntpTiles : NTP_TILES).slice(0, 6);
+      const pickerSig = JSON.stringify({
+        tabId: tab.id,
+        tabs: eligible.map((t) => [t.id, t.title, t.url, Boolean(t.pinned), t.groupId || '', Boolean(t.audible), Boolean(t.muted), isTabHibernated(t)]),
+        groups: (appState?.groups || []).map((g) => [g.id, g.title, g.color]),
+        shortcuts: shortcuts.map((s) => [s.title, s.url]),
+      });
+      if (vp.querySelector('.h-split-picker') && vp.dataset.splitPickerSig === pickerSig) {
+        return;
+      }
+      const prevInput = vp.querySelector('.h-split-picker-input');
+      const prevQuery = prevInput ? prevInput.value : '';
+      const hadFocus = Boolean(prevInput && document.activeElement === prevInput);
+      vp.dataset.splitPickerSig = pickerSig;
+      vp.innerHTML = `
+        <div class="h-split-picker">
+          <div class="h-split-picker-inner">
+            <div class="h-split-picker-head">
+              <div class="h-split-picker-title-wrap">
+                <h1 class="h-split-picker-title">Add to split view</h1>
+                <span class="h-split-picker-count">${eligible.length} open</span>
+              </div>
+              <button type="button" class="h-split-picker-new-btn" id="btn-split-picker-new">
+                ${vecSvg(VEC.add)}
+                <span>New tab</span>
+              </button>
+            </div>
+            <div class="h-split-picker-search">
+              <span class="h-split-picker-search-icon" aria-hidden="true">${vecSvg(VEC.search)}</span>
+              <input type="text" class="h-split-picker-input" autocomplete="off" spellcheck="false" placeholder="Filter open tabs or enter URL" aria-label="Filter open tabs or enter URL" value="${esc(prevQuery)}" />
+              <button type="button" class="h-split-picker-clear" title="Clear" aria-label="Clear filter" hidden>${vecSvg(VEC.close)}</button>
+              <span class="h-split-picker-kbd" aria-hidden="true">↵</span>
+            </div>
+            <div class="h-split-picker-list" role="listbox" aria-label="Open tabs"></div>
+            ${shortcuts.length ? `
+              <div class="h-split-picker-shortcuts">
+                <div class="h-split-picker-sec-label">Shortcuts</div>
+                <div class="h-split-picker-chips">
+                  ${shortcuts.map((s) => `
+                    <button type="button" class="h-split-picker-chip" data-split-nav="${esc(s.url)}">
+                      <span class="h-split-picker-chip-fav">${faviconSvgForUrl(s.url)}</span>
+                      <span class="h-split-picker-chip-label">${esc(s.title)}</span>
+                    </button>
+                  `).join('')}
+                </div>
+              </div>
+            ` : ''}
+          </div>
+        </div>
+      `;
+
+      const inputEl = vp.querySelector('.h-split-picker-input');
+      const clearEl = vp.querySelector('.h-split-picker-clear');
+      const listEl = vp.querySelector('.h-split-picker-list');
+      const countEl = vp.querySelector('.h-split-picker-count');
+      let selectedIdx = 0;
+
+      const navigateInPane = (target) => {
+        const raw = String(target || '').trim();
+        if (!raw) return;
+        api.activateTab(tab.id).then(() => api.navigate(raw));
+      };
+
+      const renderRows = () => {
+        const q = (inputEl.value || '').trim();
+        const ql = q.toLowerCase();
+        clearEl.hidden = !q;
+        const matched = ql
+          ? eligible.filter((t) =>
+              (t.title || '').toLowerCase().includes(ql) ||
+              (t.url || '').toLowerCase().includes(ql) ||
+              (t.groupId && (groupById.get(t.groupId)?.title || '').toLowerCase().includes(ql)))
+          : eligible;
+        if (countEl) {
+          countEl.textContent = ql ? `${matched.length} of ${eligible.length}` : `${eligible.length} open`;
+        }
+
+        const rows = matched.map((t) => {
+          const grp = t.groupId ? groupById.get(t.groupId) : null;
+          const hib = isTabHibernated(t);
+          const audioHtml = (t.audible || t.muted)
+            ? `<span class="h-split-picker-audio" title="${t.muted ? 'Muted' : 'Playing audio'}">${vecSvg(t.muted ? VEC.volumeOff : VEC.volumeUp)}</span>`
+            : '';
+          const groupHtml = grp
+            ? `<span class="h-split-picker-group" style="--tab-group-color:${esc(grp.color)}"><span class="h-split-picker-group-dot"></span><span class="h-split-picker-group-label">${esc(grp.title || 'Group')}</span></span>`
+            : '';
+          const pinHtml = t.pinned ? '<span class="h-split-picker-tag">Pinned</span>' : '';
+          const tailContent = `${audioHtml}${groupHtml}${pinHtml}`;
+          return `
+            <button type="button" class="h-split-picker-item${hib ? ' is-hibernated' : ''}" role="option" data-pick-tab="${esc(t.id)}">
+              <span class="h-split-picker-fav">${faviconSvgForUrl(t.url)}</span>
+              <span class="h-split-picker-meta">
+                <span class="h-split-picker-name">${esc(t.title || 'New Tab')}</span>
+                <span class="h-split-picker-domain">${esc(extractDomain(t.url))}</span>
+              </span>
+              ${tailContent ? `<span class="h-split-picker-tail">${tailContent}</span>` : ''}
+            </button>
+          `;
+        });
+
+        if (q) {
+          const looksLikeUrl = /^(helium|https?):\/\//i.test(q) || (/^[a-z0-9-]+(\.[a-z0-9-]+)+(\/.*)?$/i.test(q) && !q.includes(' '));
+          rows.push(`
+            <button type="button" class="h-split-picker-item" role="option" data-pick-nav="${esc(q)}">
+              <span class="h-split-picker-fav">${vecSvg(looksLikeUrl ? VEC.globe : VEC.search)}</span>
+              <span class="h-split-picker-meta">
+                <span class="h-split-picker-name">${looksLikeUrl ? `Open ${esc(q)}` : `Search for “${esc(q)}”`}</span>
+                <span class="h-split-picker-domain">${looksLikeUrl ? 'Load in this split pane' : `Search with ${esc(appState?.settings?.search?.defaultEngine || 'Google')}`}</span>
+              </span>
+            </button>
+          `);
+        }
+
+        if (!rows.length) {
+          listEl.innerHTML = '<div class="h-split-picker-empty">No other open tabs</div>';
+          return;
+        }
+        listEl.innerHTML = rows.join('');
+        const itemEls = [...listEl.querySelectorAll('.h-split-picker-item')];
+        selectedIdx = Math.max(0, Math.min(selectedIdx, itemEls.length - 1));
+        const syncSelected = () => {
+          itemEls.forEach((el, idx) => {
+            const on = idx === selectedIdx;
+            el.classList.toggle('is-selected', on);
+            el.setAttribute('aria-selected', String(on));
+          });
+        };
+        syncSelected();
+        itemEls.forEach((btn, idx) => {
+          btn.addEventListener('mouseenter', () => { selectedIdx = idx; syncSelected(); });
+          btn.addEventListener('click', (e) => {
+            e.stopPropagation();
+            if (btn.dataset.pickTab) replaceSplitPickerWithTab(tab.id, btn.dataset.pickTab);
+            else if (btn.dataset.pickNav) navigateInPane(btn.dataset.pickNav);
+          });
+        });
+      };
+
+      renderRows();
+
+      inputEl.addEventListener('click', (e) => e.stopPropagation());
+      inputEl.addEventListener('input', () => { selectedIdx = 0; renderRows(); });
+      inputEl.addEventListener('keydown', (e) => {
+        const items = [...listEl.querySelectorAll('.h-split-picker-item')];
+        if (e.key === 'ArrowDown' && items.length) {
+          e.preventDefault();
+          selectedIdx = (selectedIdx + 1) % items.length;
+          items.forEach((el, idx) => { el.classList.toggle('is-selected', idx === selectedIdx); el.setAttribute('aria-selected', String(idx === selectedIdx)); });
+          items[selectedIdx].scrollIntoView({ block: 'nearest' });
+        } else if (e.key === 'ArrowUp' && items.length) {
+          e.preventDefault();
+          selectedIdx = (selectedIdx - 1 + items.length) % items.length;
+          items.forEach((el, idx) => { el.classList.toggle('is-selected', idx === selectedIdx); el.setAttribute('aria-selected', String(idx === selectedIdx)); });
+          items[selectedIdx].scrollIntoView({ block: 'nearest' });
+        } else if (e.key === 'Enter') {
+          e.preventDefault();
+          const chosen = items[selectedIdx];
+          if (chosen) chosen.click();
+          else if (inputEl.value.trim()) navigateInPane(inputEl.value.trim());
+        } else if (e.key === 'Escape' && inputEl.value) {
+          e.preventDefault();
+          e.stopPropagation();
+          inputEl.value = '';
+          selectedIdx = 0;
+          renderRows();
+        }
+      });
+      clearEl.addEventListener('click', (e) => {
+        e.stopPropagation();
+        inputEl.value = '';
+        selectedIdx = 0;
+        renderRows();
+        inputEl.focus();
+      });
+      vp.querySelector('#btn-split-picker-new')?.addEventListener('click', (e) => {
+        e.stopPropagation();
+        navigateInPane('helium://newtab');
+      });
+      vp.querySelectorAll('[data-split-nav]').forEach((btn) => {
+        const navUrl = btn.dataset.splitNav;
+        const tile = shortcuts.find((s) => s.url === navUrl) || { title: btn.textContent.trim(), url: navUrl };
+        btn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          navigateInPane(navUrl);
+        });
+        btn.addEventListener('auxclick', (e) => {
+          if (e.button === 1) {
+            e.preventDefault();
+            e.stopPropagation();
+            api.createTab(navUrl);
+          }
+        });
+        btn.addEventListener('contextmenu', (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          openShortcutContextMenu(tile, e.clientX, e.clientY);
+        });
+      });
+      if (hadFocus) {
+        inputEl.focus();
+        inputEl.setSelectionRange(prevQuery.length, prevQuery.length);
+      }
+      return;
+    }
+
+    if (url === 'helium://newtab') {
+      if (appState.incognito && typeof webui.renderIncognitoNtp === 'function') {
+        webui.renderIncognitoNtp(vp, appState);
+        return;
+      }
+      const showShortcuts = appState.settings?.appearance?.showNtpShortcuts !== false && appState.settings?.appearance?.showShortcuts !== false;
+      const tiles = Array.isArray(appState.ntpTiles) ? appState.ntpTiles : NTP_TILES;
+      vp.innerHTML = `
+        <div class="h-ntp">
+          ${showShortcuts ? `<div class="h-ntp-grid">
+            ${tiles.map((t) => `
+              <div class="h-ntp-tile" role="button" tabindex="0" data-nav="${esc(t.url)}">
+                <button type="button" class="h-ntp-tile-del" data-del-tile="${esc(t.url)}" title="Remove shortcut" aria-label="Remove shortcut">×</button>
+                <span class="h-ntp-tile-icon">${faviconSvgForUrl(t.url)}</span>
+                <span class="h-ntp-tile-title">${esc(t.title)}</span>
+              </div>
+            `).join('')}
+            <button type="button" class="h-ntp-tile" id="btn-ntp-add">
+              <span class="h-ntp-tile-icon">${vecSvg(VEC.add, 'style="width:20px;height:20px;color:var(--h-text-secondary);"')}</span>
+              <span class="h-ntp-tile-title">Add shortcut</span>
+            </button>
+          </div>` : ''}
+          <button type="button" class="h-ntp-customize" id="btn-ntp-customize" title="Customize this page" aria-label="Customize this page">
+            ${vecSvg(VEC.edit)}
+          </button>
+        </div>
+      `;
+      vp.querySelectorAll('.h-ntp-tile[data-nav]').forEach((b) => {
+        const tileUrl = b.dataset.nav;
+        const tile = tiles.find((x) => x.url === tileUrl) || { title: b.querySelector('.h-ntp-tile-title')?.textContent || tileUrl, url: tileUrl };
+        b.addEventListener('click', () => api.navigate(tileUrl));
+        b.addEventListener('keydown', (e) => {
+          if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault();
+            api.navigate(tileUrl);
+          }
+        });
+        b.addEventListener('auxclick', (e) => {
+          if (e.button === 1) {
+            e.preventDefault();
+            e.stopPropagation();
+            api.createTab(tileUrl);
+          }
+        });
+        b.addEventListener('contextmenu', (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          openShortcutContextMenu(tile, e.clientX, e.clientY);
+        });
+      });
+      vp.querySelectorAll('[data-del-tile]').forEach((b) => b.addEventListener('click', (e) => { e.stopPropagation(); api.removeNtpTile?.(b.dataset.delTile); }));
+      vp.querySelector('#btn-ntp-add')?.addEventListener('click', () => openModal('add-ntp-tile'));
+      vp.querySelector('#btn-ntp-customize')?.addEventListener('click', () => api.navigate('helium://settings/appearance'));
+      return;
+    }
+
+    vp.innerHTML = '';
+  }
+
+  /* ── REAL Full Helium ⋮ App Menu (app-menu-model.patch + app-menu-style.patch) ─ */
+  const menuIconHtml = (k) => k ? `<span class="h-menu-icon">${vecSvg(VEC[k])}</span>` : '<span class="h-menu-icon"></span>';
+
+  function buildAppMenu() {
+    const tab = getActiveTab();
+    const z = (tab && tab.zoom) || 100;
+    const isIncognito = Boolean(appState && appState.incognito);
+    const ic = menuIconHtml;
+    const subArrow = `<span class="h-menu-arrow">${vecSvg(VEC.chevronRight)}</span>`;
+
+    const menu = $('app-menu');
+    menu.innerHTML = `
+      <button class="h-menu-item" data-cmd="new-tab" type="button">${ic('tab')}<span class="h-menu-text">New tab</span><kbd>Ctrl+T</kbd></button>
+      <button class="h-menu-item" data-cmd="new-window" type="button">${ic('newWindow')}<span class="h-menu-text">New window</span><kbd>Ctrl+N</kbd></button>
+      <button class="h-menu-item" data-cmd="new-incognito" type="button">${ic('incognito')}<span class="h-menu-text">New Incognito window</span><kbd>Ctrl+Shift+N</kbd></button>
+      <div class="h-menu-sep"></div>
+      <button class="h-menu-item" data-sub="history" type="button">${ic('history')}<span class="h-menu-text">History</span>${subArrow}</button>
+      <button class="h-menu-item" data-cmd="downloads" type="button">${ic('download')}<span class="h-menu-text">Downloads</span><kbd>Ctrl+J</kbd></button>
+      <button class="h-menu-item" data-sub="bookmarks" type="button">${ic('star')}<span class="h-menu-text">Bookmarks</span>${subArrow}</button>
+      <button class="h-menu-item" data-sub="groups" type="button">${ic('gridView')}<span class="h-menu-text">Tab groups</span>${subArrow}</button>
+      <button class="h-menu-item" data-cmd="extensions" type="button">${ic('chromeExtension')}<span class="h-menu-text">Extensions</span></button>
+      <button class="h-menu-item" data-cmd="clear-data" type="button">${ic('delete')}<span class="h-menu-text">Delete browsing data…</span><kbd>Ctrl+Shift+Del</kbd></button>
+      <div class="h-menu-sep"></div>
+      <div class="h-menu-zoom-row">
+        <div class="h-menu-zoom-label">${ic('zoomIn')}<span>Zoom</span></div>
+        <div class="h-menu-zoom-group">
+          <button class="h-menu-zoom-btn" data-zoom="out" type="button" title="Zoom out">${vecSvg(VEC.remove)}</button>
+          <span class="h-menu-zoom-val">${z}%</span>
+          <button class="h-menu-zoom-btn" data-zoom="in" type="button" title="Zoom in">${vecSvg(VEC.add)}</button>
+        </div>
+        <div class="h-menu-zoom-sep"></div>
+        <button class="h-menu-zoom-btn h-menu-zoom-btn--single" data-cmd="fullscreen" type="button" title="Full screen (F11)">${vecSvg(VEC.fullscreen)}</button>
+      </div>
+      <div class="h-menu-sep"></div>
+      <button class="h-menu-item" data-cmd="print" type="button">${ic('print')}<span class="h-menu-text">Print…</span><kbd>Ctrl+P</kbd></button>
+      <button class="h-menu-item" data-sub="find-edit" type="button">${ic('findInPage')}<span class="h-menu-text">Find and edit</span>${subArrow}</button>
+      <button class="h-menu-item" data-sub="save-share" type="button">${ic('fileSave')}<span class="h-menu-text">Save and share</span>${subArrow}</button>
+      <button class="h-menu-item" data-sub="more-tools" type="button">${ic('homeRepairService')}<span class="h-menu-text">More tools</span>${subArrow}</button>
+      <div class="h-menu-sep"></div>
+      <button class="h-menu-item" data-cmd="about" type="button">${ic('info')}<span class="h-menu-text">About Helium</span></button>
+      ${isIncognito ? '' : `<button class="h-menu-item" data-cmd="side-customize" type="button">${ic('edit')}<span class="h-menu-text">Customize Helium</span></button>`}
+      <button class="h-menu-item" data-cmd="settings" type="button">${ic('settings')}<span class="h-menu-text">Settings</span></button>
+    `;
+
+    menu.querySelectorAll('[data-sub]').forEach((btn) => {
+      btn.addEventListener('mouseenter', () => openAppSubmenu(btn.dataset.sub, btn));
+      btn.addEventListener('click', (e) => { e.stopPropagation(); openAppSubmenu(btn.dataset.sub, btn); });
+    });
+    menu.querySelectorAll('[data-cmd]').forEach((btn) => {
+      btn.addEventListener('mouseenter', () => closeAppSubmenu());
+      btn.addEventListener('click', () => { closePopups(); runMenuCmd(btn.dataset.cmd); });
+    });
+    menu.querySelectorAll('[data-zoom]').forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        api.zoom(btn.dataset.zoom).then(() => { if (!$('app-menu').hidden) buildAppMenu(); });
+      });
+    });
+  }
+
+  function openAppSubmenu(key, anchorEl) {
+    activeSubmenuKey = key;
+    $('app-menu').querySelectorAll('[data-sub]').forEach((b) => b.classList.toggle('is-sub-open', b.dataset.sub === key));
+    const sub = $('app-submenu');
+    const p = getAppearance();
+    let html = '';
+
+    const ic = menuIconHtml;
+    if (key === 'history') {
+      const closed = (appState.closedTabs || []).slice().reverse();
+      html = `
+        <button class="h-menu-item" data-nav="helium://history" type="button">${ic('history')}<span class="h-menu-text">History</span><kbd>Ctrl+H</kbd></button>
+        <div class="h-menu-sep"></div>
+        <div style="padding:3px 8px;font-size:11px;color:var(--h-text-muted);">Recently closed</div>
+        ${closed.length ? closed.map((c) => `<button class="h-menu-item" data-reopen-url="${esc(c.url)}" type="button"><span class="h-tab-favicon">${faviconSvgForUrl(c.url)}</span><span class="h-menu-text">${esc(c.title)}</span></button>`).join('') : '<div style="padding:4px 8px;font-size:12px;color:var(--h-text-muted);">No recently closed tabs</div>'}
+      `;
+    } else if (key === 'bookmarks') {
+      const bms = (appState && appState.bookmarks) || [];
+      html = `
+        <button class="h-menu-item" data-cmd="bookmark-tab" type="button">${ic('star')}<span class="h-menu-text">Bookmark this tab…</span><kbd>Ctrl+D</kbd></button>
+        <button class="h-menu-item" data-cmd="toggle-bookmarks-bar" type="button">${ic('toolbar')}<span class="h-menu-text">${p.bookmarksBar ? 'Hide bookmarks bar' : 'Show bookmarks bar'}</span><kbd>Ctrl+Shift+B</kbd></button>
+        <button class="h-menu-item" data-cmd="side-bookmarks" type="button">${ic('hotelClass')}<span class="h-menu-text">Show all bookmarks</span></button>
+        <button class="h-menu-item" data-nav="helium://bookmarks" type="button">${ic('bookmarkManager')}<span class="h-menu-text">Bookmark Manager</span><kbd>Ctrl+Shift+O</kbd></button>
+        <div class="h-menu-sep"></div>
+        <button class="h-menu-item" data-nav="helium://settings/people" type="button">${ic('menuBook')}<span class="h-menu-text">Import bookmarks and settings…</span></button>
+        ${bms.length ? `<div class="h-menu-sep"></div>${bms.map((b) => `<button class="h-menu-item" data-nav="${esc(b.url)}" type="button" title="${esc(b.url)}"><span class="h-tab-favicon">${faviconSvgForUrl(b.url)}</span><span class="h-menu-text">${esc(b.title)}</span></button>`).join('')}` : ''}
+      `;
+    } else if (key === 'groups') {
+      const grps = appState.groups || [];
+      html = `
+        <button class="h-menu-item" data-cmd="new-group" type="button">${ic('gridView')}<span class="h-menu-text">Create new tab group</span></button>
+        ${grps.length ? '<div class="h-menu-sep"></div>' + grps.map((g) => `<button class="h-menu-item" data-toggle-grp="${esc(g.id)}" type="button"><span class="h-swatch-dot" style="background:${esc(g.color)}"></span><span class="h-menu-text">${esc(g.title)}</span></button>`).join('') : ''}
+      `;
+    } else if (key === 'extensions') {
+      html = `
+        <button class="h-menu-item" data-nav="helium://extensions" type="button">${ic('chromeExtension')}<span class="h-menu-text">Manage extensions</span></button>
+        <div class="h-menu-sep"></div>
+        <button class="h-menu-item" data-cmd="open-ubo" type="button">${ic('chromeExtension')}<span class="h-menu-text">uBlock Origin</span></button>
+      `;
+    } else if (key === 'find-edit') {
+      html = `
+        <button class="h-menu-item" data-cmd="find" type="button">${ic('findInPage')}<span class="h-menu-text">Find…</span><kbd>Ctrl+F</kbd></button>
+        <div class="h-menu-sep"></div>
+        <button class="h-menu-item" data-cmd="copy-url" type="button">${ic('contentCopy')}<span class="h-menu-text">Copy page URL</span></button>
+      `;
+    } else if (key === 'save-share') {
+      html = `
+        <button class="h-menu-item" data-cmd="install-app" type="button">${ic('installApp')}<span class="h-menu-text">Install page as app…</span></button>
+        <button class="h-menu-item" data-cmd="create-shortcut" type="button">${ic('newWindow')}<span class="h-menu-text">Create shortcut…</span></button>
+        <div class="h-menu-sep"></div>
+        <button class="h-menu-item" data-cmd="copy-url" type="button">${ic('link')}<span class="h-menu-text">Copy link</span></button>
+        <button class="h-menu-item" data-cmd="qr-code" type="button">${ic('qrCode')}<span class="h-menu-text">Create QR code</span></button>
+        <button class="h-menu-item" data-cmd="save-page" type="button">${ic('fileSave')}<span class="h-menu-text">Save page as…</span><kbd>Ctrl+S</kbd></button>
+      `;
+    } else if (key === 'more-tools') {
+      html = `
+        <button class="h-menu-item" data-cmd="name-window" type="button">${ic('webAsset')}<span class="h-menu-text">Name window…</span></button>
+        <div class="h-menu-sep"></div>
+        <button class="h-menu-item" data-cmd="task-manager" type="button">${ic('tableChart')}<span class="h-menu-text">Task Manager</span><kbd>Shift+Esc</kbd></button>
+        <button class="h-menu-item" data-cmd="devtools" type="button">${ic('code')}<span class="h-menu-text">Developer tools</span><kbd>Ctrl+Shift+I</kbd></button>
+        <div class="h-menu-sep"></div>
+        <button class="h-menu-item" data-cmd="exit" type="button">${ic('exitToApp')}<span class="h-menu-text">Exit</span></button>
+      `;
+    }
+
+    sub.innerHTML = html;
+    sub.hidden = false;
+    const ar = anchorEl.getBoundingClientRect();
+    const mr = $('app-menu').getBoundingClientRect();
+    const left = mr.left - sub.offsetWidth - 4 > 8 ? mr.left - sub.offsetWidth - 4 : mr.right + 4;
+    const top = Math.max(8, Math.min(window.innerHeight - sub.offsetHeight - 8, ar.top - 4));
+    sub.style.left = `${Math.round(left)}px`;
+    sub.style.top = `${Math.round(top)}px`;
+
+    sub.querySelectorAll('[data-nav]').forEach((b) => b.addEventListener('click', () => { closePopups(); api.navigate(b.dataset.nav); }));
+    sub.querySelectorAll('[data-cmd]').forEach((b) => b.addEventListener('click', () => { closePopups(); runMenuCmd(b.dataset.cmd); }));
+    sub.querySelectorAll('[data-reopen-url]').forEach((b) => b.addEventListener('click', () => { closePopups(); api.restoreRecentlyClosed(b.dataset.reopenUrl); }));
+    sub.querySelectorAll('[data-toggle-grp]').forEach((b) => b.addEventListener('click', () => { closePopups(); const g = appState.groups.find((x) => x.id === b.dataset.toggleGrp); if (g) api.setGroupCollapsed(g.id, !g.collapsed); }));
+    sub.querySelectorAll('[data-toast]').forEach((b) => b.addEventListener('click', () => { closePopups(); showToast(b.dataset.toast); }));
+    scheduleOverlayMirror();
+  }
+
+  function closeAppSubmenu() {
+    activeSubmenuKey = null;
+    $('app-submenu').hidden = true;
+    $('app-menu').querySelectorAll('[data-sub]').forEach((b) => b.classList.remove('is-sub-open'));
+    scheduleOverlayMirror();
+  }
+
+  function saveActivePageAsHtml() {
+    const tab = getActiveTab();
+    if (!tab) return;
+    if (!api.isMock && isRemoteUrl(tab.url) && api.savePage) { api.savePage(); return; }
+    const slug = (tab.title || 'page').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 48) || 'page';
+    const filename = `${slug}.html`;
+    const html = `<!DOCTYPE html><html><head><meta charset="utf-8"><title>${esc(tab.title)}</title></head><body><!-- Saved from ${esc(tab.url)} -->\n${$('viewport').innerHTML}</body></html>`;
+    const blob = new Blob([html], { type: 'text/html;charset=utf-8' });
+    const href = URL.createObjectURL(blob);
+    const a = document.createElement('a'); a.href = href; a.download = filename; a.click();
+    setTimeout(() => URL.revokeObjectURL(href), 1500);
+    api.addDownload?.({ filename, url: tab.url, size: `${(html.length / 1024).toFixed(1)} KB` });
+  }
+
+  function runMenuCmd(cmd) {
+    const p = getAppearance();
+    const tab = getActiveTab();
+    if (cmd === 'new-tab') api.createTab('helium://newtab');
+    else if (cmd === 'new-window') api.openNewWindow?.({ incognito: false });
+    else if (cmd === 'new-incognito') api.openNewWindow?.({ incognito: true });
+    else if (cmd === 'downloads') api.navigate('helium://downloads');
+    else if (cmd === 'extensions') api.navigate('helium://extensions');
+    else if (cmd === 'clear-data') openModal('delete-data');
+    else if (cmd === 'fullscreen') { api.toggleFullscreen ? api.toggleFullscreen() : (document.fullscreenElement ? document.exitFullscreen?.() : document.documentElement.requestFullscreen?.()); }
+    else if (cmd === 'print') (api.print ? api.print() : window.print());
+    else if (cmd === 'about') api.navigate('helium://settings/about');
+    else if (cmd === 'settings') api.navigate('helium://settings/appearance');
+    else if (cmd === 'exit') api.closeWindow();
+    else if (cmd === 'bookmark-tab') openBookmarkBubble();
+    else if (cmd === 'toggle-bookmarks-bar') api.updateSetting('appearance', 'bookmarksBar', !p.bookmarksBar);
+    else if (cmd === 'side-bookmarks') api.setSidePanel(true, 'bookmarks');
+    else if (cmd === 'side-customize') api.navigate('helium://settings/appearance');
+    else if (cmd === 'new-group') api.createGroup({ tabId: tab?.id });
+    else if (cmd === 'open-ubo') openBubble('ublock-bubble', $('btn-ublock'), renderUblockBubble);
+    else if (cmd === 'find') openFind();
+    else if (cmd === 'copy-url' && tab) { api.copyText(tab.url); showToast('Copied ' + tab.url); }
+    else if (cmd === 'toggle-zen') api.updateSetting('appearance', 'zen', !p.zen);
+    else if (cmd === 'qr-code') openModal('qr-code');
+    else if (cmd === 'save-page') saveActivePageAsHtml();
+    else if (cmd === 'install-app') showToast(`Installed ${tab ? (tab.title || extractDomain(tab.url)) : 'page'} as app`);
+    else if (cmd === 'create-shortcut') showToast(`Created shortcut for ${tab ? (tab.title || extractDomain(tab.url)) : 'page'}`);
+    else if (cmd === 'name-window') openModal('name-window');
+    else if (cmd === 'task-manager') openModal('task-manager');
+    else if (cmd === 'devtools') toggleDevTools();
+  }
+
+  /* ── Toolbar Bubbles (Profile, Page Info, Bookmark, Extensions, uBlock, TabSearch, Downloads, Media) ─ */
+  const ALL_POPUPS = [
+    'app-menu', 'app-submenu', 'profile-bubble', 'page-info-bubble',
+    'bookmark-bubble', 'extensions-bubble', 'ublock-bubble',
+    'tab-search-bubble', 'downloads-bubble', 'media-bubble',
+    'tab-menu', 'tab-submenu', 'split-menu', 'group-editor-bubble', 'window-menu', 'window-submenu',
+  ];
+  const ANCHOR_BTNS = [
+    'btn-app-menu', 'btn-profile', 'btn-page-info', 'btn-bookmark-star',
+    'btn-extensions', 'btn-ublock', 'btn-tab-search', 'btn-split-view', 'btn-downloads', 'btn-media',
+  ];
+
+  function closePopups(exceptId) {
+    hideTabHoverCard();
+    for (const id of ALL_POPUPS) {
+      if (id !== exceptId && $(id)) $(id).hidden = true;
+    }
+    for (const id of ANCHOR_BTNS) {
+      if ($(id)) $(id).setAttribute('aria-expanded', 'false');
+    }
+    if (exceptId !== 'app-menu') closeAppSubmenu();
+    if (!exceptId) {
+      zenSideContextOpen = false;
+      recheckZenFromLastCursor();
+      scheduleOverlayMirror();
+    }
+  }
+
+  function openBubble(bubbleId, anchorBtn, renderFn) {
+    const el = $(bubbleId);
+    const opening = el.hidden;
+    closePopups(opening ? bubbleId : null);
+    if (!opening) return;
+    if (bubbleId === 'page-info-bubble') pageInfoSubview = 'main';
+    renderFn(el);
+    el.hidden = false;
+    anchorBtn.setAttribute('aria-expanded', 'true');
+    const r = anchorBtn.getBoundingClientRect();
+    const idealLeft = (r.left + r.width / 2) < window.innerWidth / 2 ? r.left : (r.right - el.offsetWidth);
+    const left = Math.max(8, Math.min(window.innerWidth - el.offsetWidth - 8, idealLeft));
+    el.style.top = `${Math.round(r.bottom + 5)}px`;
+    el.style.left = `${Math.round(left)}px`;
+    scheduleOverlayMirror();
+  }
+
+  function renderProfileBubble(el) {
+    const pe = (appState && appState.settings && appState.settings.people) || {};
+    const name = pe.profileName || 'Person 1';
+    const profiles = Array.isArray(pe.profiles) && pe.profiles.length ? pe.profiles : [{ id: 'prof-1', name, color: '#3450d1', avatar: 'default' }];
+    const activeProf = profiles.find((p) => p.id === pe.activeProfileId) || profiles[0];
+    const others = profiles.filter((p) => p.id !== activeProf.id);
+    const avatarHtml = typeof webui.profileAvatarMarkup === 'function'
+      ? webui.profileAvatarMarkup(activeProf, 36)
+      : `<div class="h-profile-avatar" style="background:${esc(activeProf.color || '#3551D2')};">${esc((activeProf.name || name)[0].toUpperCase())}</div>`;
+    el.innerHTML = `
+      <div class="h-profile-identity">
+        ${avatarHtml}
+        <div style="min-width:0;flex:1;">
+          <div class="h-profile-name">${esc(activeProf.name || name)}</div>
+          <div class="h-bubble-sub">Local profile</div>
+        </div>
+      </div>
+      <div class="h-menu-sep"></div>
+      <button class="h-menu-item" data-nav="helium://settings/people" type="button">${menuIconHtml('edit')}<span class="h-menu-text">Customize profile</span></button>
+      ${others.length ? `
+        <div class="h-menu-sep"></div>
+        <div style="padding:2px 8px;font-size:11px;color:var(--h-text-muted);">Other profiles</div>
+        ${others.map((o) => `
+          <button class="h-menu-item" data-prof-switch="${esc(o.id)}" type="button">
+            ${typeof webui.profileAvatarMarkup === 'function' ? webui.profileAvatarMarkup(o, 18) : `<span class="h-swatch-dot" style="background:${esc(o.color || '#3551D2')};"></span>`}
+            <span class="h-menu-text">${esc(o.name)}</span>
+          </button>
+        `).join('')}
+      ` : ''}
+      <div class="h-menu-sep"></div>
+      <button class="h-menu-item" id="prof-bubble-add" type="button">${menuIconHtml('personAdd')}<span class="h-menu-text">Add profile</span></button>
+    `;
+    el.querySelectorAll('[data-nav]').forEach((b) => b.addEventListener('click', () => { closePopups(); api.navigate(b.dataset.nav); }));
+    el.querySelectorAll('[data-prof-switch]').forEach((b) => b.addEventListener('click', () => { closePopups(); api.switchProfile?.(b.dataset.profSwitch); }));
+    el.querySelector('#prof-bubble-add')?.addEventListener('click', () => { closePopups(); openModal('add-profile'); });
+  }
+
+  function renderPageInfoBubble(el, subview = pageInfoSubview) {
+    pageInfoSubview = subview;
+    const tab = getActiveTab();
+    const url = (tab && tab.url) || '';
+    const secure = url.startsWith('https://');
+    const origin = extractOrigin(url) || url;
+    const priv = (appState && appState.settings && appState.settings.privacy) || {};
+    const globalNoise = priv.noiseEnabled !== false;
+    const exceptions = Array.isArray(priv.noiseExceptions) ? priv.noiseExceptions : [];
+    const originRule = origin ? exceptions.find((ex) => ex.origin === origin) : null;
+    const siteNoiseOn = globalNoise && !(originRule && originRule.allow === true);
+    const chevronSvg = vecSvg(VEC.chevronRight, 'width="16" height="16" style="color:var(--h-text-muted);"');
+
+    if (subview === 'noise') {
+      el.innerHTML = `
+        <div class="h-bubble-head" style="justify-content:flex-start;gap:8px;">
+          <button type="button" class="h-loc-chip" id="pi-back-btn" title="Back" aria-label="Back">${vecSvg(VEC.arrowBack)}</button>
+          <div class="h-bubble-title">Fingerprinting protection</div>
+        </div>
+        <div class="h-menu-sep"></div>
+        <p class="h-bubble-sub" style="margin:0;line-height:1.45;">When fingerprinting protection is enabled, Helium adds noise to certain browser features to make it harder for sites to track and profile you.</p>
+        ${globalNoise ? `
+          <div class="h-bubble-row">
+            <div>
+              <div style="font-size:12.5px;font-weight:500;">Fingerprinting protection</div>
+              <div class="h-bubble-sub">${siteNoiseOn ? 'Enabled on this site' : 'Paused on this site'}</div>
+            </div>
+            <button type="button" class="h-switch" id="pi-site-noise-sw" role="switch" aria-checked="${siteNoiseOn}"></button>
+          </div>
+          <p class="h-bubble-sub" style="margin:0;line-height:1.4;">Turning off the protection will reduce your privacy, but may fix site features that require fingerprinting.</p>
+        ` : `
+          <div class="h-bubble-sub" style="padding:6px 4px;color:var(--h-text-secondary);">Fingerprinting protection is turned off in Helium settings.</div>
+        `}
+        <div class="h-menu-sep"></div>
+        <button type="button" class="h-btn" style="width:100%;" data-nav="helium://settings/privacy">Manage fingerprinting protection</button>
+      `;
+      el.querySelector('#pi-back-btn').addEventListener('click', () => renderPageInfoBubble(el, 'main'));
+      el.querySelector('#pi-site-noise-sw')?.addEventListener('click', () => {
+        const nextEx = exceptions.filter((ex) => ex.origin !== origin);
+        if (siteNoiseOn && origin) nextEx.push({ origin, allow: true });
+        api.updateSetting('privacy', 'noiseExceptions', nextEx).then(() => renderPageInfoBubble(el, 'noise'));
+      });
+      el.querySelectorAll('[data-nav]').forEach((b) => b.addEventListener('click', () => { closePopups(); api.navigate(b.dataset.nav); }));
+      return;
+    }
+
+    const drmAllowed = Boolean(priv.protectedContent) || (origin && siteDrmAllow.has(origin));
+    const shieldIcon = vecSvg(
+      siteNoiseOn ? VEC.shieldCheck : VEC.shieldCross,
+      `width="16" height="16" style="flex-shrink:0;color:var(${siteNoiseOn ? '--h-primary' : '--h-text-muted'});"`
+    );
+    const drmIcon = vecSvg(VEC.drm, `width="16" height="16" style="flex-shrink:0;color:var(${drmAllowed ? '--h-primary' : '--h-text-muted'});"`);
+    el.innerHTML = `
+      <div class="h-bubble-head">
+        <div style="min-width:0;">
+          <div class="h-bubble-title">${esc(secure ? 'Connection is secure' : 'Helium internal page')}</div>
+          <div class="h-bubble-sub" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(url)}</div>
+        </div>
+      </div>
+      <div class="h-menu-sep"></div>
+      <div class="h-bubble-row is-btn" id="pi-cookies-btn">
+        <span style="font-size:12.5px;">Cookies and site data</span>
+        ${chevronSvg}
+      </div>
+      <div class="h-bubble-row is-btn" data-nav="helium://settings/privacy/siteSettings">
+        <span style="font-size:12.5px;">Site settings</span>
+        ${chevronSvg}
+      </div>
+    `;
+    el.querySelector('#pi-cookies-btn').addEventListener('click', () => { closePopups(); openModal('site-cookies'); });
+    el.querySelectorAll('[data-nav]').forEach((b) => b.addEventListener('click', () => { closePopups(); api.navigate(b.dataset.nav); }));
+  }
+
+  function renderTabSearchBubble(el) {
+    el.innerHTML = `
+      <input class="h-input" id="ts-search-input" type="search" placeholder="Search tabs" aria-label="Search open and recently closed tabs" />
+      <div class="h-bubble-list" id="ts-list"></div>
+    `;
+    const listEl = el.querySelector('#ts-list');
+    const searchEl = el.querySelector('#ts-search-input');
+
+    const drawList = () => {
+      const q = searchEl.value.trim().toLowerCase();
+      const open = (appState?.tabs || []).filter((t) => !q || (t.title || '').toLowerCase().includes(q) || (t.url || '').toLowerCase().includes(q));
+      const closed = (appState?.closedTabs || []).slice().reverse().filter((t) => !q || (t.title || '').toLowerCase().includes(q) || (t.url || '').toLowerCase().includes(q));
+      listEl.innerHTML = `
+        <div style="padding:2px 6px;font-size:11px;font-weight:550;color:var(--h-text-muted);">Open tabs (${open.length})</div>
+        ${open.length ? open.map((t) => `
+          <div class="h-menu-item" style="justify-content:space-between;" data-ts-tab="${esc(t.id)}">
+            <span class="h-tab-favicon">${faviconSvgForUrl(t.url)}</span>
+            <span class="h-menu-text">${esc(t.title || 'New Tab')}${t.id === appState.activeTabId ? ' · Active' : ''}</span>
+            <button type="button" class="h-loc-chip" style="width:20px;height:20px;" data-ts-close="${esc(t.id)}" title="Close tab">${vecSvg(VEC.close)}</button>
+          </div>
+        `).join('') : '<div class="h-bubble-sub" style="padding:4px 8px;">No open tabs match</div>'}
+        ${closed.length ? `<div class="h-menu-sep"></div><div style="padding:2px 6px;font-size:11px;font-weight:550;color:var(--h-text-muted);">Recently closed</div>` + closed.slice(0, 6).map((c) => `
+          <button type="button" class="h-menu-item" data-ts-reopen="${esc(c.url)}">
+            <span class="h-tab-favicon">${faviconSvgForUrl(c.url)}</span>
+            <span class="h-menu-text">${esc(c.title || c.url)}</span>
+          </button>
+        `).join('') : ''}
+      `;
+      listEl.querySelectorAll('[data-ts-tab]').forEach((row) => {
+        row.addEventListener('click', (e) => {
+          if (e.target.closest('[data-ts-close]')) return;
+          closePopups();
+          api.activateTab(row.dataset.tsTab);
+        });
+      });
+      listEl.querySelectorAll('[data-ts-close]').forEach((btn) => {
+        btn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          api.closeTab(btn.dataset.tsClose).then(drawList);
+        });
+      });
+      listEl.querySelectorAll('[data-ts-reopen]').forEach((btn) => {
+        btn.addEventListener('click', () => { closePopups(); api.restoreRecentlyClosed(btn.dataset.tsReopen); });
+      });
+    };
+    drawList();
+    searchEl.addEventListener('input', drawList);
+    requestAnimationFrame(() => searchEl.focus());
+  }
+
+  function renderDownloadsBubble(el) {
+    const dls = (appState && appState.downloads) || [];
+    el.innerHTML = `
+      <div class="h-bubble-head">
+        <span class="h-bubble-title">Recent downloads</span>
+        ${dls.length ? '<button type="button" class="h-btn--text" id="dl-clear-btn">Clear</button>' : ''}
+      </div>
+      <div class="h-bubble-list">
+        ${dls.length ? dls.slice(0, 8).map((d) => `
+          <div class="h-bubble-row" style="align-items:flex-start;">
+            <span class="h-tab-favicon" style="margin-top:2px;">${vecSvg(VEC.download)}</span>
+            <div style="flex:1 1 auto;min-width:0;">
+              <div style="font-size:12.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(d.filename)}</div>
+              <div class="h-bubble-sub">${esc(d.size || '')} · ${esc(d.time || d.state || 'Completed')}</div>
+            </div>
+          </div>
+        `).join('') : '<div class="h-bubble-sub" style="padding:8px 4px;">No recent downloads</div>'}
+      </div>
+      <div class="h-menu-sep"></div>
+      <button type="button" class="h-menu-item" data-nav="helium://downloads">${menuIconHtml('download')}<span class="h-menu-text">Show all downloads</span><kbd>Ctrl+J</kbd></button>
+    `;
+    el.querySelector('#dl-clear-btn')?.addEventListener('click', () => api.clearCompletedDownloads?.().then(() => renderDownloadsBubble(el)));
+    el.querySelectorAll('[data-nav]').forEach((b) => b.addEventListener('click', () => { closePopups(); api.navigate(b.dataset.nav); }));
+  }
+
+  function renderMediaBubble(el) {
+    const mediaTabs = (appState?.tabs || []).filter((t) => t.audible || t.muted);
+    el.innerHTML = `
+      <div class="h-bubble-head"><span class="h-bubble-title">Media controls</span></div>
+      ${mediaTabs.length ? mediaTabs.map((t) => `
+        <div class="h-bubble-row">
+          <div style="min-width:0;flex:1;cursor:pointer;" data-media-tab="${esc(t.id)}">
+            <div style="font-size:12.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(t.title)}</div>
+            <div class="h-bubble-sub">${esc(extractDomain(t.url))} · ${t.muted ? 'Muted' : 'Playing'}</div>
+          </div>
+          <button type="button" class="h-loc-chip" data-media-mute="${esc(t.id)}" title="${t.muted ? 'Unmute tab' : 'Mute tab'}">
+            ${vecSvg(t.muted ? VEC.volumeOff : VEC.volumeUp)}
+          </button>
+        </div>
+      `).join('') : '<div class="h-bubble-sub" style="padding:6px 4px;">No media currently playing</div>'}
+    `;
+    el.querySelectorAll('[data-media-tab]').forEach((b) => b.addEventListener('click', () => { closePopups(); api.activateTab(b.dataset.mediaTab); }));
+    el.querySelectorAll('[data-media-mute]').forEach((b) => {
+      b.addEventListener('click', () => {
+        const t = appState.tabs.find((x) => x.id === b.dataset.mediaMute);
+        if (t) api.muteTab(t.id, !t.muted).then(() => renderMediaBubble(el));
+      });
+    });
+  }
+
+  function openBookmarkBubble() {
+    const tab = getActiveTab();
+    if (!tab || tab.url === 'helium://newtab') { showToast('Nothing to bookmark on New Tab'); return; }
+    let existing = appState.bookmarks.find((b) => b.url === tab.url);
+    if (!existing) {
+      api.saveBookmark({ title: tab.title, url: tab.url, folder: 'bar' });
+    }
+    openBubble('bookmark-bubble', $('btn-bookmark-star'), (el) => {
+      const bm = appState.bookmarks.find((b) => b.url === tab.url) || { title: tab.title, url: tab.url, folder: 'bar' };
+      el.innerHTML = `
+        <div class="h-bubble-title">${existing ? 'Edit bookmark' : 'Bookmark added'}</div>
+        <div style="display:flex;flex-direction:column;gap:6px;">
+          <label class="h-bubble-sub">Name</label>
+          <input class="h-input" id="bm-edit-name" value="${esc(bm.title)}" />
+          <label class="h-bubble-sub">Folder</label>
+          <select class="h-select" id="bm-edit-folder">
+            ${(appState.bookmarkFolders || [{ id: 'bar', title: 'Bookmarks bar' }, { id: 'other', title: 'Other bookmarks' }]).map((f) => `<option value="${esc(f.id)}" ${(bm.folder || 'bar') === f.id ? 'selected' : ''}>${esc(f.title)}</option>`).join('')}
+          </select>
+        </div>
+        <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:4px;">
+          <button type="button" class="h-btn" id="bm-remove-btn">Remove</button>
+          <button type="button" class="h-btn h-btn--primary" id="bm-done-btn">Done</button>
+        </div>
+      `;
+      el.querySelector('#bm-remove-btn').addEventListener('click', () => {
+        const cur = appState.bookmarks.find((b) => b.url === tab.url);
+        if (cur) api.removeBookmark(cur.id);
+        closePopups();
+      });
+      el.querySelector('#bm-done-btn').addEventListener('click', () => {
+        api.saveBookmark({ title: el.querySelector('#bm-edit-name').value.trim() || tab.title, url: tab.url, folder: el.querySelector('#bm-edit-folder').value });
+        closePopups();
+      });
+    });
+  }
+
+  function renderExtensionsBubble(el) {
+    el.innerHTML = `
+      <div class="h-bubble-head"><span class="h-bubble-title">Extensions</span></div>
+      ${appState.extensions.map((ext) => `
+        <div class="h-bubble-row">
+          <div>
+            <div style="font-size:12.5px;font-weight:500;">${esc(ext.name)}</div>
+            <div class="h-bubble-sub">${ext.enabled ? (ext.builtin ? 'Enabled · Built-in' : 'Enabled') : 'Disabled'}</div>
+          </div>
+          <button type="button" class="h-switch" role="switch" aria-checked="${ext.enabled}" data-ext-id="${esc(ext.id)}"></button>
+        </div>
+      `).join('')}
+      <div class="h-menu-sep"></div>
+      <button type="button" class="h-menu-item" data-nav="helium://extensions"><span class="h-menu-text">Manage extensions</span></button>
+    `;
+    el.querySelectorAll('[data-ext-id]').forEach((b) => b.addEventListener('click', () => api.toggleExtension(b.dataset.extId).then(() => renderExtensionsBubble(el))));
+    el.querySelector('[data-nav]').addEventListener('click', () => { closePopups(); api.navigate('helium://extensions'); });
+  }
+
+  function renderUblockBubble(el) {
+    const tab = getActiveTab();
+    let host = 'this page';
+    try { host = new URL(tab.url).hostname.replace(/^www\./, ''); } catch {}
+    const on = appState.ublockEnabled;
+    el.innerHTML = `
+      <div class="h-bubble-head"><span class="h-bubble-title">uBlock Origin</span><span class="h-bubble-sub">${esc(host)}</span></div>
+      <button type="button" class="h-ubo-power ${on ? '' : 'is-off'}" id="ubo-power-btn" title="Toggle uBlock Origin">
+        <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 3v8M6.4 6.6a8 8 0 1 0 11.2 0"/></svg>
+      </button>
+      <div class="h-ubo-stats">
+        <div><div class="h-ubo-num">${on ? appState.ublockBlockedPage : 0}</div><div class="h-ubo-lbl">Blocked on page</div></div>
+        <div><div class="h-ubo-num">${appState.ublockBlockedTotal.toLocaleString()}</div><div class="h-ubo-lbl">Since install</div></div>
+      </div>
+      <div style="display:flex;gap:6px;">
+        <button type="button" class="h-btn" style="flex:1;" id="ubo-purge-btn">Update filters</button>
+        <button type="button" class="h-btn" style="flex:1;" data-nav="helium://extensions">Dashboard</button>
+      </div>
+    `;
+    el.querySelector('#ubo-power-btn').addEventListener('click', () => api.toggleUblock().then(() => renderUblockBubble(el)));
+    el.querySelector('#ubo-purge-btn').addEventListener('click', () => api.purgeUblockFilters?.().then(() => renderUblockBubble(el)));
+    el.querySelector('[data-nav]').addEventListener('click', () => { closePopups(); api.navigate('helium://extensions'); });
+  }
+
+  function positionSubmenuBeside(subEl, anchorBtn, parentMenuRect) {
+    subEl.hidden = false;
+    const ar = anchorBtn.getBoundingClientRect();
+    const mr = parentMenuRect;
+    const left = mr.right + subEl.offsetWidth + 4 <= window.innerWidth - 8 ? mr.right + 4 : Math.max(8, mr.left - subEl.offsetWidth - 4);
+    const top = Math.max(8, Math.min(window.innerHeight - subEl.offsetHeight - 8, ar.top - 4));
+    subEl.style.left = `${Math.round(left)}px`;
+    subEl.style.top = `${Math.round(top)}px`;
+  }
+
+  async function closeTabsList(ids) {
+    for (const tid of ids) {
+      if (tid) await api.closeTab(tid);
+    }
+  }
+
+  function hibernateTabLocal(tabId, state) {
+    if (typeof api.hibernateTab === 'function') {
+      try {
+        const res = api.hibernateTab(tabId);
+        if (res && typeof res.catch === 'function') res.catch(() => {});
+        return;
+      } catch {}
+    }
+    const target = state && state.tabs && state.tabs.find((t) => t.id === tabId);
+    hibernatedIds.add(tabId);
+    if (target) target.hibernated = true;
+  }
+
+  // Clean split layout menu (per-pane corner X handles closing/removing panes)
+  function buildSplitTabMenuItems(split) {
+    const isVert = Boolean(split.vertical);
+    return [
+      {
+        icon: isVert ? 'splitView' : 'splitVertical',
+        label: isVert ? 'Show side by side' : 'Show stacked',
+        fn: () => setSplitViewState(split.leftTabId, split.rightTabId, split.ratio, !split.vertical),
+      },
+      {
+        icon: 'reverseSplit',
+        label: 'Reverse views',
+        fn: () => setSplitViewState(split.rightTabId, split.leftTabId, 1 - split.ratio, split.vertical),
+      },
+    ];
+  }
+
+  function renderIconMenuItems(menuEl, subEl, actions) {
+    menuEl.innerHTML = '';
+    for (const a of actions) {
+      if (a.sep) {
+        const d = document.createElement('div');
+        d.className = 'h-menu-sep';
+        menuEl.appendChild(d);
+        continue;
+      }
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'h-menu-item';
+      if (a.disabled) btn.disabled = true;
+      if (a.title) btn.title = a.title;
+      const leading = a.iconHtml !== undefined ? a.iconHtml : menuIconHtml(a.icon || '');
+      const kbdHtml = a.kbd ? `<kbd>${esc(a.kbd)}</kbd>` : '';
+      btn.innerHTML = `${leading}<span class="h-menu-text">${esc(a.label)}</span>${kbdHtml}${a.sub ? `<span class="h-menu-arrow">${vecSvg(VEC.chevronRight)}</span>` : ''}`;
+      if (a.sub) {
+        btn.addEventListener('mouseenter', () => {
+          menuEl.querySelectorAll('.is-sub-open').forEach((n) => n.classList.remove('is-sub-open'));
+          btn.classList.add('is-sub-open');
+          a.sub(btn);
+        });
+        btn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          btn.classList.add('is-sub-open');
+          a.sub(btn);
+        });
+      } else {
+        btn.addEventListener('mouseenter', () => {
+          if (subEl) subEl.hidden = true;
+          menuEl.querySelectorAll('.is-sub-open').forEach((n) => n.classList.remove('is-sub-open'));
+        });
+        btn.addEventListener('click', () => {
+          if (!a.disabled) { closePopups(); a.fn(); }
+        });
+      }
+      menuEl.appendChild(btn);
+    }
+  }
+
+  function openContextMenu(actions, x, y, opts = {}) {
+    closePopups('tab-menu');
+    const menu = $('tab-menu');
+    const sub = $('tab-submenu');
+    zenSideContextOpen = Boolean(opts.fromSidebar);
+    renderIconMenuItems(menu, sub, actions);
+    menu.hidden = false;
+    menu.style.left = `${Math.max(8, Math.min(window.innerWidth - menu.offsetWidth - 8, x))}px`;
+    menu.style.top = `${Math.max(8, Math.min(window.innerHeight - menu.offsetHeight - 8, y))}px`;
+    scheduleOverlayMirror();
+  }
+
+  function openBookmarkContextMenu(bm, x, y) {
+    if (!bm) return;
+    openContextMenu([
+      { icon: 'tab', label: 'Open in new tab', fn: () => api.createTab(bm.url) },
+      { icon: 'splitView', label: 'Open in split view', fn: () => openUrlInSplitView(bm.url) },
+      { sep: true },
+      { icon: 'edit', label: 'Edit…', fn: () => openModal('edit-bookmark', { bookmarkId: bm.id }) },
+      { icon: 'link', label: 'Copy URL', fn: () => { api.copyText(bm.url); showToast('Copied ' + bm.url); } },
+      { icon: 'delete', label: 'Remove', fn: () => { api.removeBookmark(bm.id); showToast('Removed bookmark'); } },
+      { sep: true },
+      { icon: 'add', label: 'Add bookmark…', fn: () => openModal('add-bookmark', { folder: 'bar' }) },
+      { icon: 'toolbar', label: 'Hide bookmarks bar', fn: () => api.updateSetting('appearance', 'bookmarksBar', false) },
+      { icon: 'bookmarkManager', label: 'Bookmark manager', fn: () => api.navigate('helium://bookmarks') },
+    ], x, y);
+  }
+
+  function openBookmarksBarContextMenu(x, y) {
+    const active = getActiveTab();
+    const canBookmarkActive = Boolean(active && active.url && active.url !== 'helium://newtab' && active.url !== 'helium://split-view-new-tab');
+    openContextMenu([
+      { icon: 'star', label: 'Bookmark current tab', disabled: !canBookmarkActive, fn: () => openBookmarkBubble() },
+      { icon: 'add', label: 'Add bookmark…', fn: () => openModal('add-bookmark', { folder: 'bar' }) },
+      { sep: true },
+      { icon: 'toolbar', label: 'Hide bookmarks bar', fn: () => api.updateSetting('appearance', 'bookmarksBar', false) },
+      { icon: 'bookmarkManager', label: 'Bookmark manager', fn: () => api.navigate('helium://bookmarks') },
+    ], x, y);
+  }
+
+  function openShortcutContextMenu(tile, x, y) {
+    if (!tile || !tile.url) return;
+    openContextMenu([
+      { icon: 'tab', label: 'Open in new tab', fn: () => api.createTab(tile.url) },
+      { icon: 'splitView', label: 'Open in split view', fn: () => openUrlInSplitView(tile.url) },
+      { sep: true },
+      { icon: 'edit', label: 'Edit shortcut…', fn: () => openModal('edit-ntp-tile', { tile }) },
+      { icon: 'link', label: 'Copy URL', fn: () => { api.copyText(tile.url); showToast('Copied ' + tile.url); } },
+      { icon: 'delete', label: 'Remove shortcut', fn: () => { api.removeNtpTile?.(tile.url); showToast('Removed shortcut'); } },
+    ], x, y);
+  }
+
+  function openHistoryStackMenu(direction, anchorEl) {
+    const tab = getActiveTab();
+    if (!tab || !Array.isArray(tab.history)) return;
+    const curIdx = Number.isInteger(tab.historyIndex) ? tab.historyIndex : 0;
+    const entries = [];
+    if (direction === 'back') {
+      for (let i = curIdx - 1; i >= 0 && entries.length < 12; i--) {
+        entries.push({ idx: i, url: tab.history[i] });
+      }
+    } else {
+      for (let i = curIdx + 1; i < tab.history.length && entries.length < 12; i++) {
+        entries.push({ idx: i, url: tab.history[i] });
+      }
+    }
+    if (!entries.length) return;
+    const actions = entries.map((entry) => {
+      const label = entry.url.startsWith('helium://') ? entry.url : extractDomain(entry.url);
+      return {
+        iconHtml: `<span class="h-menu-icon">${faviconSvgForUrl(entry.url)}</span>`,
+        label,
+        title: entry.url,
+        fn: () => {
+          if (typeof api.goHistoryIndex === 'function') {
+            api.goHistoryIndex(entry.idx);
+          } else {
+            const steps = Math.abs(curIdx - entry.idx);
+            const goFn = direction === 'back' ? api.goBack : api.goForward;
+            (async () => { for (let s = 0; s < steps; s++) await goFn(); })();
+          }
+        },
+      };
+    });
+    actions.push({ sep: true });
+    actions.push({ icon: 'history', label: 'Show full history', kbd: 'Ctrl+H', fn: () => api.navigate('helium://history') });
+    const r = anchorEl.getBoundingClientRect();
+    openContextMenu(actions, r.left, r.bottom + 4);
+  }
+
+  function openViewportContextMenu(e, paneTab) {
+    if (e.target.closest('input, textarea, select, [contenteditable="true"], .h-ntp-tile, .h-split-picker-chip')) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const tab = paneTab || getActiveTab();
+    if (!tab) return;
+    const linkEl = e.target.closest('a[href], [data-nav], [data-split-nav]');
+    const rawLink = linkEl ? (linkEl.getAttribute('href') || linkEl.dataset.nav || linkEl.dataset.splitNav || '') : '';
+    const linkUrl = rawLink && /^(https?:|helium:)/i.test(rawLink) ? rawLink : '';
+    const isSpecial = !tab.url || tab.url === 'helium://newtab' || tab.url === 'helium://split-view-new-tab';
+    const isBookmarked = Boolean(appState && appState.bookmarks.some((b) => b.url === tab.url));
+
+    const actions = [];
+    if (linkUrl) {
+      actions.push(
+        { icon: 'tab', label: 'Open link in new tab', fn: () => api.createTab(linkUrl) },
+        { icon: 'splitView', label: 'Open link in split view', fn: () => openUrlInSplitView(linkUrl) },
+        { icon: 'link', label: 'Copy link address', fn: () => { api.copyText(linkUrl); showToast('Copied ' + linkUrl); } },
+        { sep: true }
+      );
+    }
+    actions.push(
+      { icon: 'arrowBack', label: 'Back', disabled: !tab.canGoBack, kbd: 'Alt+←', fn: () => api.goBack() },
+      { icon: 'arrowForward', label: 'Forward', disabled: !tab.canGoForward, kbd: 'Alt+→', fn: () => api.goForward() },
+      { icon: 'refresh', label: 'Reload', kbd: 'Ctrl+R', fn: () => api.reload() },
+      { sep: true },
+      { icon: isBookmarked ? 'starFilled' : 'star', label: isBookmarked ? 'Edit bookmark…' : 'Bookmark this page', disabled: isSpecial, kbd: 'Ctrl+D', fn: () => openBookmarkBubble() },
+      { icon: 'link', label: 'Copy page URL', disabled: isSpecial, fn: () => { api.copyText(tab.url); showToast('Copied ' + tab.url); } },
+      { icon: 'findInPage', label: 'Find in page…', kbd: 'Ctrl+F', fn: () => openFind() },
+      { icon: 'fileSave', label: 'Save page as…', fn: () => saveActivePageAsHtml() },
+      { icon: 'print', label: 'Print…', kbd: 'Ctrl+P', fn: () => (api.print ? api.print() : window.print()) },
+      { sep: true },
+      { icon: 'code', label: 'Inspect', kbd: 'Ctrl+Shift+I', fn: () => toggleDevTools() }
+    );
+    openContextMenu(actions, e.clientX, e.clientY);
+  }
+
+  const TOOLBAR_HIDE_MAP = {
+    'btn-home': { key: 'showHome', label: 'Home button' },
+    'btn-tab-search': { key: 'showTabSearch', label: 'Search tabs button' },
+    'btn-downloads': { key: 'showDownloads', label: 'Downloads button' },
+    'btn-media': { key: 'showMedia', label: 'Media controls button' },
+    'btn-extensions': { key: 'showExtensions', label: 'Extensions button' },
+    'btn-profile': { key: 'showProfile', label: 'Profile button' },
+    'btn-vertical-collapse': { key: 'showSidePanel', label: 'Sidebar button' },
+  };
+
+  function openToolbarButtonContextMenu(btn, x, y) {
+    const spec = btn && TOOLBAR_HIDE_MAP[btn.id];
+    if (!spec) {
+      openWindowContextMenu(x, y);
+      return;
+    }
+    const p = getAppearance();
+    openContextMenu([
+      { icon: 'close', label: `Hide ${spec.label}`, fn: () => api.updateSetting('toolbar', spec.key, false) },
+      { icon: 'edit', label: 'Customize toolbar', fn: () => api.navigate('helium://settings/appearance') },
+      { sep: true },
+      { icon: p.bookmarksBar ? 'check' : '', label: 'Show bookmarks bar', kbd: 'Ctrl+Shift+B', fn: () => api.updateSetting('appearance', 'bookmarksBar', !p.bookmarksBar) },
+      { icon: p.zen ? 'check' : '', label: 'Frameless mode', kbd: 'Alt+Shift+Z', fn: () => api.updateSetting('appearance', 'zen', !p.zen) },
+    ], x, y);
+  }
+
+  function openLocationBarContextMenu(x, y) {
+    const tab = getActiveTab();
+    const isSpecial = !tab || !tab.url || tab.url === 'helium://newtab' || tab.url === 'helium://split-view-new-tab';
+    const isBookmarked = Boolean(tab && appState && appState.bookmarks.some((b) => b.url === tab.url));
+    openContextMenu([
+      { icon: 'contentCopy', label: 'Copy URL', disabled: isSpecial, fn: () => { api.copyText(tab.url); showToast('Copied ' + tab.url); } },
+      {
+        icon: 'link',
+        label: 'Paste and go',
+        fn: async () => {
+          try {
+            const text = (await navigator.clipboard?.readText?.())?.trim();
+            if (text) api.navigate(text);
+            else showToast('Clipboard is empty');
+          } catch {
+            showToast('Clipboard access blocked — paste in address bar');
+          }
+        },
+      },
+      { sep: true },
+      { icon: isBookmarked ? 'starFilled' : 'star', label: isBookmarked ? 'Edit bookmark…' : 'Bookmark this tab…', disabled: isSpecial, kbd: 'Ctrl+D', fn: () => openBookmarkBubble() },
+      { icon: 'qrCode', label: 'Create QR code', disabled: isSpecial, fn: () => openModal('qr-code') },
+    ], x, y);
+  }
+
+  const GROUP_COLORS = ['#1A73E8', '#188038', '#D93025', '#E37400', '#9334E6', '#007B83', '#D01884', '#5F6368'];
+
+  function openGroupEditorBubble(group, anchorEl) {
+    closePopups('group-editor-bubble');
+    const el = $('group-editor-bubble');
+    const p = getAppearance();
+    zenSideContextOpen = Boolean(p.zen && !p.zenSidebarPinned);
+    el.innerHTML = `
+      <input class="h-input" id="grp-edit-name" type="text" value="${esc(group.title || '')}" placeholder="Name this group" aria-label="Group name" />
+      <div class="h-group-swatches" role="radiogroup" aria-label="Group color">
+        ${GROUP_COLORS.map((c) => `
+          <button type="button" class="h-group-swatch ${group.color === c ? 'is-selected' : ''}" data-grp-col="${c}" style="background:${c};--swatch-col:${c};" title="${c}" aria-label="Color ${c}"></button>
+        `).join('')}
+      </div>
+      <div class="h-menu-sep" style="margin:0;"></div>
+      <div class="h-group-editor-actions">
+        <button type="button" class="h-menu-item" id="grp-add-tab">${menuIconHtml('add')}<span class="h-menu-text">New tab in group</span></button>
+        <button type="button" class="h-menu-item" id="grp-ungroup">${menuIconHtml('separateViews')}<span class="h-menu-text">Ungroup</span></button>
+        <button type="button" class="h-menu-item" id="grp-close">${menuIconHtml('close')}<span class="h-menu-text">Close group</span></button>
+      </div>
+    `;
+    el.hidden = false;
+    const ar = anchorEl.getBoundingClientRect();
+    const rightSide = p.verticalSide === 'right';
+    const left = rightSide
+      ? Math.max(8, ar.left - el.offsetWidth - 8)
+      : Math.min(window.innerWidth - el.offsetWidth - 8, ar.right + 8);
+    const top = Math.max(8, Math.min(window.innerHeight - el.offsetHeight - 8, ar.top));
+    el.style.left = `${Math.round(left)}px`;
+    el.style.top = `${Math.round(top)}px`;
+
+    const nameIn = el.querySelector('#grp-edit-name');
+    nameIn.addEventListener('input', () => api.updateGroup?.(group.id, { title: nameIn.value }));
+    nameIn.addEventListener('keydown', (e) => { if (e.key === 'Enter') closePopups(); });
+    el.querySelectorAll('[data-grp-col]').forEach((b) => {
+      b.addEventListener('click', () => {
+        el.querySelectorAll('[data-grp-col]').forEach((s) => s.classList.toggle('is-selected', s === b));
+        api.updateGroup?.(group.id, { color: b.dataset.grpCol });
+      });
+    });
+    el.querySelector('#grp-add-tab').addEventListener('click', async () => {
+      closePopups();
+      const prevIds = new Set((appState?.tabs || []).map((t) => t.id));
+      await api.createTab('helium://newtab');
+      const st = await api.getState();
+      const added = st?.tabs?.find((t) => !prevIds.has(t.id));
+      if (added) api.setTabGroup?.(added.id, group.id);
+    });
+    el.querySelector('#grp-ungroup').addEventListener('click', () => { closePopups(); api.ungroup?.(group.id); });
+    el.querySelector('#grp-close').addEventListener('click', () => { closePopups(); api.closeGroup?.(group.id); });
+    nameIn.focus();
+    nameIn.select();
+    scheduleOverlayMirror();
+  }
+
+  function openSplitToolbarMenu(anchorBtn) {
+    const split = getSplitState();
+    if (!split) return;
+    const menu = $('split-menu');
+    const opening = menu.hidden;
+    closePopups(opening ? 'split-menu' : null);
+    if (!opening) return;
+    renderIconMenuItems(menu, null, buildSplitTabMenuItems(split));
+    menu.hidden = false;
+    anchorBtn.setAttribute('aria-expanded', 'true');
+    const r = anchorBtn.getBoundingClientRect();
+    const idealLeft = (r.left + r.width / 2) < window.innerWidth / 2 ? r.left : (r.right - menu.offsetWidth);
+    const left = Math.max(8, Math.min(window.innerWidth - menu.offsetWidth - 8, idealLeft));
+    menu.style.top = `${Math.round(r.bottom + 4)}px`;
+    menu.style.left = `${Math.round(left)}px`;
+    updateZenRevealLocks();
   }
 
   function openTabContextMenu(tab, x, y) {
-    showMenu([
-      { label: 'New tab to the right', action: 'new-tab' },
-      { label: 'Duplicate', action: 'tab-dup', payload: { id: tab.id } },
-      { label: tab.pinned ? 'Unpin' : 'Pin', action: 'tab-pin', payload: { id: tab.id } },
-      { label: tab.muted ? 'Unmute site' : 'Mute site', action: 'tab-mute', payload: { id: tab.id } },
-      { type: 'separator' },
-      { label: tab.groupId ? 'Remove from group' : 'Add tab to new group', action: tab.groupId ? 'tab-ungroup' : 'tab-group-new', payload: { id: tab.id } },
-      { label: 'Add tab to Split View', action: 'split-enter', payload: { leftTabId: tab.id } },
-      { label: 'Sleep / Hibernate tab', action: 'tab-sleep', payload: { id: tab.id } },
-      { type: 'separator' },
-      { label: 'Close', accel: 'Ctrl+W', action: 'tab-close', payload: { id: tab.id } },
-      { label: 'Close other tabs', action: 'tab-close-others', payload: { id: tab.id } },
-      { label: 'Close tabs to the right', action: 'tab-close-right', payload: { id: tab.id } },
-    ], { x, y });
-  }
+    closePopups('tab-menu');
+    const menu = $('tab-menu');
+    const sub = $('tab-submenu');
+    zenSideContextOpen = true;
+    const tabs = (appState && appState.tabs) || [];
+    const idx = tabs.findIndex((t) => t.id === tab.id);
+    const split = getSplitState();
+    const inSplit = Boolean(split && (split.leftTabId === tab.id || split.rightTabId === tab.id));
+    const isForegroundTab = tab.id === appState.activeTabId || Boolean(inSplit && (split.leftTabId === appState.activeTabId || split.rightTabId === appState.activeTabId));
+    const pinnedUrl = tab.pinned ? (tab.pinnedUrl || pinnedUrls.get(tab.id) || tab.url) : null;
+    const otherUnpinnedCount = tabs.filter((t) => t.id !== tab.id && !t.pinned).length;
+    const tabsBelowCount = tab.pinned ? 0 : tabs.filter((t, i) => i > idx && !t.pinned).length;
+    const groups = (appState && appState.groups) || [];
+    const hasClosedTabs = Boolean(appState && appState.closedTabs && appState.closedTabs.length);
 
-  function openClearDataModal() {
-    if (hasLiveRemoteView()) return api.showOverlay('sheet', { title: 'Delete browsing data', message: 'Clear browsing history, cookies, and cached files?', options: [{ label: 'Cancel', action: 'dismiss' }, { label: 'Delete data', primary: true, action: 'clear-data', payload: { history: true, cookies: true, cache: true } }] });
-    const bg = $('#modal-backdrop'); const dlg = $('#modal-dialog');
-    dlg.innerHTML = `<h2>Delete browsing data</h2><div class="h-bubble-row"><label><input type="checkbox" id="cd-hist" checked> Browsing history</label></div><div class="h-bubble-row"><label><input type="checkbox" id="cd-cook" checked> Cookies & site data</label></div><div class="h-bubble-row"><label><input type="checkbox" id="cd-cache" checked> Cached files</label></div><div class="h-modal-actions"><button class="h-btn" id="cd-cancel">Cancel</button><button class="h-btn h-btn--primary" id="cd-go">Delete data</button></div>`;
-    bg.hidden = false; $('#cd-cancel').onclick = () => { bg.hidden = true; };
-    $('#cd-go').onclick = async () => { await api.clearBrowsingData({ history: $('#cd-hist').checked, cookies: $('#cd-cook').checked, cache: $('#cd-cache').checked }); bg.hidden = true; showToast('Browsing data cleared'); };
-  }
+    const splitItem = inSplit
+      ? {
+          icon: 'splitView',
+          label: 'Arrange split view',
+          sub: (btn) => {
+            renderIconMenuItems(sub, null, buildSplitTabMenuItems(split));
+            positionSubmenuBeside(sub, btn, menu.getBoundingClientRect());
+          },
+        }
+      : {
+          icon: 'splitView',
+          label: 'Split view',
+          fn: () => toggleSplitForTab(tab),
+        };
 
-  async function updateOmniboxSuggestions(query) {
-    const seq = ++omniQuerySeq; const q = query.trim();
-    const eng = SEARCH_ENGINES[state?.settings?.search?.engine || state?.settings?.general?.searchEngine || 'google'] || 'Google';
-    const items = [];
-    if (q) {
-      const isUrl = /^(https?:\/\/|helium:\/\/|gemini:\/\/|file:\/\/)/i.test(q) || (/^[^\s]+\.[a-z]{2,}(\/|$)/i.test(q) && !q.includes(' '));
-      items.push({ title: q, sub: isUrl ? 'Go to address' : `${eng} Search`, url: q, tag: isUrl ? 'URL' : eng });
-      (state?.tabs || []).filter((x) => `${x.title} ${x.url}`.toLowerCase().includes(q.toLowerCase())).slice(0, 3).forEach((t) => items.push({ title: t.title || t.url, sub: t.url, tabId: t.id, tag: 'Switch to tab' }));
-      (state?.bookmarks || []).filter((x) => `${x.title} ${x.url}`.toLowerCase().includes(q.toLowerCase())).slice(0, 3).forEach((b) => items.push({ title: b.title || b.url, sub: b.url, url: b.url, tag: 'Bookmark' }));
-      try {
-        const hist = await api.queryHistory(q, { limit: 5 });
-        if (seq !== omniQuerySeq) return;
-        for (const h of hist || []) if (!items.some((x) => x.url === h.url)) items.push({ title: h.title || h.url, sub: h.url, url: h.url });
-      } catch {}
-    } else (state?.history || []).slice(0, 6).forEach((h) => items.push({ title: h.title || h.url, sub: h.url, url: h.url }));
-    omniItems = items.slice(0, 8); omniSel = omniItems.length ? 0 : -1;
-    renderOmniboxPopup();
-  }
-
-  function renderOmniboxPopup() {
-    const pop = $('#omnibox-popup'); const bar = $('#location-bar');
-    if (!omniItems.length || document.activeElement !== $('#omnibox-input')) {
-      pop.hidden = true; bar.setAttribute('aria-expanded', 'false'); if (hasLiveRemoteView()) api.dismissOverlay(); return;
+    const groupMenuItems = [];
+    if (groups.length > 0) {
+      groupMenuItems.push({
+        icon: 'gridView',
+        label: tab.groupId ? 'Move to group' : 'Add to group',
+        sub: (btn) => {
+          const subItems = [
+            { icon: 'add', label: 'New group', fn: () => api.createGroup({ tabId: tab.id }) },
+            { sep: true },
+            ...groups.map((g) => ({
+              iconHtml: `<span class="h-menu-icon"><span class="h-swatch-dot" style="background:${esc(g.color)}"></span></span>`,
+              label: g.title || 'Group',
+              disabled: tab.groupId === g.id,
+              fn: () => api.setTabGroup?.(tab.id, g.id),
+            })),
+          ];
+          renderIconMenuItems(sub, null, subItems);
+          positionSubmenuBeside(sub, btn, menu.getBoundingClientRect());
+        },
+      });
+      if (tab.groupId) {
+        groupMenuItems.push({ icon: 'separateViews', label: 'Remove from group', fn: () => api.setTabGroup?.(tab.id, null) });
+      }
+    } else {
+      groupMenuItems.push(
+        tab.groupId
+          ? { icon: 'separateViews', label: 'Remove from group', fn: () => api.setTabGroup?.(tab.id, null) }
+          : { icon: 'gridView', label: 'Add to new group', fn: () => api.createGroup({ tabId: tab.id }) }
+      );
     }
-    bar.setAttribute('aria-expanded', 'true');
-    if (hasLiveRemoteView()) {
-      pop.hidden = true; const r = bar.getBoundingClientRect();
-      const anchor = { x: Math.round(r.left), y: Math.round(r.bottom + 4), width: Math.round(r.width), height: 0 };
-      api.showOverlay('omnibox', { items: omniItems, selectedIndex: omniSel, anchor, settings: state.settings }, anchor, { focus: false });
+
+    // Lean Helium vertical tab context menu with 16px icons (tab_menu_model.cc + Helium patches)
+    const actions = [
+      { icon: 'add', label: 'New tab below', fn: () => api.createTab({ url: 'helium://newtab', index: idx + 1 }) },
+      splitItem,
+      ...groupMenuItems,
+      { sep: true },
+      { icon: 'refresh', label: 'Reload', fn: () => { if (tab.id !== appState.activeTabId) api.activateTab(tab.id).then(() => api.reload()); else api.reload(); } },
+      { icon: 'duplicate', label: 'Duplicate', fn: () => api.duplicateTab(tab.id) },
+      { icon: tab.pinned ? 'unpin' : 'pin', label: tab.pinned ? 'Unpin' : 'Pin', fn: () => api.pinTab(tab.id, !tab.pinned) },
+      ...(tab.pinned && pinnedUrl && pinnedUrl !== tab.url ? [
+        { icon: 'history', label: 'Return to pinned URL', fn: () => api.activateTab(tab.id).then(() => api.navigate(pinnedUrl)) },
+      ] : []),
+      { icon: tab.muted ? 'volumeUp' : 'volumeOff', label: tab.muted ? 'Unmute tab' : 'Mute tab', fn: () => api.muteTab(tab.id, !tab.muted) },
+      { icon: 'link', label: 'Copy URL', fn: () => { api.copyText(tab.url); showToast('Copied ' + tab.url); } },
+      { sep: true },
+      // Single context-aware Hibernate item per core__hibernate-tab-context-menu.patch
+      isForegroundTab
+        ? {
+            icon: 'hibernate',
+            label: 'Hibernate other tabs',
+            disabled: tabs.filter((t) => t.id !== tab.id && t.id !== appState.activeTabId).length === 0,
+            fn: () => {
+              for (const t of tabs) {
+                if (t.id !== tab.id && t.id !== appState.activeTabId) hibernateTabLocal(t.id, appState);
+              }
+              if (typeof api.hibernateTab !== 'function') render(appState);
+            },
+          }
+        : {
+            icon: 'hibernate',
+            label: 'Hibernate',
+            fn: () => { hibernateTabLocal(tab.id, appState); if (typeof api.hibernateTab !== 'function') render(appState); },
+          },
+      { icon: 'close', label: 'Close', fn: () => api.closeTab(tab.id) },
+      ...(otherUnpinnedCount > 0 ? [{
+        icon: 'closeOther',
+        label: 'Close other tabs',
+        fn: () => {
+          if (typeof api.closeOtherTabs === 'function') { api.closeOtherTabs(tab.id); return; }
+          closeTabsList(tabs.filter((t) => t.id !== tab.id && !t.pinned).map((t) => t.id));
+        },
+      }] : []),
+      ...(tabsBelowCount > 0 ? [{
+        icon: 'closeOther',
+        label: 'Close tabs below',
+        fn: () => {
+          if (typeof api.closeTabsToRight === 'function') { api.closeTabsToRight(tab.id); return; }
+          closeTabsList(tabs.filter((t, i) => i > idx && !t.pinned).map((t) => t.id));
+        },
+      }] : []),
+      { sep: true },
+      { icon: 'history', label: 'Reopen closed tab', disabled: !hasClosedTabs, kbd: 'Ctrl+Shift+T', fn: () => api.restoreRecentlyClosed() },
+    ];
+
+    renderIconMenuItems(menu, sub, actions);
+    menu.hidden = false;
+    menu.style.left = `${Math.max(8, Math.min(window.innerWidth - menu.offsetWidth - 8, x))}px`;
+    menu.style.top = `${Math.max(8, Math.min(window.innerHeight - menu.offsetHeight - 8, y))}px`;
+  }
+
+  function openWindowContextMenu(x, y) {
+    closePopups('window-menu');
+    const menu = $('window-menu');
+    const p = getAppearance();
+    const ic = menuIconHtml;
+
+    menu.innerHTML = `
+      <button class="h-menu-item" data-wm-cmd="new-tab" type="button">${ic('tab')}<span class="h-menu-text">New tab</span><kbd>Ctrl+T</kbd></button>
+      <button class="h-menu-item" data-wm-cmd="reopen-tab" type="button">${ic('history')}<span class="h-menu-text">Reopen closed tab</span><kbd>Ctrl+Shift+T</kbd></button>
+      <div class="h-menu-sep"></div>
+      <button class="h-menu-item" data-wm-cmd="toggle-vside" type="button">${ic(p.verticalSide === 'right' ? 'check' : '')}<span class="h-menu-text">Tabs on Right Side</span></button>
+      <button class="h-menu-item" data-wm-cmd="toggle-zen" type="button">${ic(p.zen ? 'check' : '')}<span class="h-menu-text">Frameless mode</span><kbd>Alt+Shift+Z</kbd></button>
+      <button class="h-menu-item" data-wm-cmd="toggle-bm" type="button">${ic(p.bookmarksBar ? 'check' : '')}<span class="h-menu-text">Show bookmarks bar</span><kbd>Ctrl+Shift+B</kbd></button>
+      <div class="h-menu-sep"></div>
+      <button class="h-menu-item" data-wm-cmd="customize" type="button">${ic('edit')}<span class="h-menu-text">Customize Helium</span></button>
+      <button class="h-menu-item" data-wm-cmd="task-manager" type="button">${ic('tableChart')}<span class="h-menu-text">Task Manager</span><kbd>Shift+Esc</kbd></button>
+    `;
+
+    menu.hidden = false;
+    menu.style.left = `${Math.max(8, Math.min(window.innerWidth - menu.offsetWidth - 8, x))}px`;
+    menu.style.top = `${Math.max(8, Math.min(window.innerHeight - menu.offsetHeight - 8, y))}px`;
+
+    menu.querySelectorAll('[data-wm-cmd]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const c = btn.dataset.wmCmd;
+        closePopups();
+        if (c === 'new-tab') api.createTab('helium://newtab');
+        else if (c === 'reopen-tab') api.restoreRecentlyClosed();
+        else if (c === 'toggle-vside') api.updateSetting('appearance', 'verticalSide', p.verticalSide === 'right' ? 'left' : 'right');
+        else if (c === 'toggle-zen') api.updateSetting('appearance', 'zen', !p.zen);
+        else if (c === 'toggle-bm') api.updateSetting('appearance', 'bookmarksBar', !p.bookmarksBar);
+        else if (c === 'customize') api.navigate('helium://settings/appearance');
+        else if (c === 'task-manager') openModal('task-manager');
+      });
+    });
+  }
+
+  /* ── Find Bar ────────────────────────────────────────────────────────── */
+  function clearFind() {
+    document.querySelectorAll('.h-find-mark').forEach((m) => m.replaceWith(document.createTextNode(m.textContent || '')));
+    findMatches = []; findCursor = -1;
+  }
+  function runFind(query, step) {
+    const q = String(query || '').trim();
+    if (!api.isMock && hasLiveRemoteView()) { if (q) api.findInPage(q, { forward: step !== -1, findNext: step !== 0 }); else api.stopFind(); scheduleOverlayMirror(); return; }
+    if (step === 0) {
+      clearFind();
+      if (!q) { $('find-count').textContent = '0/0'; return; }
+      const walker = document.createTreeWalker($('viewport'), NodeFilter.SHOW_TEXT);
+      const nodes = [];
+      while (walker.nextNode()) { if (walker.currentNode.nodeValue.toLowerCase().includes(q.toLowerCase())) nodes.push(walker.currentNode); }
+      const rx = new RegExp(q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi');
+      for (const n of nodes) {
+        const frag = document.createDocumentFragment();
+        let last = 0; const txt = n.nodeValue;
+        txt.replace(rx, (m, off) => {
+          if (off > last) frag.appendChild(document.createTextNode(txt.slice(last, off)));
+          const mk = document.createElement('mark'); mk.className = 'h-find-mark'; mk.textContent = m;
+          frag.appendChild(mk); findMatches.push(mk); last = off + m.length;
+        });
+        if (last < txt.length) frag.appendChild(document.createTextNode(txt.slice(last)));
+        n.parentNode.replaceChild(frag, n);
+      }
+      findCursor = findMatches.length ? 0 : -1;
+    } else if (findMatches.length) findCursor = (findCursor + step + findMatches.length) % findMatches.length;
+    findMatches.forEach((m, i) => m.classList.toggle('is-current', i === findCursor));
+    if (findCursor >= 0 && findMatches[findCursor]) findMatches[findCursor].scrollIntoView({ block: 'center' });
+    $('find-count').textContent = findMatches.length ? `${findCursor + 1}/${findMatches.length}` : '0/0';
+  }
+  function openFind() { $('find-bar').hidden = false; $('find-input').focus(); $('find-input').select(); scheduleOverlayMirror(); }
+  function closeFind() { $('find-bar').hidden = true; clearFind(); $('find-count').textContent = '0/0'; if (!api.isMock) api.stopFind(); scheduleOverlayMirror(); }
+
+  /* ── Zen Mode Reveal (smooth edge-reveal & non-sticky dismiss) ─────────── */
+  const ZEN_TRIGGER_PX = 8;
+  const ZEN_LEEWAY_PX = 10;
+  const ZEN_HOVER_EXIT_MS = 90;
+  const ZEN_FAST_EXIT_MS = 35;
+  const ZEN_CURSOR_EXIT_MS = 220;
+
+  function isZenTopLocked() {
+    if ($('location-bar').classList.contains('is-focused')) return true;
+    if (appState && appState.sidePanelOpen) return true;
+    if (!zenSideContextOpen && (!$('tab-menu').hidden || !$('tab-submenu').hidden)) return true;
+    const lockIds = [
+      'app-menu', 'app-submenu', 'profile-bubble', 'page-info-bubble',
+      'bookmark-bubble', 'extensions-bubble', 'ublock-bubble',
+      'tab-search-bubble', 'split-menu', 'downloads-bubble', 'media-bubble',
+      'window-menu', 'window-submenu', 'find-bar',
+    ];
+    return lockIds.some((id) => { const el = $(id); return el && !el.hidden; });
+  }
+
+  function isZenSideLocked() {
+    return zenSideContextOpen && (!$('tab-menu').hidden || !$('tab-submenu').hidden || !$('group-editor-bubble').hidden);
+  }
+
+  function updateZenSideTopVar() {
+    const p = getAppearance();
+    const topVisible = p.zen && !p.zenSidebarPinned && (p.zenTopPinned || root.classList.contains('is-zen-top-open'));
+    if (topVisible) {
+      const topEl = $('top-container');
+      const topH = topEl ? topEl.offsetHeight : 34;
+      const topOffset = !p.zenTopPinned ? 8 : 0;
+      const gap = p.zenTopPinned ? 8 : 6;
+      root.style.setProperty('--h-zen-side-top', `${topOffset + topH + gap}px`);
+    } else {
+      root.style.setProperty('--h-zen-side-top', '12px');
+    }
+  }
+
+  function openZenTop() {
+    const p = getAppearance();
+    if (!p.zen || p.zenTopPinned) return;
+    if (zenTopTimer !== null) { clearTimeout(zenTopTimer); zenTopTimer = null; }
+    if (zenWindowTimer !== null) { clearTimeout(zenWindowTimer); zenWindowTimer = null; }
+    if (!root.classList.contains('is-zen-top-open')) {
+      root.classList.add('is-zen-top-open');
+      updateZenSideTopVar();
+    }
+  }
+
+  function closeZenTop(delayMs = ZEN_HOVER_EXIT_MS, forceReset = false) {
+    const p = getAppearance();
+    if (!p.zen || p.zenTopPinned || isZenTopLocked()) return;
+    if (!root.classList.contains('is-zen-top-open')) return;
+    if (zenTopTimer !== null && !forceReset) return;
+    if (zenTopTimer !== null) clearTimeout(zenTopTimer);
+    zenTopTimer = setTimeout(() => {
+      zenTopTimer = null;
+      if (isZenTopLocked()) return;
+      root.classList.remove('is-zen-top-open');
+      updateZenSideTopVar();
+    }, delayMs);
+  }
+
+  function openZenSide() {
+    const p = getAppearance();
+    if (!p.zen || p.zenSidebarPinned) return;
+    if (zenSideTimer !== null) { clearTimeout(zenSideTimer); zenSideTimer = null; }
+    if (zenWindowTimer !== null) { clearTimeout(zenWindowTimer); zenWindowTimer = null; }
+    if (!root.classList.contains('is-zen-side-open')) {
+      updateZenSideTopVar();
+      root.classList.add('is-zen-side-open');
+    }
+  }
+
+  function closeZenSide(delayMs = ZEN_HOVER_EXIT_MS, forceReset = false) {
+    const p = getAppearance();
+    if (!p.zen || p.zenSidebarPinned || isZenSideLocked()) return;
+    if (!root.classList.contains('is-zen-side-open')) return;
+    if (zenSideTimer !== null && !forceReset) return;
+    if (zenSideTimer !== null) clearTimeout(zenSideTimer);
+    zenSideTimer = setTimeout(() => {
+      zenSideTimer = null;
+      if (isZenSideLocked()) return;
+      root.classList.remove('is-zen-side-open');
+    }, delayMs);
+  }
+
+  function updateZenRevealLocks() {
+    const p = getAppearance();
+    if (!p.zen) return;
+    if (!p.zenTopPinned && isZenTopLocked()) openZenTop();
+    if (!p.zenSidebarPinned && isZenSideLocked()) openZenSide();
+  }
+
+  function evaluateZenCursor(x, y) {
+    const p = getAppearance();
+    if (!p.zen) return;
+    if (zenWindowTimer !== null) { clearTimeout(zenWindowTimer); zenWindowTimer = null; }
+    const w = window.innerWidth;
+    const h = window.innerHeight;
+    if (x < 0 || y < 0 || x > w || y > h) {
+      closeZenTop(ZEN_CURSOR_EXIT_MS);
+      closeZenSide(ZEN_CURSOR_EXIT_MS);
       return;
     }
-    pop.innerHTML = '';
-    omniItems.forEach((it, i) => {
-      const row = Object.assign(document.createElement('div'), { className: `h-omni-row${i === omniSel ? ' is-selected' : ''}` });
-      row.innerHTML = `<span class="h-omni-primary">${esc(it.title)}</span><span class="h-omni-secondary">${esc(it.sub || '')}</span>${it.tag ? `<span class="h-omni-tag">${esc(it.tag)}</span>` : ''}`;
-      row.onmousedown = (e) => { e.preventDefault(); $('#omnibox-input').blur(); closePopups(); it.tabId ? api.activateTab(it.tabId) : api.navigate(it.url); };
-      pop.appendChild(row);
-    });
-    pop.hidden = false;
-  }
 
-  const openFindBar = () => { $('#find-bar').hidden = false; $('#find-input').focus(); $('#find-input').select(); };
-  const closeFindBar = () => { $('#find-bar').hidden = true; $('#find-count').textContent = '0/0'; api.stopFind('clearSelection'); };
+    const topEl = $('top-container');
+    const topOpen = root.classList.contains('is-zen-top-open');
+    const topHeight = topEl ? topEl.offsetHeight : 34;
+    const topBottom = topOpen ? Math.max(topHeight + 8, topEl ? topEl.getBoundingClientRect().bottom : 0) : 0;
 
-  document.addEventListener('click', (e) => {
-    const wb = e.target.closest('[data-win]');
-    if (wb) return ({ minimize: api.minimize, maximize: api.maximize, close: api.closeWindow })[wb.dataset.win]?.();
-    const bm = e.target.closest('.h-bm-btn'); if (bm?.dataset.url) return api.navigate(bm.dataset.url);
-    if (e.target === $('#popup-layer')) closePopups();
-    if (e.target === $('#modal-backdrop')) $('#modal-backdrop').hidden = true;
-  });
+    const inTopTrigger = !p.zenTopPinned && y >= 0 && y < ZEN_TRIGGER_PX;
+    const inUnpinnedTopChrome = !p.zenTopPinned && topOpen && y >= 0 && y <= topBottom + ZEN_LEEWAY_PX && x >= 0 && x <= w;
+    const topLocked = !p.zenTopPinned && isZenTopLocked();
+    const topTakesPrecedence = inTopTrigger || inUnpinnedTopChrome || topLocked;
+    const revealTop = !p.zenTopPinned && (topLocked || inTopTrigger || inUnpinnedTopChrome);
 
-  $('#btn-back').onclick = () => api.goBack();
-  $('#btn-forward').onclick = () => api.goForward();
-  $('#btn-reload').onclick = () => (getActiveTab()?.loading ? api.stop() : api.reload(false));
-  $('#btn-home').onclick = () => api.navigate('helium://newtab');
-  $('#btn-zoom-pill').onclick = () => api.zoom('reset');
-  ['#btn-new-tab-strip', '#btn-new-tab-compact', '#btn-dynamic-new-tab', '#btn-vertical-new-tab'].forEach((s) => { $(s).onclick = () => api.createTab(''); });
-  $('#btn-vertical-collapse').onclick = () => api.updateSetting('appearance', 'verticalCollapsed', !state?.settings?.appearance?.verticalCollapsed);
-  $('#btn-split-close-start').onclick = $('#btn-split-close-end').onclick = () => api.closeSplitView();
-  $('#btn-split-view').onclick = () => showMenu(state?.splitView?.leftTabId
-    ? [{ label: 'Swap left and right panes', action: 'split-swap' }, { label: splitOrientation === 'horizontal' ? 'Top / bottom split' : 'Left / right split', action: 'split-orient' }, { type: 'separator' }, { label: 'Close Split View', action: 'split-close' }]
-    : [{ label: 'Open current tab in Split View', action: 'split-enter' }], $('#btn-split-view'));
-  $('#btn-tab-search').onclick = () => showBubble('tab-search', $('#btn-tab-search'), { tabs: state?.tabs, closedTabs: state?.closedTabs }, false);
-  $('#btn-page-info').onclick = () => showBubble('page-info', $('#btn-page-info'), { url: getActiveTab()?.url || '' }, false);
-  $('#btn-bookmark-star').onclick = async () => {
-    const tab = getActiveTab();
-    if (!tab?.url || isInternalUrl(tab.url)) return showToast('Internal pages cannot be bookmarked');
-    let bm = (state?.bookmarks || []).find((b) => b.url === tab.url);
-    if (!bm) { await api.toggleFavorite(); bm = { title: tab.title, url: tab.url, parentId: 'root-bar' }; }
-    showBubble('bookmark', $('#btn-bookmark-star'), { bookmark: bm, title: tab.title, url: tab.url, folders: state?.bookmarkFolders }, true);
-  };
-  $('#btn-downloads').onclick = () => showBubble('downloads', $('#btn-downloads'), { downloads: state?.downloads });
-  $('#btn-ublock').onclick = () => showBubble('ublock', $('#btn-ublock'), { enabled: state?.ublockEnabled, tabBlocked: getActiveTab()?.blockedCount || 0, totalBlocked: state?.ublockBlockedTotal || 0 });
-  $('#btn-extensions').onclick = () => showBubble('extensions', $('#btn-extensions'), { extensions: state?.extensions });
-  $('#btn-side-panel').onclick = () => api.setSidePanel(!state?.sidePanelOpen, state?.sidePanelView || 'bookmarks');
-  $('#btn-side-panel-close').onclick = () => api.setSidePanel(false);
-  $('#side-panel-select').onchange = (e) => api.setSidePanel(true, e.target.value);
-  $('#btn-profile').onclick = () => showBubble('profile', $('#btn-profile'), { profileName: state?.settings?.people?.profileName, privateMode: state?.privateMode });
-  $('#btn-app-menu').onclick = () => showMenu([
-    { label: 'New tab', accel: 'Ctrl+T', action: 'new-tab' }, { label: 'New window', accel: 'Ctrl+N', action: 'new-window' }, { label: 'New Incognito window', accel: 'Ctrl+Shift+N', action: 'incognito' },
-    { type: 'separator' }, { type: 'zoom', zoomPct: `${Math.round((getActiveTab()?.zoomFactor || 1) * 100)}%` }, { type: 'separator' },
-    { label: 'History', accel: 'Ctrl+H', action: 'show-page', payload: { page: 'history' } }, { label: 'Downloads', accel: 'Ctrl+J', action: 'show-page', payload: { page: 'downloads' } },
-    { label: 'Bookmarks', accel: 'Ctrl+Shift+O', action: 'show-page', payload: { page: 'favorites' } }, { label: 'Extensions', action: 'show-page', payload: { page: 'extensions' } },
-    { type: 'separator' }, { label: 'Find in page…', accel: 'Ctrl+F', action: 'find' }, { label: 'Save page as…', accel: 'Ctrl+S', action: 'save-page' },
-    { label: 'Print…', accel: 'Ctrl+P', action: 'print' }, { label: 'Developer Tools', accel: 'F12', action: 'devtools' },
-    { label: 'Delete browsing data…', accel: 'Ctrl+Shift+Del', action: 'clear-data-modal' },
-    { type: 'separator' }, { label: 'Settings', accel: 'Ctrl+,', action: 'show-page', payload: { page: 'settings' } }, { label: 'Exit', action: 'close-window' },
-  ], $('#btn-app-menu'), { alignRight: true });
-
-  const omni = $('#omnibox-input');
-  omni.onfocus = () => { $('#location-bar').classList.add('is-focused'); omni.select(); updateOmniboxSuggestions(omni.value); };
-  omni.onblur = () => { $('#location-bar').classList.remove('is-focused'); setTimeout(() => { if (document.activeElement !== omni) { $('#omnibox-popup').hidden = true; if (hasLiveRemoteView()) api.dismissOverlay(); renderToolbar(); } }, 120); };
-  omni.oninput = () => { $('#location-bar').classList.toggle('has-input', Boolean(omni.value)); updateOmniboxSuggestions(omni.value); };
-  omni.onkeydown = (e) => {
-    if (e.key === 'ArrowDown' && omniItems.length) { e.preventDefault(); omniSel = (omniSel + 1) % omniItems.length; renderOmniboxPopup(); }
-    else if (e.key === 'ArrowUp' && omniItems.length) { e.preventDefault(); omniSel = (omniSel - 1 + omniItems.length) % omniItems.length; renderOmniboxPopup(); }
-    else if (e.key === 'Enter') { e.preventDefault(); const it = omniItems[omniSel]; omni.blur(); closePopups(); it?.tabId ? api.activateTab(it.tabId) : api.navigate(it?.url || omni.value); }
-    else if (e.key === 'Escape') { e.preventDefault(); omni.blur(); closePopups(); }
-  };
-
-  $('#find-input').oninput = async (e) => {
-    if (!e.target.value) { $('#find-count').textContent = '0/0'; return api.stopFind('clearSelection'); }
-    const r = await api.findInPage(e.target.value, { forward: true, findNext: false });
-    if (r) $('#find-count').textContent = `${r.activeMatchOrdinal || 0}/${r.matches || 0}`;
-  };
-  $('#find-input').onkeydown = async (e) => {
-    if (e.key === 'Escape') closeFindBar();
-    else if (e.key === 'Enter') { const r = await api.findInPage($('#find-input').value, { forward: !e.shiftKey, findNext: true }); if (r) $('#find-count').textContent = `${r.activeMatchOrdinal || 0}/${r.matches || 0}`; }
-  };
-  $('#btn-find-prev').onclick = () => api.findInPage($('#find-input').value, { forward: false, findNext: true });
-  $('#btn-find-next').onclick = () => api.findInPage($('#find-input').value, { forward: true, findNext: true });
-  $('#btn-find-close').onclick = closeFindBar;
-
-  const wireDrag = (h, onM, onE) => h?.addEventListener('pointerdown', (e) => {
-    e.preventDefault(); h.setPointerCapture(e.pointerId);
-    const up = () => { h.removeEventListener('pointermove', onM); h.removeEventListener('pointerup', up); onE?.(); };
-    h.addEventListener('pointermove', onM); h.addEventListener('pointerup', up);
-  });
-  wireDrag($('#vertical-resize'), (e) => {
-    const w = Math.max(150, Math.min(360, document.documentElement.dataset.verticalSide === 'right' ? innerWidth - e.clientX : e.clientX));
-    document.documentElement.style.setProperty('--h-vtab-w', `${Math.round(w)}px`); reportViewport(false);
-  }, () => api.updateSetting('appearance', 'verticalWidth', parseInt(getComputedStyle(document.documentElement).getPropertyValue('--h-vtab-w'), 10) || 200));
-  wireDrag($('#split-resizer'), (e) => {
-    const r = $('#contents-frame').getBoundingClientRect();
-    splitRatio = Math.max(0.2, Math.min(0.8, splitOrientation === 'vertical' ? (e.clientY - r.top) / r.height : (e.clientX - r.left) / r.width));
-    $('#split-pane-start').style.flex = `${splitRatio} 1 0`; $('#split-pane-end').style.flex = `${1 - splitRatio} 1 0`; reportViewport(false);
-  });
-  wireDrag($('#side-panel-resize'), (e) => { document.documentElement.style.setProperty('--h-side-panel-w', `${Math.max(240, Math.min(480, Math.round(innerWidth - e.clientX)))}px`); reportViewport(false); });
-
-  for (const [sel, side] of [['#split-drop-start', 'start'], ['#split-drop-end', 'end']]) {
-    const z = $(sel); z.ondragover = (e) => e.preventDefault();
-    z.ondrop = (e) => { e.preventDefault(); showSplitDropZones(false); const src = dragTabId || e.dataTransfer?.getData('text/plain'); const cur = getActiveTab()?.id; if (src && cur && src !== cur) api.setSplitView(side === 'start' ? src : cur, side === 'start' ? cur : src); };
-  }
-  $('#vtab-edge-trigger').onmouseenter = () => { document.documentElement.classList.add('is-vertical-hover-expanded'); reportViewport(false); };
-  $('#vertical-sidebar').onmouseleave = () => { if (document.documentElement.classList.remove('is-vertical-hover-expanded') || true) reportViewport(false); };
-  $('#zen-top-trigger').onmouseenter = () => { document.documentElement.classList.add('is-zen-top-open'); reportViewport(false); };
-  $('#top-container').onmouseleave = () => { document.documentElement.classList.remove('is-zen-top-open'); reportViewport(false); };
-
-  const runShortcut = (cmd) => ({
-    'toggle-sidebar': () => api.updateSetting('appearance', 'verticalCollapsed', !state?.settings?.appearance?.verticalCollapsed),
-    'toggle-zen': () => api.updateSetting('appearance', 'zen', !state?.settings?.appearance?.zen),
-    'zen-pin-top': () => api.updateSetting('appearance', 'zenTopPinned', !state?.settings?.appearance?.zenTopPinned),
-    'flip-sidebar': () => api.updateSetting('appearance', 'verticalSide', state?.settings?.appearance?.verticalSide === 'right' ? 'left' : 'right'),
-    'tab-search': () => $('#btn-tab-search').click(),
-    'copy-url': () => { const u = getActiveTab()?.url; if (u) { api.copyText(u); showToast('URL copied'); } },
-  })[cmd]?.();
-
-  window.addEventListener('keydown', (e) => {
-    if (document.body.classList.contains('stealth-cover')) return;
-    const mod = e.ctrlKey || e.metaKey; const k = e.key.toLowerCase();
-    if (e.key === 'Escape') { closePopups(); if (!$('#find-bar').hidden) closeFindBar(); return; }
-    if (e.key === 'F11') { e.preventDefault(); return api.toggleFullscreen(); }
-    if (e.key === 'F12') { e.preventDefault(); return api.openDevTools(); }
-    if (e.key === 'F5') { e.preventDefault(); return api.reload(mod || e.shiftKey); }
-    if (e.altKey && e.key === 'ArrowLeft') { e.preventDefault(); return api.goBack(); }
-    if (e.altKey && e.key === 'ArrowRight') { e.preventDefault(); return api.goForward(); }
-    if (e.altKey && k === 'd') { e.preventDefault(); return omni.focus(); }
-    if (!mod) return;
-    const map = {
-      t: () => (e.shiftKey ? api.restoreRecentlyClosed() : api.createTab('')),
-      w: () => { const a = getActiveTab(); if (a) api.closeTab(a.id); },
-      l: () => omni.focus(), r: () => api.reload(e.shiftKey), f: openFindBar,
-      d: () => $('#btn-bookmark-star').click(), h: () => api.showPage('history'), j: () => api.showPage('downloads'),
-      b: () => e.shiftKey && api.updateSetting('appearance', 'bookmarksBar', !state?.settings?.appearance?.bookmarksBar),
-      o: () => e.shiftKey && api.showPage('favorites'), a: () => e.shiftKey && runShortcut('tab-search'),
-      c: () => e.shiftKey && runShortcut('copy-url'),
-      s: () => (!e.shiftKey && state?.settings?.appearance?.layout === 'vertical') ? runShortcut('toggle-sidebar') : false,
-      ',': () => api.showPage('settings'), '=': () => api.zoom('in'), '+': () => api.zoom('in'), '-': () => api.zoom('out'), '0': () => api.zoom('reset'),
-      n: () => (e.shiftKey ? api.createPrivateWindow() : api.createWindow()), p: () => api.print(),
-    };
-    if (map[k]) { if (map[k]() !== false) e.preventDefault(); return; }
-    if (k >= '1' && k <= '9' && state?.tabs?.length) {
-      e.preventDefault();
-      api.activateTab(state.tabs[k === '9' ? state.tabs.length - 1 : Math.min(Number(k) - 1, state.tabs.length - 1)].id);
+    let revealSide = false;
+    let farFromSide = false;
+    if (!p.zenSidebarPinned) {
+      const rightAligned = p.verticalSide === 'right';
+      const minSideY = p.zenTopPinned ? topHeight : ZEN_TRIGGER_PX;
+      const inSideTrigger = (rightAligned ? (x >= w - ZEN_TRIGGER_PX && x <= w) : (x >= 0 && x < ZEN_TRIGGER_PX)) && y >= minSideY;
+      const sideEl = $('vertical-sidebar');
+      const sideOpen = root.classList.contains('is-zen-side-open');
+      const sideW = sideEl ? (sideEl.offsetWidth || 200) : 200;
+      const targetLeft = rightAligned ? (w - 12 - sideW) : 0;
+      const targetRight = rightAligned ? w : (12 + sideW);
+      const targetTop = parseFloat(root.style.getPropertyValue('--h-zen-side-top')) || 12;
+      const targetBottom = h;
+      const inSideChrome = Boolean(
+        sideOpen && sideW > 0 &&
+        x >= (rightAligned ? targetLeft - ZEN_LEEWAY_PX : 0) &&
+        x <= (rightAligned ? w : targetRight + ZEN_LEEWAY_PX) &&
+        y >= targetTop - ZEN_LEEWAY_PX && y <= targetBottom
+      );
+      if (sideOpen && !inSideChrome) {
+        const distX = rightAligned ? (targetLeft - x) : (x - targetRight);
+        farFromSide = distX > 36;
+      }
+      revealSide = isZenSideLocked() || (!topTakesPrecedence && (inSideTrigger || inSideChrome));
     }
-  });
 
-  api.onState(applyState);
-  api.onFocusAddress(() => { omni.focus(); omni.select(); });
-  api.onFindShortcut(openFindBar);
-  api.onBookmarkShortcut(() => $('#btn-bookmark-star').click());
-  api.onBookmarkBarShortcut(() => api.updateSetting('appearance', 'bookmarksBar', !state?.settings?.appearance?.bookmarksBar));
-  api.onFileShortcut((op) => { if (op === 'save-page') api.savePage(); });
-  api.onShortcut(runShortcut);
+    if (revealTop) openZenTop();
+    else closeZenTop(y > topBottom + 44 ? ZEN_FAST_EXIT_MS : ZEN_HOVER_EXIT_MS);
+  }
 
-  const ro = new ResizeObserver(() => reportViewport(false));
-  ['#contents-frame', '#top-container', '#vertical-sidebar', '#side-panel'].forEach((s) => { const n = $(s); if (n) ro.observe(n); });
-  window.addEventListener('resize', () => reportViewport(false));
-  api.getState().then(applyState).catch(() => {});
+  function recheckZenFromLastCursor() {
+    const p = getAppearance();
+    if (!p.zen) return;
+    if (zenLastCursor) evaluateZenCursor(zenLastCursor.x, zenLastCursor.y);
+    else { closeZenTop(ZEN_HOVER_EXIT_MS); closeZenSide(ZEN_HOVER_EXIT_MS); }
+  }
+
+  /* ── Native Helium Modal Dialogs & Docked DevTools ──────────────────── */
+  let activeDevToolsTab = 'elements';
+  const consoleHistory = [
+    { text: '[Helium 0.11.3.2] Vertical layout initialized (left sidebar · 13 tabs, 2 groups)', err: false },
+    { text: '[uBlock Origin] Loaded 6 filter lists (142,810 network rules · 18,492 blocked)', err: false },
+    { text: '[Memory Saver] Hibernated 3 idle background tabs (saved ~184 MB)', err: false },
+    { text: '> window.gemini.isMock', err: false },
+    { text: 'true', err: false },
+  ];
+
+  function closeModal() {
+    $('modal-backdrop').hidden = true;
+    $('modal-dialog').innerHTML = '';
+    scheduleOverlayMirror();
+  }
+
+  function buildQrSvg(text) {
+    const size = 21;
+    let hash = 2166136261;
+    for (let i = 0; i < text.length; i += 1) { hash ^= text.charCodeAt(i); hash = Math.imul(hash, 16777619); }
+    const isFinder = (r, c) => (r < 7 && c < 7) || (r < 7 && c >= size - 7) || (r >= size - 7 && c < 7);
+    const rects = [];
+    for (let r = 0; r < size; r += 1) {
+      for (let c = 0; c < size; c += 1) {
+        let on = false;
+        if (isFinder(r, c)) {
+          const lr = r >= size - 7 ? r - (size - 7) : r;
+          const lc = c >= size - 7 ? c - (size - 7) : c;
+          on = lr === 0 || lr === 6 || lc === 0 || lc === 6 || (lr >= 2 && lr <= 4 && lc >= 2 && lc <= 4);
+        } else if (r === 6 || c === 6) {
+          on = (r + c) % 2 === 0;
+        } else {
+          const v = Math.imul(hash ^ (r * 31 + c * 17), 2654435761) >>> 0;
+          on = (v & 3) === 0 || (v & 7) === 3;
+        }
+        if (on) rects.push(`<rect x="${c + 2}" y="${r + 2}" width="1" height="1"/>`);
+      }
+    }
+    return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${size + 4} ${size + 4}" width="168" height="168" style="background:#fff;border-radius:8px;border:1px solid var(--h-border);"><g fill="#111">${rects.join('')}</g></svg>`;
+  }
+
+  function openModal(type, extra = {}) {
+    closePopups();
+    const bd = $('modal-backdrop');
+    const dlg = $('modal-dialog');
+    const tab = getActiveTab();
+    const closeHead = (title) => `<div class="h-modal-head"><h2 class="h-modal-title">${esc(title)}</h2><button type="button" class="h-loc-chip" data-modal-close aria-label="Close">${vecSvg(VEC.close)}</button></div>`;
+
+    if (type === 'delete-data') {
+      dlg.innerHTML = `
+        ${closeHead('Delete browsing data')}
+        <div class="h-modal-body">
+          <div style="display:flex;align-items:center;justify-content:space-between;">
+            <span>Time range</span>
+            <select class="h-select" id="md-range"><option>Last hour</option><option>Last 24 hours</option><option>Last 7 days</option><option selected>All time</option></select>
+          </div>
+          <label class="h-check-row"><input type="checkbox" id="md-hist" checked /><div><div>Browsing history</div><div class="h-setting-sub">${(appState.history || []).length} items</div></div></label>
+          <label class="h-check-row"><input type="checkbox" id="md-dl" /><div><div>Download history</div><div class="h-setting-sub">${(appState.downloads || []).length} items</div></div></label>
+          <label class="h-check-row"><input type="checkbox" id="md-ck" checked /><div><div>Cookies and other site data</div><div class="h-setting-sub">Signs you out of most sites</div></div></label>
+          <label class="h-check-row"><input type="checkbox" id="md-cache" checked /><div><div>Cached images and files</div><div class="h-setting-sub">Frees up local storage</div></div></label>
+        </div>
+        <div class="h-modal-foot"><button type="button" class="h-btn" data-modal-close>Cancel</button><button type="button" class="h-btn h-btn--primary" id="md-confirm">Delete data</button></div>
+      `;
+      dlg.querySelector('#md-confirm').addEventListener('click', () => {
+        api.clearBrowsingData?.({ history: dlg.querySelector('#md-hist').checked, downloads: dlg.querySelector('#md-dl').checked, cookies: dlg.querySelector('#md-ck').checked, cache: dlg.querySelector('#md-cache').checked });
+        closeModal();
+      });
+    } else if (type === 'qr-code') {
+      const targetUrl = (tab && tab.url) || 'https://helium.computer';
+      const svgStr = buildQrSvg(targetUrl);
+      dlg.innerHTML = `
+        ${closeHead('Share via QR code')}
+        <div class="h-modal-body" style="align-items:center;text-align:center;">
+          ${svgStr}
+          <input class="h-input" style="width:100%;" id="md-qr-url" value="${esc(targetUrl)}" readonly />
+        </div>
+        <div class="h-modal-foot"><button type="button" class="h-btn" id="md-qr-copy">Copy link</button><button type="button" class="h-btn h-btn--primary" id="md-qr-dl">Download SVG</button></div>
+      `;
+      dlg.querySelector('#md-qr-copy').addEventListener('click', () => { api.copyText(targetUrl); showToast('Copied URL'); });
+      dlg.querySelector('#md-qr-dl').addEventListener('click', () => {
+        const blob = new Blob([svgStr], { type: 'image/svg+xml' });
+        const href = URL.createObjectURL(blob);
+        const a = document.createElement('a'); a.href = href; a.download = 'helium-qr.svg'; a.click();
+        setTimeout(() => URL.revokeObjectURL(href), 1500);
+        api.addDownload?.({ filename: 'helium-qr.svg', url: targetUrl, size: `${(svgStr.length / 1024).toFixed(1)} KB` });
+        closeModal();
+      });
+    } else if (type === 'name-window') {
+      dlg.innerHTML = `
+        ${closeHead('Name window')}
+        <div class="h-modal-body">
+          <label class="h-setting-sub">Window name</label>
+          <input class="h-input" id="md-win-name" value="${esc(appState.windowName || '')}" placeholder="e.g. Research, Work" />
+        </div>
+        <div class="h-modal-foot"><button type="button" class="h-btn" data-modal-close>Cancel</button><button type="button" class="h-btn h-btn--primary" id="md-win-save">Save</button></div>
+      `;
+      dlg.querySelector('#md-win-save').addEventListener('click', () => { api.setWindowName?.(dlg.querySelector('#md-win-name').value); closeModal(); showToast('Window name updated'); });
+    } else if (type === 'task-manager') {
+      const rows = [
+        { id: 'sys-browser', name: 'Browser', mem: '142.4 MB', cpu: '1.2%', closable: false },
+        { id: 'sys-gpu', name: 'GPU Process', mem: '96.8 MB', cpu: '2.4%', closable: false },
+        ...(appState.extensions || []).filter((e) => e.enabled).map((e) => ({ id: e.id, name: `Extension: ${e.name}`, mem: '28.5 MB', cpu: '0.1%', closable: false })),
+        ...(appState.tabs || []).map((t, i) => ({ id: t.id, name: `Tab: ${t.title}`, mem: `${(48 + ((i * 19) % 74)).toFixed(1)} MB`, cpu: `${(0.2 + ((i * 3) % 9) * 0.3).toFixed(1)}%`, closable: true })),
+      ];
+      let selectedId = rows.find((r) => r.closable)?.id || null;
+      const paint = () => {
+        dlg.innerHTML = `
+          ${closeHead('Task Manager')}
+          <div class="h-modal-body">
+            <table class="h-task-table"><thead><tr><th>Task</th><th>Memory</th><th>CPU</th></tr></thead><tbody>
+              ${rows.map((r) => `<tr data-tm-id="${esc(r.id)}" class="${r.id === selectedId ? 'is-selected' : ''}" style="cursor:pointer;"><td>${esc(r.name)}</td><td>${r.mem}</td><td>${r.cpu}</td></tr>`).join('')}
+            </tbody></table>
+          </div>
+          <div class="h-modal-foot"><button type="button" class="h-btn" data-modal-close>Close</button><button type="button" class="h-btn h-btn--primary" id="md-tm-end" ${rows.find((r) => r.id === selectedId && r.closable) ? '' : 'disabled'}>End process</button></div>
+        `;
+        dlg.querySelectorAll('[data-modal-close]').forEach((b) => b.addEventListener('click', closeModal));
+        dlg.querySelectorAll('[data-tm-id]').forEach((tr) => tr.addEventListener('click', () => { selectedId = tr.dataset.tmId; paint(); }));
+        dlg.querySelector('#md-tm-end').addEventListener('click', () => {
+          if (selectedId && appState.tabs.some((t) => t.id === selectedId)) {
+            api.closeTab(selectedId).then(() => openModal('task-manager'));
+          }
+        });
+      };
+      paint();
+    } else if (type === 'add-profile') {
+      const colors = ['#3551D2', '#2E8B57', '#C96A1B', '#9B4DCA', '#BA1A1A'];
+      dlg.innerHTML = `
+        ${closeHead('Add Helium profile')}
+        <div class="h-modal-body">
+          <label class="h-setting-sub">Profile name</label>
+          <input class="h-input" id="md-prof-name" placeholder="e.g. Work, Personal" />
+          <label class="h-setting-sub">Theme color</label>
+          <div style="display:flex;gap:8px;">${colors.map((c, i) => `<label style="display:inline-flex;align-items:center;gap:4px;cursor:pointer;"><input type="radio" name="prof-col" value="${c}" ${i === 1 ? 'checked' : ''} /><span class="h-swatch-dot" style="background:${c};width:16px;height:16px;"></span></label>`).join('')}</div>
+        </div>
+        <div class="h-modal-foot"><button type="button" class="h-btn" data-modal-close>Cancel</button><button type="button" class="h-btn h-btn--primary" id="md-prof-save">Create profile</button></div>
+      `;
+      dlg.querySelector('#md-prof-save').addEventListener('click', () => {
+        const name = dlg.querySelector('#md-prof-name').value.trim() || `Person ${(appState.settings.people.profiles?.length || 1) + 1}`;
+        const color = dlg.querySelector('input[name="prof-col"]:checked')?.value || '#2E8B57';
+        api.addProfile?.({ name, color });
+        closeModal();
+      });
+    } else if (type === 'add-container') {
+      const colors = ['#3551D2', '#2E8B57', '#C96A1B', '#9B4DCA', '#BA1A1A'];
+      dlg.innerHTML = `
+        ${closeHead('Add tab container')}
+        <div class="h-modal-body">
+          <label class="h-setting-sub">Container name</label>
+          <input class="h-input" id="md-cont-name" placeholder="e.g. Dev, Social" />
+          <label class="h-setting-sub">Color</label>
+          <div style="display:flex;gap:8px;">${colors.map((c, i) => `<label style="display:inline-flex;align-items:center;gap:4px;cursor:pointer;"><input type="radio" name="cont-col" value="${c}" ${i === 0 ? 'checked' : ''} /><span class="h-swatch-dot" style="background:${c};width:16px;height:16px;"></span></label>`).join('')}</div>
+        </div>
+        <div class="h-modal-foot"><button type="button" class="h-btn" data-modal-close>Cancel</button><button type="button" class="h-btn h-btn--primary" id="md-cont-save">Add container</button></div>
+      `;
+      dlg.querySelector('#md-cont-save').addEventListener('click', () => {
+        const name = dlg.querySelector('#md-cont-name').value.trim();
+        if (!name) return;
+        const color = dlg.querySelector('input[name="cont-col"]:checked')?.value || '#3551D2';
+        api.addContainer?.({ name, color });
+        closeModal();
+      });
+    } else if (type === 'import-bookmarks') {
+      dlg.innerHTML = `
+        ${closeHead('Import bookmarks and settings')}
+        <div class="h-modal-body">
+          <label class="h-setting-sub">Import from</label>
+          <select class="h-select" id="md-imp-src"><option>Chrome</option><option>Brave</option><option>Firefox</option><option>Arc</option></select>
+          <label class="h-check-row"><input type="checkbox" id="md-imp-bm" checked /><span>Favorites / Bookmarks</span></label>
+          <label class="h-check-row"><input type="checkbox" id="md-imp-hi" checked /><span>Browsing history</span></label>
+        </div>
+        <div class="h-modal-foot"><button type="button" class="h-btn" data-modal-close>Cancel</button><button type="button" class="h-btn h-btn--primary" id="md-imp-go">Import</button></div>
+      `;
+      dlg.querySelector('#md-imp-go').addEventListener('click', () => {
+        api.importBrowserData?.({ source: dlg.querySelector('#md-imp-src').value, bookmarks: dlg.querySelector('#md-imp-bm').checked, history: dlg.querySelector('#md-imp-hi').checked });
+        closeModal();
+      });
+    } else if (type === 'add-startup-page') {
+      dlg.innerHTML = `
+        ${closeHead('Add a new startup page')}
+        <div class="h-modal-body">
+          <label class="h-setting-sub">Site URL</label>
+          <input class="h-input" id="md-st-url" placeholder="https://example.com" />
+        </div>
+        <div class="h-modal-foot"><button type="button" class="h-btn" data-modal-close>Cancel</button><button type="button" class="h-btn h-btn--primary" id="md-st-save">Add</button></div>
+      `;
+      dlg.querySelector('#md-st-save').addEventListener('click', () => {
+        const u = dlg.querySelector('#md-st-url').value.trim();
+        if (u) api.addStartupPage?.(u);
+        closeModal();
+      });
+    } else if (type === 'download-location') {
+      dlg.innerHTML = `
+        ${closeHead('Change download folder')}
+        <div class="h-modal-body">
+          <label class="h-setting-sub">Download directory path</label>
+          <input class="h-input" id="md-dl-loc" value="${esc(appState.settings.downloads.location || '')}" />
+        </div>
+        <div class="h-modal-foot"><button type="button" class="h-btn" data-modal-close>Cancel</button><button type="button" class="h-btn h-btn--primary" id="md-dl-save">Save</button></div>
+      `;
+      dlg.querySelector('#md-dl-save').addEventListener('click', () => {
+        const val = dlg.querySelector('#md-dl-loc').value.trim();
+        if (val) api.updateSetting('downloads', 'location', val);
+        closeModal();
+      });
+    } else if (type === 'proxy-settings') {
+      const sy = appState.settings.system || {};
+      dlg.innerHTML = `
+        ${closeHead('Proxy settings')}
+        <div class="h-modal-body">
+          <label class="h-setting-sub">Proxy mode</label>
+          <select class="h-select" id="md-px-mode">
+            <option value="system" ${sy.proxyMode === 'system' ? 'selected' : ''}>System proxy</option>
+            <option value="direct" ${sy.proxyMode === 'direct' ? 'selected' : ''}>Direct (no proxy)</option>
+            <option value="dove" ${sy.proxyMode === 'dove' ? 'selected' : ''}>DOVE route</option>
+            <option value="custom" ${sy.proxyMode === 'custom' ? 'selected' : ''}>Custom proxy rules</option>
+          </select>
+          <label class="h-setting-sub">Proxy rules (for custom mode)</label>
+          <input class="h-input" id="md-px-rules" value="${esc(sy.proxyRules || '')}" placeholder="socks5://127.0.0.1:7890" />
+          <label class="h-setting-sub">Bypass list</label>
+          <input class="h-input" id="md-px-bypass" value="${esc(sy.proxyBypass || '')}" placeholder="localhost;127.0.0.1;<local>" />
+        </div>
+        <div class="h-modal-foot"><button type="button" class="h-btn" data-modal-close>Cancel</button><button type="button" class="h-btn h-btn--primary" id="md-px-save">Apply</button></div>
+      `;
+      dlg.querySelector('#md-px-save').addEventListener('click', async () => {
+        await api.updateSetting('system', 'proxyMode', dlg.querySelector('#md-px-mode').value);
+        await api.updateSetting('system', 'proxyRules', dlg.querySelector('#md-px-rules').value.trim());
+        await api.updateSetting('system', 'proxyBypass', dlg.querySelector('#md-px-bypass').value.trim());
+        closeModal();
+        showToast('Proxy settings applied');
+      });
+    } else if (type === 'load-unpacked') {
+      dlg.innerHTML = `
+        ${closeHead('Load unpacked extension')}
+        <div class="h-modal-body">
+          <label class="h-setting-sub">Extension name</label>
+          <input class="h-input" id="md-ex-name" placeholder="e.g. Dark Reader" />
+          <label class="h-setting-sub">Version</label>
+          <input class="h-input" id="md-ex-ver" value="1.0.0" />
+          <label class="h-setting-sub">Description</label>
+          <input class="h-input" id="md-ex-desc" placeholder="Local unpacked extension" />
+        </div>
+        <div class="h-modal-foot"><button type="button" class="h-btn" data-modal-close>Cancel</button><button type="button" class="h-btn h-btn--primary" id="md-ex-save">Load</button></div>
+      `;
+      dlg.querySelector('#md-ex-save').addEventListener('click', () => {
+        const name = dlg.querySelector('#md-ex-name').value.trim();
+        if (!name) return;
+        api.addExtension?.({ name, version: dlg.querySelector('#md-ex-ver').value.trim() || '1.0.0', desc: dlg.querySelector('#md-ex-desc').value.trim() || 'Local unpacked extension.' });
+        closeModal();
+      });
+    } else if (type === 'ext-details') {
+      const ext = (appState.extensions || []).find((e) => e.id === extra.extId) || appState.extensions[0];
+      if (!ext) return;
+      dlg.innerHTML = `
+        ${closeHead(`${ext.name} — Details`)}
+        <div class="h-modal-body">
+          <div><strong>Version:</strong> ${esc(ext.version)}</div>
+          <div class="h-setting-sub">${esc(ext.desc)}</div>
+          <div><strong>Status:</strong> ${ext.enabled ? 'Enabled' : 'Disabled'}${ext.builtin ? ' · Shipped with Helium' : ' · Unpacked'}</div>
+          <div><strong>Site access:</strong> On all sites</div>
+        </div>
+        <div class="h-modal-foot"><button type="button" class="h-btn" id="md-ex-tog">${ext.enabled ? 'Disable' : 'Enable'}</button><button type="button" class="h-btn h-btn--primary" data-modal-close>Done</button></div>
+      `;
+      dlg.querySelector('#md-ex-tog').addEventListener('click', () => { api.toggleExtension(ext.id).then(() => openModal('ext-details', extra)); });
+    } else if (type === 'add-bookmark') {
+      const defFolder = extra.folder || 'bar';
+      dlg.innerHTML = `
+        ${closeHead('Add bookmark')}
+        <div class="h-modal-body">
+          <label class="h-setting-sub">Title</label>
+          <input class="h-input" id="md-bm-t" placeholder="Example Site" />
+          <label class="h-setting-sub">URL</label>
+          <input class="h-input" id="md-bm-u" placeholder="https://example.com" />
+          <label class="h-setting-sub">Folder</label>
+          <select class="h-select" id="md-bm-f">${(appState.bookmarkFolders || [{ id: 'bar', title: 'Bookmarks bar' }, { id: 'other', title: 'Other bookmarks' }]).map((f) => `<option value="${esc(f.id)}" ${f.id === defFolder ? 'selected' : ''}>${esc(f.title)}</option>`).join('')}</select>
+        </div>
+        <div class="h-modal-foot"><button type="button" class="h-btn" data-modal-close>Cancel</button><button type="button" class="h-btn h-btn--primary" id="md-bm-save">Save</button></div>
+      `;
+      const saveAddBm = () => {
+        const title = dlg.querySelector('#md-bm-t').value.trim();
+        const url = dlg.querySelector('#md-bm-u').value.trim();
+        if (!url) return;
+        api.saveBookmark({ title: title || url, url: /^https?:\/\/|^helium:\/\//i.test(url) ? url : 'https://' + url, folder: dlg.querySelector('#md-bm-f').value });
+        closeModal();
+      };
+      dlg.querySelector('#md-bm-save').addEventListener('click', saveAddBm);
+      dlg.querySelectorAll('#md-bm-t, #md-bm-u').forEach((inp) => inp.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); saveAddBm(); } }));
+    } else if (type === 'edit-bookmark') {
+      const bm = (appState.bookmarks || []).find((b) => b.id === extra.bookmarkId);
+      if (!bm) return;
+      dlg.innerHTML = `
+        ${closeHead('Edit bookmark')}
+        <div class="h-modal-body">
+          <label class="h-setting-sub">Title</label>
+          <input class="h-input" id="md-ebm-t" value="${esc(bm.title || '')}" />
+          <label class="h-setting-sub">URL</label>
+          <input class="h-input" id="md-ebm-u" value="${esc(bm.url || '')}" />
+          <label class="h-setting-sub">Folder</label>
+          <select class="h-select" id="md-ebm-f">${(appState.bookmarkFolders || [{ id: 'bar', title: 'Bookmarks bar' }, { id: 'other', title: 'Other bookmarks' }]).map((f) => `<option value="${esc(f.id)}" ${(bm.folder || 'bar') === f.id ? 'selected' : ''}>${esc(f.title)}</option>`).join('')}</select>
+        </div>
+        <div class="h-modal-foot"><button type="button" class="h-btn" id="md-ebm-del">Remove</button><button type="button" class="h-btn" data-modal-close>Cancel</button><button type="button" class="h-btn h-btn--primary" id="md-ebm-save">Save</button></div>
+      `;
+      const saveEditBm = () => {
+        const title = dlg.querySelector('#md-ebm-t').value.trim();
+        const rawUrl = dlg.querySelector('#md-ebm-u').value.trim();
+        if (!rawUrl) return;
+        const url = /^https?:\/\/|^helium:\/\//i.test(rawUrl) ? rawUrl : 'https://' + rawUrl;
+        const folder = dlg.querySelector('#md-ebm-f').value;
+        if (typeof api.updateBookmark === 'function') api.updateBookmark(bm.id, { title: title || url, url, folder });
+        else api.saveBookmark({ id: bm.id, title: title || url, url, folder });
+        closeModal();
+      };
+      dlg.querySelector('#md-ebm-save').addEventListener('click', saveEditBm);
+      dlg.querySelector('#md-ebm-del').addEventListener('click', () => { api.removeBookmark(bm.id); closeModal(); showToast('Removed bookmark'); });
+      dlg.querySelectorAll('#md-ebm-t, #md-ebm-u').forEach((inp) => inp.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); saveEditBm(); } }));
+    } else if (type === 'add-ntp-tile') {
+      dlg.innerHTML = `
+        ${closeHead('Add New Tab shortcut')}
+        <div class="h-modal-body">
+          <label class="h-setting-sub">Name</label>
+          <input class="h-input" id="md-nt-t" placeholder="Hacker News" />
+          <label class="h-setting-sub">URL</label>
+          <input class="h-input" id="md-nt-u" placeholder="https://news.ycombinator.com" />
+        </div>
+        <div class="h-modal-foot"><button type="button" class="h-btn" data-modal-close>Cancel</button><button type="button" class="h-btn h-btn--primary" id="md-nt-save">Add</button></div>
+      `;
+      const saveAddTile = () => {
+        const url = dlg.querySelector('#md-nt-u').value.trim();
+        if (!url) return;
+        api.addNtpTile?.({ title: dlg.querySelector('#md-nt-t').value.trim(), url });
+        closeModal();
+      };
+      dlg.querySelector('#md-nt-save').addEventListener('click', saveAddTile);
+      dlg.querySelectorAll('#md-nt-t, #md-nt-u').forEach((inp) => inp.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); saveAddTile(); } }));
+    } else if (type === 'edit-ntp-tile') {
+      const tile = extra.tile;
+      if (!tile) return;
+      dlg.innerHTML = `
+        ${closeHead('Edit shortcut')}
+        <div class="h-modal-body">
+          <label class="h-setting-sub">Name</label>
+          <input class="h-input" id="md-ent-t" value="${esc(tile.title || '')}" />
+          <label class="h-setting-sub">URL</label>
+          <input class="h-input" id="md-ent-u" value="${esc(tile.url || '')}" />
+        </div>
+        <div class="h-modal-foot"><button type="button" class="h-btn" id="md-ent-del">Remove</button><button type="button" class="h-btn" data-modal-close>Cancel</button><button type="button" class="h-btn h-btn--primary" id="md-ent-save">Save</button></div>
+      `;
+      const saveEditTile = () => {
+        const url = dlg.querySelector('#md-ent-u').value.trim();
+        if (!url) return;
+        const title = dlg.querySelector('#md-ent-t').value.trim();
+        if (typeof api.updateNtpTile === 'function') {
+          api.updateNtpTile(tile.url, { title, url });
+        } else {
+          api.removeNtpTile?.(tile.url);
+          api.addNtpTile?.({ title, url });
+        }
+        closeModal();
+      };
+      dlg.querySelector('#md-ent-save').addEventListener('click', saveEditTile);
+      dlg.querySelector('#md-ent-del').addEventListener('click', () => { api.removeNtpTile?.(tile.url); closeModal(); showToast('Removed shortcut'); });
+      dlg.querySelectorAll('#md-ent-t, #md-ent-u').forEach((inp) => inp.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); saveEditTile(); } }));
+    } else if (type === 'site-cookies') {
+      let host = 'helium';
+      try { host = new URL((tab && tab.url) || '').hostname || 'helium'; } catch {}
+      dlg.innerHTML = `
+        ${closeHead('Cookies and site data')}
+        <div class="h-modal-body">
+          <div class="h-setting-sub">Active origin: <strong>${esc(host)}</strong></div>
+          <div class="h-setting-row" style="padding:8px 0;"><div><div>First-party cookies</div><div class="h-setting-sub">session_id, theme_pref, locale, csrf_token</div></div><span class="h-omni-tag">4 cookies</span></div>
+          <div class="h-setting-row" style="padding:8px 0;"><div><div>Third-party cookies</div><div class="h-setting-sub">Blocked across all sites by Helium</div></div><span class="h-omni-tag">0 allowed</span></div>
+          <div class="h-setting-row" style="padding:8px 0;"><div><div>Local &amp; Cache Storage</div><div class="h-setting-sub">localStorage (18 KB) · Cache API (1.4 MB) · IndexedDB (64 KB)</div></div><span class="h-omni-tag">1.5 MB</span></div>
+          <div class="h-setting-row" style="padding:8px 0;"><div><div>Helium Noise</div><div class="h-setting-sub">Deterministic per-origin canvas/WebGL/audio noise</div></div><span class="h-omni-tag">${appState.settings.privacy.noiseEnabled ? 'Active' : 'Paused'}</span></div>
+        </div>
+        <div class="h-modal-foot"><button type="button" class="h-btn" id="md-ck-clr">Clear site data</button><button type="button" class="h-btn h-btn--primary" data-modal-close>Done</button></div>
+      `;
+      dlg.querySelector('#md-ck-clr').addEventListener('click', () => { showToast(`Cleared cookies & storage for ${host}`); closeModal(); });
+    } else {
+      return;
+    }
+
+    dlg.querySelectorAll('[data-modal-close]').forEach((b) => b.addEventListener('click', closeModal));
+    bd.hidden = false;
+    dlg.querySelector('input:not([readonly]), select')?.focus();
+    scheduleOverlayMirror();
+  }
+  window.__heliumModal = openModal;
+
+  function toggleDevTools() {
+    api.openDevTools?.();
+  }
+  function scheduleAmbientGlowFromScroll() {}
+  function triggerAtmosphereType() {}
+  function triggerAtmosphereSend() {}
+  function syncAtmosphereExperience() {}
+  function updateAmbientPageGlow() {}
+
+  function hideStatusBubble() {
+    const el = $('status-bubble');
+    if (el) { el.hidden = true; el.textContent = ''; }
+  }
+
+  function render(state) {
+    appState = state;
+    const wasStealth = document.body.classList.contains('stealth-cover');
+    const isStealth = Boolean(state && state.stealthCover);
+    document.body.classList.toggle('stealth-cover', isStealth);
+    document.body.classList.toggle('stealth-dark', Boolean(state && state.stealthDark));
+    const sBar = $('stealth-bar');
+    if (sBar) sBar.hidden = !isStealth;
+    if (isStealth) {
+      closePopups(); closeOmnibox(); closeModal(); dismissOverlayMirror();
+      return;
+    }
+    if (wasStealth && !isStealth) {
+      lastViewportKey = '';
+    }
+    if (tabDrag) {
+      pendingRenderState = state;
+      return;
+    }
+    hideTabHoverCard();
+    const curTab = getActiveTab();
+    if (curTab) {
+      hibernatedIds.delete(curTab.id);
+      if (curTab.hibernated) curTab.hibernated = false;
+    }
+    const nextTabId = curTab ? curTab.id : null;
+    const nextUrl = curTab ? curTab.url : null;
+    if (nextTabId !== lastActiveTabId || nextUrl !== lastActiveUrl) {
+      lastActiveTabId = nextTabId;
+      lastActiveUrl = nextUrl;
+      $('location-bar').classList.remove('is-focused', 'has-input');
+      $('omnibox-input').value = '';
+      closeOmnibox();
+      hideStatusBubble();
+    }
+    applyStateToDom();
+    if (root.dataset.layout === 'vertical') {
+      renderVerticalStrip();
+    } else if (root.dataset.layout === 'compact') {
+      renderHorizontalStrip($('compact-tabstrip-scroll'));
+    } else {
+      renderHorizontalStrip($('tabstrip-scroll'));
+    }
+    renderLocationBar();
+    renderBookmarksBar();
+    renderContentsArea();
+    if (wasStealth && !isStealth) {
+      reportElectronViewport(true);
+      requestAnimationFrame(() => reportElectronViewport(true));
+    }
+  }
+
+  /* ── Bind Events ─────────────────────────────────────────────────────── */
+  function bindEvents() {
+    $('btn-new-tab-strip').addEventListener('click', () => api.createTab('helium://newtab'));
+    $('btn-new-tab-compact').addEventListener('click', () => api.createTab('helium://newtab'));
+    $('btn-dynamic-new-tab').addEventListener('click', () => api.createTab('helium://newtab'));
+    $('btn-vertical-new-tab').addEventListener('click', () => api.createTab('helium://newtab'));
+    $('btn-back').addEventListener('click', () => api.goBack());
+    $('btn-back').addEventListener('auxclick', (e) => {
+      if (e.button === 1) {
+        const t = getActiveTab();
+        if (t && Array.isArray(t.history) && t.historyIndex > 0) {
+          e.preventDefault();
+          api.createTab(t.history[t.historyIndex - 1]);
+        }
+      }
+    });
+    $('btn-back').addEventListener('contextmenu', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      openHistoryStackMenu('back', e.currentTarget);
+    });
+    $('btn-forward').addEventListener('click', () => api.goForward());
+    $('btn-forward').addEventListener('auxclick', (e) => {
+      if (e.button === 1) {
+        const t = getActiveTab();
+        if (t && Array.isArray(t.history) && t.historyIndex < t.history.length - 1) {
+          e.preventDefault();
+          api.createTab(t.history[t.historyIndex + 1]);
+        }
+      }
+    });
+    $('btn-forward').addEventListener('contextmenu', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      openHistoryStackMenu('forward', e.currentTarget);
+    });
+    $('btn-reload').addEventListener('click', () => api.reload());
+    $('btn-reload').addEventListener('auxclick', (e) => {
+      if (e.button === 1) {
+        e.preventDefault();
+        const t = getActiveTab();
+        if (t) api.duplicateTab(t.id);
+      }
+    });
+    $('btn-home').addEventListener('click', () => api.navigate(getHomeUrl()));
+    $('btn-home').addEventListener('auxclick', (e) => {
+      if (e.button === 1) {
+        e.preventDefault();
+        api.createTab(getHomeUrl());
+      }
+    });
+    const toggleSidebarMode = () => {
+      const p = getAppearance();
+      const alwaysShown = p.zen ? Boolean(p.zenSidebarPinned && !p.verticalCollapsed) : !Boolean(p.verticalCollapsed);
+      if (p.zen) {
+        api.updateSetting('appearance', 'zenSidebarPinned', !alwaysShown);
+        api.updateSetting('appearance', 'verticalCollapsed', alwaysShown);
+      } else {
+        api.updateSetting('appearance', 'verticalCollapsed', alwaysShown);
+      }
+    };
+    $('btn-vertical-collapse').addEventListener('click', toggleSidebarMode);
+    $('btn-split-view').addEventListener('click', (e) => {
+      e.stopPropagation();
+      const active = getActiveTab();
+      const split = getSplitState();
+      const inSplit = Boolean(split && active && (active.id === split.leftTabId || active.id === split.rightTabId));
+      if (inSplit) openSplitToolbarMenu(e.currentTarget);
+      else toggleSplitForTab(active, { usePicker: true });
+    });
+    $('btn-zoom-pill').addEventListener('mousedown', (e) => e.stopPropagation());
+    $('btn-zoom-pill').addEventListener('click', (e) => {
+      e.stopPropagation();
+      const t = getActiveTab();
+      const prevZ = t ? t.zoom : 100;
+      const res = api.zoom('reset');
+      if (t && prevZ !== 100 && (!res || typeof res.then !== 'function')) {
+        t.zoom = 100;
+        renderLocationBar();
+      }
+    });
+    $('btn-page-info').addEventListener('mousedown', (e) => e.stopPropagation());
+    $('btn-bookmark-star').addEventListener('mousedown', (e) => e.stopPropagation());
+
+    // Toolbar popups & Side Panel
+    $('btn-app-menu').addEventListener('click', (e) => {
+      e.stopPropagation();
+      const menu = $('app-menu');
+      const opening = menu.hidden;
+      closePopups(opening ? 'app-menu' : null);
+      if (!opening) return;
+      buildAppMenu();
+      menu.hidden = false;
+      e.currentTarget.setAttribute('aria-expanded', 'true');
+      const r = e.currentTarget.getBoundingClientRect();
+      menu.style.top = `${Math.round(r.bottom + 4)}px`;
+      menu.style.left = `${Math.max(8, Math.round(r.right - menu.offsetWidth))}px`;
+      updateZenRevealLocks();
+      scheduleOverlayMirror();
+    });
+
+    $('btn-profile').addEventListener('click', (e) => { e.stopPropagation(); openBubble('profile-bubble', e.currentTarget, renderProfileBubble); updateZenRevealLocks(); });
+    $('btn-page-info').addEventListener('click', (e) => { e.stopPropagation(); openBubble('page-info-bubble', e.currentTarget, renderPageInfoBubble); updateZenRevealLocks(); });
+    $('btn-bookmark-star').addEventListener('click', (e) => { e.stopPropagation(); openBookmarkBubble(); updateZenRevealLocks(); });
+    $('btn-extensions').addEventListener('click', (e) => { e.stopPropagation(); openBubble('extensions-bubble', e.currentTarget, renderExtensionsBubble); updateZenRevealLocks(); });
+    $('btn-ublock').addEventListener('click', (e) => { e.stopPropagation(); openBubble('ublock-bubble', e.currentTarget, renderUblockBubble); updateZenRevealLocks(); });
+    $('btn-tab-search').addEventListener('click', (e) => { e.stopPropagation(); openBubble('tab-search-bubble', e.currentTarget, renderTabSearchBubble); updateZenRevealLocks(); });
+    $('btn-downloads').addEventListener('click', (e) => { e.stopPropagation(); openBubble('downloads-bubble', e.currentTarget, renderDownloadsBubble); updateZenRevealLocks(); });
+    $('btn-media').addEventListener('click', (e) => { e.stopPropagation(); openBubble('media-bubble', e.currentTarget, renderMediaBubble); updateZenRevealLocks(); });
+
+    $('btn-side-panel-close').addEventListener('click', () => api.setSidePanel(false));
+    $('side-panel-select').addEventListener('change', (e) => api.setSidePanel(true, e.target.value));
+
+    // Draggable Side Panel Resize Handle (left vs right docking per side-panel.patch)
+    const resizeEl = $('side-panel-resize');
+    resizeEl.addEventListener('mousedown', (e) => {
+      e.preventDefault();
+      const startX = e.clientX;
+      const startW = $('side-panel').getBoundingClientRect().width;
+      const isLeft = getAppearance().sidePanelRight === false;
+      const maxW = Math.max(220, Math.min(520, window.innerWidth - 200));
+      const onMove = (ev) => {
+        const delta = isLeft ? (ev.clientX - startX) : (startX - ev.clientX);
+        const nextW = Math.max(220, Math.min(maxW, startW + delta));
+        root.style.setProperty('--h-side-panel-w', `${Math.round(nextW)}px`);
+      };
+      const onUp = () => {
+        window.removeEventListener('mousemove', onMove);
+        window.removeEventListener('mouseup', onUp);
+        updateLocationBarGeometry();
+      };
+      window.addEventListener('mousemove', onMove);
+      window.addEventListener('mouseup', onUp);
+    });
+
+    // Draggable Vertical Sidebar Resize Handle (160px..400px in --h-vtab-w)
+    const vSidebar = $('vertical-sidebar');
+    $('vertical-resize').addEventListener('mousedown', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const startX = e.clientX;
+      const startW = vSidebar.getBoundingClientRect().width;
+      const rightSide = getAppearance().verticalSide === 'right';
+      vSidebar.classList.add('is-resizing');
+      root.classList.add('is-vtab-resizing');
+      const onMove = (ev) => {
+        const delta = rightSide ? (startX - ev.clientX) : (ev.clientX - startX);
+        const nextW = Math.max(160, Math.min(400, Math.round(startW + delta)));
+        customVtabWidth = nextW;
+        root.style.setProperty('--h-vtab-w', `${nextW}px`);
+        if (getAppearance().verticalCollapsed) {
+          root.classList.add('is-vertical-hover-expanded');
+        }
+        updateLocationBarGeometry();
+      };
+      const onUp = () => {
+        vSidebar.classList.remove('is-resizing');
+        root.classList.remove('is-vtab-resizing');
+        if (customVtabWidth >= 160 && customVtabWidth <= 400) {
+          try { localStorage.setItem('helium_vtab_w', String(customVtabWidth)); } catch {}
+        }
+        window.removeEventListener('mousemove', onMove);
+        window.removeEventListener('mouseup', onUp);
+      };
+      window.addEventListener('mousemove', onMove);
+      window.addEventListener('mouseup', onUp);
+    });
+
+    // Split View pane activation, per-pane top-right X buttons, resizer drag, and drop targets
+    const closeSplitPaneSide = async (side) => {
+      const split = getSplitState();
+      if (!split) return;
+      const closingId = side === 'start' ? split.leftTabId : split.rightTabId;
+      const keepId = side === 'start' ? split.rightTabId : split.leftTabId;
+      const closingTab = (appState?.tabs || []).find((t) => t.id === closingId);
+      setSplitViewState(null);
+      if (closingTab && closingTab.url === 'helium://split-view-new-tab') {
+        await api.closeTab(closingId);
+      }
+      if (keepId) api.activateTab(keepId);
+    };
+    $('btn-split-close-start').addEventListener('mousedown', (e) => e.stopPropagation());
+    $('btn-split-close-start').addEventListener('click', (e) => { e.stopPropagation(); closeSplitPaneSide('start'); });
+    $('btn-split-close-end').addEventListener('mousedown', (e) => e.stopPropagation());
+    $('btn-split-close-end').addEventListener('click', (e) => { e.stopPropagation(); closeSplitPaneSide('end'); });
+    $('split-pane-start').addEventListener('mousedown', () => {
+      const split = getSplitState();
+      if (split && appState && appState.activeTabId !== split.leftTabId) api.activateTab(split.leftTabId);
+    });
+    $('split-pane-end').addEventListener('mousedown', () => {
+      const split = getSplitState();
+      if (split && appState && appState.activeTabId !== split.rightTabId) api.activateTab(split.rightTabId);
+    });
+
+    // ChatGPT.exe pointer-captured live sliding tab reorder with intact groups + tactile entry/exit resistance
+    const vTabList = $('vertical-tabstrip');
+    vTabList.addEventListener('dragstart', (e) => e.preventDefault());
+
+    const GROUP_ENTER_RESIST = 18;
+    const GROUP_EXIT_RESIST = 18;
+    const RESIST_DAMPING = 0.42;
+
+    function clearGroupDropTargets() {
+      vTabList.querySelectorAll('.h-vtab-group.is-drop-target').forEach((g) => g.classList.remove('is-drop-target'));
+    }
+
+    function clearDragVisuals(dragState) {
+      clearGroupDropTargets();
+      vTabList.classList.remove('reordering');
+      if (!dragState) return;
+      dragState.node.classList.remove('dragging', 'is-drag-indented', 'is-drag-outdented');
+      dragState.node.style.transform = '';
+      for (const item of dragState.topItems) {
+        item.el.style.transform = '';
+        item.el.style.marginBottom = '';
+        if (item.bodyEl) item.bodyEl.style.paddingBottom = '';
+        if (item.children) {
+          for (const ch of item.children) ch.el.style.transform = '';
+        }
+      }
+    }
+
+    function computeDragPlan(d, rawDelta) {
+      const { origin, stride, gap, topItems, sourceTopIdx, sourceChildIdx, originalGroupId, isSplitGroup } = d;
+      const rawMidY = origin.top + origin.height / 2 + rawDelta;
+      let visualDelta = rawDelta;
+      let nextGroupId = d.targetGroupId;
+
+      if (isSplitGroup) {
+        nextGroupId = originalGroupId;
+      } else {
+        const curGroupItem = nextGroupId ? topItems.find((it) => it.kind === 'group' && it.groupId === nextGroupId) : null;
+        if (curGroupItem) {
+          const topEdge = curGroupItem.rect.top;
+          const botEdge = curGroupItem.rect.bottom;
+          const rawTop = origin.top + rawDelta;
+          const rawBot = origin.bottom + rawDelta;
+          if (rawTop < topEdge - GROUP_EXIT_RESIST || rawBot > botEdge + GROUP_EXIT_RESIST) {
+            nextGroupId = null;
+          } else if (rawTop < topEdge) {
+            // Tactile resistance while pulling up across top group edge
+            const over = topEdge - rawTop;
+            visualDelta = rawDelta + over * (1 - RESIST_DAMPING);
+          } else if (rawBot > botEdge) {
+            // Tactile resistance while pulling down across bottom group edge
+            const over = rawBot - botEdge;
+            visualDelta = rawDelta - over * (1 - RESIST_DAMPING);
+          }
+        }
+        if (!nextGroupId) {
+          for (const it of topItems) {
+            if (it.kind !== 'group') continue;
+            const collapsed = it.children.length === 0;
+            const enterTop = it.rect.top + (collapsed ? 8 : GROUP_ENTER_RESIST);
+            const enterBot = it.rect.bottom - (collapsed ? 6 : Math.min(14, it.rect.height * 0.25));
+            if (rawMidY >= enterTop && rawMidY <= enterBot) {
+              nextGroupId = it.groupId;
+              break;
+            }
+            if (rawMidY >= it.rect.top && rawMidY < enterTop) {
+              const into = rawMidY - it.rect.top;
+              visualDelta = rawDelta - into * (1 - RESIST_DAMPING);
+              break;
+            }
+            if (rawMidY > enterBot && rawMidY <= it.rect.bottom) {
+              const into = it.rect.bottom - rawMidY;
+              visualDelta = rawDelta + into * (1 - RESIST_DAMPING);
+              break;
+            }
+          }
+        }
+      }
+
+      const plan = {
+        visualDelta,
+        targetGroupId: nextGroupId,
+        topDest: sourceTopIdx,
+        childDest: sourceChildIdx,
+        settleOffset: 0,
+        parentShiftY: 0,
+        key: '',
+      };
+
+      if (nextGroupId) {
+        const gIdx = topItems.findIndex((it) => it.kind === 'group' && it.groupId === nextGroupId);
+        const gItem = topItems[gIdx];
+        if (!gItem) return plan;
+        const gShiftY = (!originalGroupId && sourceTopIdx < gIdx) ? -stride : 0;
+        const kids = gItem.children;
+
+        if (originalGroupId === nextGroupId) {
+          const top = origin.top + rawDelta;
+          const bottom = origin.bottom + rawDelta;
+          let dest = sourceChildIdx;
+          for (let i = 0; i < kids.length; i++) {
+            const mid = kids[i].rect.top + kids[i].rect.height / 2;
+            if (i < sourceChildIdx && top <= mid) { dest = i; break; }
+            if (i > sourceChildIdx && bottom >= mid) dest = i;
+          }
+          plan.topDest = gIdx;
+          plan.childDest = dest;
+          plan.settleOffset = dest > sourceChildIdx
+            ? (kids[dest].rect.bottom - origin.bottom)
+            : (kids[dest].rect.top - origin.top);
+        } else {
+          let insertIdx = kids.length;
+          for (let i = 0; i < kids.length; i++) {
+            const mid = kids[i].rect.top + kids[i].rect.height / 2 + gShiftY;
+            if (rawMidY < mid) { insertIdx = i; break; }
+          }
+          plan.topDest = gIdx;
+          plan.childDest = insertIdx;
+          let slotTop;
+          if (kids.length === 0) {
+            slotTop = gItem.headerRect.bottom + 3 + gShiftY;
+          } else if (insertIdx < kids.length) {
+            slotTop = kids[insertIdx].rect.top + gShiftY;
+          } else {
+            slotTop = kids[kids.length - 1].rect.bottom + gap + gShiftY;
+          }
+          plan.settleOffset = slotTop - origin.top;
+        }
+        plan.key = `g:${nextGroupId}:${plan.childDest}`;
+      } else {
+        const top = origin.top + rawDelta;
+        const bottom = origin.bottom + rawDelta;
+        let dest = sourceTopIdx;
+        if (!originalGroupId) {
+          for (let i = 0; i < topItems.length; i++) {
+            const mid = topItems[i].rect.top + topItems[i].rect.height / 2;
+            if (i < sourceTopIdx && top <= mid) { dest = i; break; }
+            if (i > sourceTopIdx && bottom >= mid) dest = i;
+          }
+          plan.topDest = dest;
+          plan.settleOffset = dest > sourceTopIdx
+            ? (topItems[dest].rect.bottom - origin.bottom)
+            : (topItems[dest].rect.top - origin.top);
+        } else {
+          // Pulled out of originalGroupId into ungrouped slot
+          if (rawMidY < topItems[sourceTopIdx].rect.top + topItems[sourceTopIdx].rect.height / 2) {
+            dest = sourceTopIdx;
+            for (let i = 0; i < sourceTopIdx; i++) {
+              const mid = topItems[i].rect.top + topItems[i].rect.height / 2;
+              if (top <= mid) { dest = i; break; }
+            }
+            plan.topDest = dest;
+            // Source group shifts down by +stride, and dragged node is its DOM child, so compensate -stride
+            plan.parentShiftY = stride;
+            plan.settleOffset = (topItems[dest].rect.top - origin.top) - stride;
+          } else {
+            dest = sourceTopIdx;
+            for (let i = sourceTopIdx + 1; i < topItems.length; i++) {
+              const mid = topItems[i].rect.top + topItems[i].rect.height / 2;
+              if (bottom >= mid) dest = i;
+            }
+            plan.topDest = dest;
+            if (dest === sourceTopIdx) {
+              plan.settleOffset = (topItems[sourceTopIdx].rect.bottom - stride + gap) - origin.top;
+            } else {
+              plan.settleOffset = topItems[dest].rect.bottom - origin.bottom;
+            }
+          }
+        }
+        plan.key = `u:${plan.topDest}`;
+      }
+      return plan;
+    }
+
+    function applyDragPlanVisuals(d, plan) {
+      const { node, topItems, sourceTopIdx, sourceChildIdx, originalGroupId, stride, isSplitGroup } = d;
+      const { targetGroupId, topDest, childDest } = plan;
+
+      clearGroupDropTargets();
+      if (!isSplitGroup) {
+        node.classList.toggle('is-drag-indented', !originalGroupId && Boolean(targetGroupId));
+        node.classList.toggle('is-drag-outdented', Boolean(originalGroupId) && !targetGroupId);
+      }
+
+      // Reset all sibling transforms & group expansions cleanly before applying target plan
+      for (const item of topItems) {
+        if (item.el !== node) item.el.style.transform = '';
+        item.el.style.marginBottom = '';
+        if (item.bodyEl) item.bodyEl.style.paddingBottom = '';
+        if (item.children) {
+          for (const ch of item.children) {
+            if (ch.el !== node) ch.el.style.transform = '';
+          }
+        }
+      }
+
+      if (targetGroupId) {
+        const gItem = topItems[topDest];
+        if (gItem && gItem.kind === 'group') {
+          if (targetGroupId !== originalGroupId) gItem.el.classList.add('is-drop-target');
+          if (originalGroupId === targetGroupId) {
+            // Reordering inside the same group: only sibling tabs inside this group slide
+            gItem.children.forEach((ch, i) => {
+              if (ch.el === node) return;
+              const shift = i > sourceChildIdx && i <= childDest ? -stride : i < sourceChildIdx && i >= childDest ? stride : 0;
+              ch.el.style.transform = shift ? `translateY(${shift}px)` : '';
+            });
+          } else {
+            // Entering a group from outside (or from another group)
+            if (originalGroupId) {
+              const srcGrp = topItems[sourceTopIdx];
+              if (srcGrp && srcGrp.children) {
+                srcGrp.children.forEach((ch, i) => {
+                  if (i > sourceChildIdx) ch.el.style.transform = `translateY(${-stride}px)`;
+                });
+              }
+            } else {
+              // Shift whole intact top-level items (including the target group as ONE unit!)
+              topItems.forEach((item, i) => {
+                if (item.el === node) return;
+                const shift = i > sourceTopIdx && i <= topDest ? -stride : i < sourceTopIdx && i > topDest ? stride : 0;
+                item.el.style.transform = shift ? `translateY(${shift}px)` : '';
+              });
+            }
+            // Smoothly grow target group body without shifting layout flow below it
+            if (gItem.bodyEl) {
+              gItem.bodyEl.style.paddingBottom = `${stride}px`;
+              gItem.el.style.marginBottom = `${2 - stride}px`;
+            }
+            gItem.children.forEach((ch, i) => {
+              if (i >= childDest) ch.el.style.transform = `translateY(${stride}px)`;
+            });
+          }
+        }
+      } else {
+        // Landing ungrouped
+        if (!originalGroupId) {
+          topItems.forEach((item, i) => {
+            if (item.el === node) return;
+            const shift = i > sourceTopIdx && i <= topDest ? -stride : i < sourceTopIdx && i >= topDest ? stride : 0;
+            item.el.style.transform = shift ? `translateY(${shift}px)` : '';
+          });
+        } else {
+          // Pulled OUT of originalGroupId: close gap inside source group & slide top-level items cleanly
+          const srcGrp = topItems[sourceTopIdx];
+          if (srcGrp && srcGrp.children) {
+            srcGrp.children.forEach((ch, i) => {
+              if (i > sourceChildIdx) ch.el.style.transform = `translateY(${-stride}px)`;
+            });
+          }
+          if (plan.parentShiftY > 0) {
+            // Pulled ABOVE source group
+            topItems.forEach((item, i) => {
+              if (i >= topDest && i <= sourceTopIdx) item.el.style.transform = `translateY(${stride}px)`;
+            });
+          } else {
+            // Pulled BELOW source group
+            topItems.forEach((item, i) => {
+              if (i > sourceTopIdx && i <= topDest) item.el.style.transform = `translateY(${-stride}px)`;
+            });
+          }
+        }
+      }
+    }
+
+    async function finishVerticalDrag(event) {
+      if (!tabDrag || tabDrag.settling) return;
+      const finished = tabDrag;
+      finished.settling = true;
+      const commit = event.type === 'pointerup' && finished.moved;
+      const plan = commit ? finished.plan : {
+        targetGroupId: finished.originalGroupId,
+        topDest: finished.sourceTopIdx,
+        childDest: finished.sourceChildIdx,
+        settleOffset: 0,
+      };
+      const reduced = root.dataset.reducedMotion === 'true' || matchMedia('(prefers-reduced-motion: reduce)').matches;
+      clearGroupDropTargets();
+
+      if (finished.moved) {
+        if (!commit) {
+          finished.node.classList.remove('is-drag-indented', 'is-drag-outdented');
+          for (const item of finished.topItems) {
+            if (item.el !== finished.node) item.el.style.transform = '';
+            item.el.style.marginBottom = '';
+            if (item.bodyEl) item.bodyEl.style.paddingBottom = '';
+            if (item.children) {
+              for (const ch of item.children) if (ch.el !== finished.node) ch.el.style.transform = '';
+            }
+          }
+        }
+        const animation = finished.node.animate([
+          { transform: finished.node.style.transform || 'translateY(0px)' },
+          { transform: `translateY(${plan.settleOffset}px)` },
+        ], { duration: reduced ? 0 : 160, easing: 'cubic-bezier(.2,0,0,1)', fill: 'forwards' });
+        try { await animation.finished; } catch {}
+
+        if (commit) {
+          const movingTabId = finished.node.dataset.tabId;
+          const groupChanged = !finished.isSplitGroup && plan.targetGroupId !== finished.originalGroupId;
+          if (groupChanged && movingTabId) {
+            await api.setTabGroup?.(movingTabId, plan.targetGroupId || null);
+            if (plan.targetGroupId) {
+              const grpObj = (appState?.groups || []).find((g) => g.id === plan.targetGroupId);
+              if (grpObj && grpObj.collapsed) await api.setGroupCollapsed?.(plan.targetGroupId, false);
+            }
+          }
+
+          // Commit exact tab ordering
+          let targetTabId = null;
+          let pos = 'before';
+          if (plan.targetGroupId) {
+            const gItem = finished.topItems[plan.topDest];
+            const kids = (gItem && gItem.children) || [];
+            if (finished.originalGroupId === plan.targetGroupId) {
+              if (plan.childDest !== finished.sourceChildIdx && kids[plan.childDest]) {
+                const targetEl = kids[plan.childDest].el;
+                pos = plan.childDest > finished.sourceChildIdx ? 'after' : 'before';
+                targetTabId = pos === 'after'
+                  ? (targetEl.dataset.splitRightId || targetEl.dataset.tabId)
+                  : (targetEl.dataset.splitLeftId || targetEl.dataset.tabId);
+              }
+            } else if (kids.length) {
+              if (plan.childDest < kids.length) {
+                pos = 'before';
+                targetTabId = kids[plan.childDest].el.dataset.splitLeftId || kids[plan.childDest].el.dataset.tabId;
+              } else {
+                pos = 'after';
+                const lastEl = kids[kids.length - 1].el;
+                targetTabId = lastEl.dataset.splitRightId || lastEl.dataset.tabId;
+              }
+            } else {
+              const existingMembers = (appState?.tabs || []).filter((t) => t.groupId === plan.targetGroupId && t.id !== movingTabId);
+              if (existingMembers.length) {
+                pos = 'after';
+                targetTabId = existingMembers[existingMembers.length - 1].id;
+              }
+            }
+          } else {
+            const destItem = finished.topItems[plan.topDest];
+            if (destItem) {
+              if (!finished.originalGroupId) {
+                if (plan.topDest !== finished.sourceTopIdx) {
+                  pos = plan.topDest > finished.sourceTopIdx ? 'after' : 'before';
+                  if (destItem.kind === 'group') {
+                    const m = (appState?.tabs || []).filter((t) => t.groupId === destItem.groupId);
+                    if (m.length) targetTabId = pos === 'after' ? m[m.length - 1].id : m[0].id;
+                  } else {
+                    targetTabId = pos === 'after'
+                      ? (destItem.el.dataset.splitRightId || destItem.el.dataset.tabId)
+                      : (destItem.el.dataset.splitLeftId || destItem.el.dataset.tabId);
+                  }
+                }
+              } else {
+                // Pulled out of group
+                const pulledAbove = plan.parentShiftY > 0;
+                pos = pulledAbove ? 'before' : 'after';
+                if (destItem.kind === 'group') {
+                  const m = (appState?.tabs || []).filter((t) => t.groupId === destItem.groupId && t.id !== movingTabId);
+                  if (m.length) targetTabId = pulledAbove ? m[0].id : m[m.length - 1].id;
+                } else {
+                  targetTabId = pulledAbove
+                    ? (destItem.el.dataset.splitLeftId || destItem.el.dataset.tabId)
+                    : (destItem.el.dataset.splitRightId || destItem.el.dataset.tabId);
+                }
+              }
+            }
+          }
+
+          if (finished.isSplitGroup && targetTabId) {
+            const leftId = finished.node.dataset.splitLeftId;
+            const rightId = finished.node.dataset.splitRightId;
+            if (pos === 'after') {
+              await api.reorderTab(rightId, targetTabId, 'after');
+              await api.reorderTab(leftId, rightId, 'before');
+            } else {
+              await api.reorderTab(leftId, targetTabId, 'before');
+              await api.reorderTab(rightId, leftId, 'after');
+            }
+          } else if (movingTabId && targetTabId && movingTabId !== targetTabId) {
+            await api.reorderTab(movingTabId, targetTabId, pos);
+          }
+        }
+        animation.cancel();
+      }
+
+      clearDragVisuals(finished);
+      tabDrag = null;
+      const latest = pendingRenderState || (await api.getState());
+      pendingRenderState = null;
+      if (latest) render(latest);
+      if (event.type === 'pointerup' && finished.clickedTabId && appState?.activeTabId !== finished.clickedTabId) {
+        api.activateTab(finished.clickedTabId);
+      }
+    }
+
+    vTabList.addEventListener('pointerdown', (e) => {
+      if (tabDrag || e.button !== 0 || e.target.closest('button') || e.target.closest('.h-vtab-group-header')) return;
+      const row = e.target.closest('.h-vsplit-group') || e.target.closest('.h-vtab');
+      if (!row || !vTabList.contains(row)) return;
+      const tabEl = e.target.closest('.h-vtab');
+      const clickedTabId = (tabEl && tabEl.dataset.tabId) || row.dataset.tabId || row.dataset.splitLeftId;
+      const topItems = [...vTabList.children]
+        .filter((el) => el.classList.contains('h-vtab') || el.classList.contains('h-vsplit-group') || el.classList.contains('h-vtab-group'))
+        .map((el) => {
+          if (el.classList.contains('h-vtab-group')) {
+            const hdr = el.querySelector('.h-vtab-group-header');
+            const bodyEl = el.querySelector('.h-vtab-group-body');
+            const children = bodyEl
+              ? [...bodyEl.children]
+                  .filter((c) => c.classList.contains('h-vtab') || c.classList.contains('h-vsplit-group'))
+                  .map((c) => ({ el: c, rect: c.getBoundingClientRect() }))
+              : [];
+            return {
+              el,
+              kind: 'group',
+              groupId: el.dataset.groupId || null,
+              rect: el.getBoundingClientRect(),
+              headerRect: hdr ? hdr.getBoundingClientRect() : el.getBoundingClientRect(),
+              bodyEl,
+              children,
+            };
+          }
+          return {
+            el,
+            kind: el.classList.contains('h-vsplit-group') ? 'split' : 'tab',
+            groupId: null,
+            rect: el.getBoundingClientRect(),
+            children: null,
+          };
+        });
+
+      const isSplitGroup = row.classList.contains('h-vsplit-group');
+      const enclosingGrp = row.closest('.h-vtab-group');
+      const originalGroupId = enclosingGrp?.dataset.groupId || null;
+      const sourceTopIdx = topItems.findIndex((it) => it.el === (enclosingGrp || row));
+      if (sourceTopIdx === -1) return;
+      const sourceChildIdx = originalGroupId
+        ? topItems[sourceTopIdx].children.findIndex((c) => c.el === row)
+        : -1;
+      const origin = row.getBoundingClientRect();
+      const gap = parseFloat(getComputedStyle(vTabList).rowGap) || 2;
+      const stride = origin.height + gap;
+      const stripTop = topItems[0].rect.top;
+      const stripBottom = topItems[topItems.length - 1].rect.bottom;
+
+      hideTabHoverCard();
+      tabDrag = {
+        node: row, clickedTabId, isSplitGroup,
+        originalGroupId, targetGroupId: originalGroupId,
+        topItems, sourceTopIdx, sourceChildIdx,
+        origin, stride, gap, stripTop, stripBottom,
+        y: e.clientY, moved: false, settling: false,
+        lastPlanKey: '',
+        plan: { targetGroupId: originalGroupId, topDest: sourceTopIdx, childDest: sourceChildIdx, settleOffset: 0 },
+      };
+      vTabList.querySelectorAll('.h-vtab').forEach((t) => {
+        const isSel = t.dataset.tabId === clickedTabId;
+        t.classList.toggle('is-active', isSel);
+        t.setAttribute('aria-selected', String(isSel));
+      });
+      try { vTabList.setPointerCapture(e.pointerId); } catch {}
+      if (clickedTabId) api.activateTab(clickedTabId);
+    });
+
+    vTabList.addEventListener('pointermove', (e) => {
+      if (!tabDrag || tabDrag.settling) return;
+      const d = tabDrag;
+      const topPad = (d.originalGroupId && d.sourceTopIdx === 0) ? (GROUP_EXIT_RESIST + 16) : 0;
+      const botPad = (d.originalGroupId && d.sourceTopIdx === d.topItems.length - 1) ? (GROUP_EXIT_RESIST + 16) : 0;
+      const rawDelta = Math.max(
+        d.stripTop - d.origin.top - topPad,
+        Math.min(d.stripBottom - d.origin.bottom + botPad, e.clientY - d.y)
+      );
+      if (!d.moved && Math.abs(rawDelta) < 5) return;
+      if (!d.moved) {
+        d.moved = true;
+        hideTabHoverCard();
+        vTabList.classList.add('reordering');
+        d.node.classList.add('dragging');
+      }
+      const plan = computeDragPlan(d, rawDelta);
+      d.targetGroupId = plan.targetGroupId;
+      d.plan = plan;
+      d.node.style.transform = `translateY(${plan.visualDelta - (plan.parentShiftY || 0)}px)`;
+      if (plan.key !== d.lastPlanKey) {
+        d.lastPlanKey = plan.key;
+        applyDragPlanVisuals(d, plan);
+      }
+    });
+
+    for (const evName of ['pointerup', 'pointercancel', 'lostpointercapture']) {
+      vTabList.addEventListener(evName, (e) => finishVerticalDrag(e));
+    }
+    window.addEventListener('blur', () => finishVerticalDrag({ type: 'cancel' }));
+    $('split-resizer').addEventListener('mousedown', (e) => {
+      if (e.button !== 0) return;
+      e.preventDefault();
+      const split = getSplitState();
+      if (!split) return;
+      const frameRect = $('contents-frame').getBoundingClientRect();
+      const isVert = Boolean(split.vertical);
+      const total = isVert ? frameRect.height : frameRect.width;
+      if (total <= 20) return;
+      const onMove = (ev) => {
+        const pos = isVert ? (ev.clientY - frameRect.top) : (ev.clientX - frameRect.left);
+        let ratio = pos / total;
+        if (Math.abs(pos - total / 2) <= 15) ratio = 0.5;
+        ratio = Math.max(0.15, Math.min(0.85, ratio));
+        split.ratio = ratio;
+        $('split-pane-start').style.flex = `${ratio} 1 0`;
+        $('split-pane-end').style.flex = `${1 - ratio} 1 0`;
+      };
+      const onUp = () => {
+        window.removeEventListener('mousemove', onMove);
+        window.removeEventListener('mouseup', onUp);
+        setSplitViewState(split.leftTabId, split.rightTabId, split.ratio, split.vertical);
+      };
+      window.addEventListener('mousemove', onMove);
+      window.addEventListener('mouseup', onUp);
+    });
+    $('split-resizer').addEventListener('contextmenu', (e) => {
+      e.preventDefault();
+      const split = getSplitState();
+      if (!split) return;
+      closePopups('split-menu');
+      const menu = $('split-menu');
+      renderIconMenuItems(menu, null, buildSplitTabMenuItems(split));
+      menu.hidden = false;
+      menu.style.left = `${Math.max(8, Math.min(window.innerWidth - menu.offsetWidth - 8, e.clientX))}px`;
+      menu.style.top = `${Math.max(8, Math.min(window.innerHeight - menu.offsetHeight - 8, e.clientY))}px`;
+    });
+
+    const wireDropTarget = (el, side) => {
+      el.addEventListener('dragover', (e) => {
+        if (!dragTabId) return;
+        e.preventDefault();
+        el.classList.add('is-hot');
+      });
+      el.addEventListener('dragleave', () => el.classList.remove('is-hot'));
+      el.addEventListener('drop', (e) => {
+        e.preventDefault();
+        const droppedId = dragTabId;
+        dragTabId = null;
+        clearTabDragIndicators();
+        cancelSplitDropHover();
+        const cur = getActiveTab();
+        if (!droppedId || !cur || droppedId === cur.id) return;
+        if (side === 'start') setSplitViewState(droppedId, cur.id, 0.5, false);
+        else setSplitViewState(cur.id, droppedId, 0.5, false);
+      });
+    };
+    wireDropTarget($('split-drop-start'), 'start');
+    wireDropTarget($('split-drop-end'), 'end');
+    // Only offer split-view drop target when dwelling at the left/right edges of the page viewport (500ms delay)
+    $('contents-frame').addEventListener('dragover', (e) => {
+      if (!dragTabId) return;
+      const rect = $('contents-frame').getBoundingClientRect();
+      const edgePx = Math.min(180, rect.width * 0.16);
+      const relX = e.clientX - rect.left;
+      if (relX <= edgePx) {
+        e.preventDefault();
+        scheduleSplitDropForEdge('start');
+      } else if (relX >= rect.width - edgePx) {
+        e.preventDefault();
+        scheduleSplitDropForEdge('end');
+      } else {
+        cancelSplitDropHover();
+      }
+    });
+    $('contents-frame').addEventListener('dragleave', (e) => {
+      if (!$('contents-frame').contains(e.relatedTarget)) cancelSplitDropHover();
+    });
+    $('vertical-sidebar').addEventListener('dragover', (e) => {
+      if (!dragTabId) return;
+      cancelSplitDropHover();
+      if (!e.target.closest('.h-vtab')) {
+        e.preventDefault();
+        if (e.dataTransfer) e.dataTransfer.dropEffect = 'move';
+      }
+    });
+    $('vertical-sidebar').addEventListener('drop', (e) => {
+      if (!dragTabId || e.target.closest('.h-vtab')) return;
+      e.preventDefault();
+      const srcId = dragTabId;
+      dragTabId = null;
+      clearTabDragIndicators();
+      cancelSplitDropHover();
+      const unpinned = (appState?.tabs || []).filter((t) => !t.pinned);
+      const last = unpinned[unpinned.length - 1];
+      if (last && last.id !== srcId) api.reorderTab(srcId, last.id, 'after');
+    });
+
+    // Status bubble delegation inside viewports and bookmarks bar
+    const handleHoverUrl = (e) => {
+      const target = e.target && e.target.closest && e.target.closest('a[href], [data-nav], .h-bm-btn');
+      if (!target) return;
+      const url = target.getAttribute('href') || target.dataset.nav || target.title || '';
+      if (url && /^(https?:|helium:|mailto:|file:)/i.test(url)) showStatusBubble(url);
+    };
+    $('contents-frame').addEventListener('mouseover', handleHoverUrl);
+    $('contents-frame').addEventListener('focusin', handleHoverUrl);
+    $('contents-frame').addEventListener('mouseout', (e) => {
+      const target = e.target && e.target.closest && e.target.closest('a[href], [data-nav]');
+      if (target && (!e.relatedTarget || !target.contains(e.relatedTarget))) hideStatusBubble();
+    });
+    $('contents-frame').addEventListener('focusout', () => hideStatusBubble());
+    $('contents-frame').addEventListener('mouseleave', () => hideStatusBubble());
+    $('bookmarks-bar').addEventListener('mouseover', handleHoverUrl);
+    $('bookmarks-bar').addEventListener('mouseleave', () => hideStatusBubble());
+
+    // Window frame / tabstrip / toolbar / bookmarks bar / viewport context menus & double-click new tab
+    const handleWindowCtxMenu = (e) => {
+      if (e.target.closest('.h-tab, .h-vtab, .h-group-chip, .h-vtab-group-header, #location-bar, #btn-back, #btn-forward')) return;
+      const tbBtn = e.target.closest('.h-icon-btn');
+      if (tbBtn && TOOLBAR_HIDE_MAP[tbBtn.id]) {
+        e.preventDefault();
+        e.stopPropagation();
+        openToolbarButtonContextMenu(tbBtn, e.clientX, e.clientY);
+        return;
+      }
+      e.preventDefault();
+      e.stopPropagation();
+      openWindowContextMenu(e.clientX, e.clientY);
+    };
+    $('tabstrip-region').addEventListener('contextmenu', handleWindowCtxMenu);
+    $('toolbar-view').addEventListener('contextmenu', handleWindowCtxMenu);
+    vSidebar.addEventListener('contextmenu', handleWindowCtxMenu);
+
+    $('bookmarks-bar').addEventListener('contextmenu', (e) => {
+      if (e.target.closest('.h-bm-btn')) return;
+      e.preventDefault();
+      e.stopPropagation();
+      openBookmarksBarContextMenu(e.clientX, e.clientY);
+    });
+
+    $('viewport').addEventListener('contextmenu', (e) => {
+      const split = getSplitState();
+      const paneTab = split ? (appState?.tabs || []).find((t) => t.id === split.leftTabId) : getActiveTab();
+      openViewportContextMenu(e, paneTab);
+    });
+    $('viewport-secondary').addEventListener('contextmenu', (e) => {
+      const split = getSplitState();
+      const paneTab = split ? (appState?.tabs || []).find((t) => t.id === split.rightTabId) : null;
+      openViewportContextMenu(e, paneTab);
+    });
+
+    $('contents-frame').addEventListener('auxclick', (e) => {
+      if (e.button !== 1) return;
+      if (e.target.closest('.h-ntp-tile, .h-split-picker-chip')) return;
+      const linkEl = e.target.closest('a[href], [data-nav]');
+      if (!linkEl) return;
+      const url = linkEl.getAttribute('href') || linkEl.dataset.nav || '';
+      if (url && /^(https?:|helium:)/i.test(url)) {
+        e.preventDefault();
+        e.stopPropagation();
+        api.createTab(url);
+      }
+    });
+
+    vSidebar.addEventListener('dblclick', (e) => {
+      if (e.target.closest('.h-vtab, .h-tab, .h-vtab-group-header, button, #vertical-resize')) return;
+      api.createTab('helium://newtab');
+    });
+    $('tabstrip-region').addEventListener('dblclick', (e) => {
+      if (e.target.closest('.h-tab, .h-group-chip, button')) return;
+      api.createTab('helium://newtab');
+    });
+
+    // Location bar
+    const locBar = $('location-bar');
+    const locInput = $('omnibox-input');
+    locBar.addEventListener('contextmenu', (e) => {
+      if (e.target.closest('button') || document.activeElement === locInput) return;
+      e.preventDefault();
+      e.stopPropagation();
+      openLocationBarContextMenu(e.clientX, e.clientY);
+    });
+    locBar.addEventListener('click', (e) => {
+      if (e.target.closest('button')) return;
+      if (document.activeElement !== locInput) locInput.focus();
+    });
+    locInput.addEventListener('focus', () => {
+      locBar.classList.add('is-focused'); openZenTop();
+      const t = getActiveTab();
+      const nu = t ? normalizeInternalUrl(t) : ''; locInput.value = nu && nu !== 'helium://newtab' ? nu : '';
+      syncInputHasValue();
+      locInput.select(); renderOmnibox(locInput.value);
+    });
+    locInput.addEventListener('blur', () => {
+      locBar.classList.remove('is-focused');
+      closeOmnibox();
+      renderLocationBar();
+      recheckZenFromLastCursor();
+    });
+    locInput.addEventListener('input', () => {
+      syncInputHasValue();
+      renderOmnibox(locInput.value);
+      triggerAtmosphereType();
+    });
+    locInput.addEventListener('keydown', (e) => {
+      if (e.key === 'ArrowDown' && omniItems.length) { e.preventDefault(); omniIndex = (omniIndex + 1) % omniItems.length; highlightOmniRow(); }
+      else if (e.key === 'ArrowUp' && omniItems.length) { e.preventDefault(); omniIndex = (omniIndex - 1 + omniItems.length) % omniItems.length; highlightOmniRow(); }
+      else if (e.key === 'Escape') {
+        e.preventDefault();
+        locInput.value = '';
+        syncInputHasValue();
+        closeOmnibox();
+        locInput.blur();
+      }
+      else if (e.key === 'Enter') {
+        e.preventDefault();
+        triggerAtmosphereSend();
+        const raw = locInput.value.trim();
+        if (omniIndex >= 0 && omniItems[omniIndex]) { const it = omniItems[omniIndex]; closeOmnibox(); locInput.blur(); it.action(); }
+        else if (raw) { closeOmnibox(); locInput.blur(); api.navigate(raw); }
+      }
+    });
+
+    document.querySelectorAll('[data-win]').forEach((b) => {
+      b.addEventListener('click', () => {
+        if (b.dataset.win === 'minimize') api.minimize();
+        else if (b.dataset.win === 'maximize') api.maximize();
+        else api.closeWindow();
+      });
+    });
+
+    $('find-input').addEventListener('input', (e) => runFind(e.target.value, 0));
+    $('find-input').addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); runFind(e.target.value, e.shiftKey ? -1 : 1); } else if (e.key === 'Escape') { e.preventDefault(); closeFind(); } });
+    $('btn-find-prev').addEventListener('click', () => runFind($('find-input').value, -1));
+    $('btn-find-next').addEventListener('click', () => runFind($('find-input').value, 1));
+    $('btn-find-close').addEventListener('click', closeFind);
+    $('modal-backdrop').addEventListener('click', (e) => { if (e.target === $('modal-backdrop')) closeModal(); });
+
+    const isSidebarHiddenState = () => root.dataset.sidebarHidden === 'true';
+    const isSidebarHoverLocked = () => Boolean(
+      tabDrag || (zenSideContextOpen && (!$('tab-menu').hidden || !$('tab-submenu').hidden)) || !$('group-editor-bubble').hidden
+    );
+    const openHoverSidebar = () => {
+      if (!isSidebarHiddenState()) return;
+      if (Date.now() < verticalHoverBlockUntil) return;
+      clearTimeout(verticalFloatTimer); verticalFloatTimer = null;
+      if (!root.classList.contains('is-vtab-floating')) {
+        root.classList.add('is-vtab-floating');
+      }
+      clearTimeout(zenHoverTimer);
+      zenHoverTimer = setTimeout(() => {
+        zenHoverTimer = null;
+        if (isSidebarHiddenState()) root.classList.add('is-vertical-hover-expanded');
+      }, 25);
+    };
+    const closeHoverSidebar = (delayMs = 120) => {
+      if (isSidebarHoverLocked()) return;
+      clearTimeout(zenHoverTimer);
+      zenHoverTimer = setTimeout(() => {
+        zenHoverTimer = null;
+        if (isSidebarHoverLocked()) return;
+        root.classList.remove('is-vertical-hover-expanded');
+      }, delayMs);
+    };
+    const evaluateSidebarHover = (x, y) => {
+      if (!isSidebarHiddenState()) return;
+      if (Date.now() < verticalHoverBlockUntil) return;
+      const p = getAppearance();
+      const mainEl = $('main-area');
+      const mainRect = mainEl ? mainEl.getBoundingClientRect() : null;
+      const topEl = $('top-container');
+      const topOpen = p.zen && !p.zenTopPinned && root.classList.contains('is-zen-top-open');
+      const topBottom = topOpen && topEl ? topEl.getBoundingClientRect().bottom + 8 : 0;
+      const minY = Math.max(mainRect ? mainRect.top : 0, topBottom);
+      const inMainY = Boolean(mainRect && y >= minY && y <= mainRect.bottom);
+      const w = window.innerWidth;
+      const rightSide = p.verticalSide === 'right';
+      const inEdge = inMainY && (rightSide ? (x >= w - 10 && x <= w) : (x >= 0 && x <= 10));
+      const isOpen = root.classList.contains('is-vertical-hover-expanded');
+      const sideW = vSidebar.offsetWidth || 200;
+      const panelReach = sideW + 22;
+      const inPanel = isOpen && inMainY && (rightSide ? (x >= w - panelReach) : (x <= panelReach));
+      if (inEdge || inPanel || isSidebarHoverLocked()) {
+        if (!isOpen) openHoverSidebar();
+        else if (zenHoverTimer) { clearTimeout(zenHoverTimer); zenHoverTimer = null; }
+      } else if (isOpen) {
+        const dist = rightSide ? ((w - sideW - 10) - x) : (x - (sideW + 10));
+        closeHoverSidebar(dist > 40 ? 40 : 120);
+      }
+    };
+
+    // Zen top edge trigger + window-wide geometric cursor evaluator + unified hidden tab bar edge hover-reveal
+    $('zen-top-trigger').addEventListener('mouseenter', (e) => { zenLastCursor = { x: e.clientX, y: Math.min(2, e.clientY) }; openZenTop(); });
+    $('zen-side-trigger').addEventListener('mouseenter', () => openHoverSidebar());
+    $('vtab-edge-trigger').addEventListener('mouseenter', () => openHoverSidebar());
+    document.addEventListener('mousemove', (e) => {
+      zenLastCursor = { x: e.clientX, y: e.clientY };
+      evaluateZenCursor(e.clientX, e.clientY);
+      evaluateSidebarHover(e.clientX, e.clientY);
+    }, { passive: true });
+    document.addEventListener('mouseleave', () => {
+      if (isSidebarHiddenState()) {
+        closeHoverSidebar(160);
+      }
+      const p = getAppearance();
+      if (!p.zen) return;
+      clearTimeout(zenWindowTimer);
+      zenWindowTimer = setTimeout(() => {
+        zenWindowTimer = null;
+        closeZenTop(0, true);
+      }, ZEN_CURSOR_EXIT_MS);
+    });
+
+    vSidebar.addEventListener('transitionend', (e) => {
+      if (e.target === vSidebar && (e.propertyName === 'left' || e.propertyName === 'right' || e.propertyName === 'width')) {
+        if (root.dataset.sidebarHidden === 'true' && !root.classList.contains('is-vertical-hover-expanded') && !root.classList.contains('is-vtab-floating')) {
+          clearTimeout(verticalFloatTimer); verticalFloatTimer = null;
+          root.classList.add('is-vtab-resizing', 'is-vtab-floating');
+          void vSidebar.offsetWidth;
+          root.classList.remove('is-vtab-resizing');
+        }
+        reportElectronViewport();
+      }
+    });
+
+    document.addEventListener('click', (e) => {
+      if (!e.target.closest('.h-menu') && !e.target.closest('.h-bubble') && !e.target.closest('#btn-app-menu') && !e.target.closest('#btn-profile') && !e.target.closest('#btn-page-info') && !e.target.closest('#btn-bookmark-star') && !e.target.closest('#btn-extensions') && !e.target.closest('#btn-ublock') && !e.target.closest('#btn-tab-search') && !e.target.closest('#btn-split-view') && !e.target.closest('#btn-downloads') && !e.target.closest('#btn-media')) {
+        closePopups();
+      }
+      if (!e.target.closest('#location-slot')) {
+        closeOmnibox();
+      }
+    });
+    document.addEventListener('mousedown', (e) => {
+      if (!e.target.closest('#location-slot')) {
+        if (!$('omnibox-popup').hidden) closeOmnibox();
+        if ($('location-bar').classList.contains('is-focused')) {
+          $('location-bar').classList.remove('is-focused');
+          if (document.activeElement === locInput) locInput.blur();
+          renderLocationBar();
+        }
+      }
+    });
+
+    document.addEventListener('keydown', (e) => {
+      const mod = e.ctrlKey || e.metaKey;
+      const k = e.key.toLowerCase();
+      if (k === 'escape') {
+        if (tabDrag) { finishVerticalDrag({ type: 'cancel' }); return; }
+        if (!$('modal-backdrop').hidden) { closeModal(); return; }
+        closePopups();
+        if (!$('find-bar').hidden) closeFind();
+        return;
+      }
+      if (!$('modal-backdrop').hidden) return;
+      if (e.shiftKey && e.key === 'Escape') { e.preventDefault(); openModal('task-manager'); }
+      else if (e.key === 'F5' || (mod && k === 'r')) { e.preventDefault(); api.reload(); }
+      else if (e.key === 'F11') { e.preventDefault(); runMenuCmd('fullscreen'); }
+      else if (e.altKey && e.key === 'ArrowLeft') { e.preventDefault(); api.goBack(); }
+      else if (e.altKey && e.key === 'ArrowRight') { e.preventDefault(); api.goForward(); }
+      else if ((mod && k === 'l') || (e.altKey && k === 'd')) { e.preventDefault(); openZenTop(); locInput.focus(); }
+      else if (mod && !e.shiftKey && k === 't') { e.preventDefault(); api.createTab('helium://newtab'); }
+      else if (mod && e.shiftKey && k === 't') { e.preventDefault(); api.restoreRecentlyClosed(); }
+      else if (mod && !e.shiftKey && k === 'n') { e.preventDefault(); api.openNewWindow?.({ incognito: false }); }
+      else if (mod && e.shiftKey && k === 'n') { e.preventDefault(); api.openNewWindow?.({ incognito: true }); }
+      else if (mod && e.shiftKey && k === 'delete') { e.preventDefault(); openModal('delete-data'); }
+      else if (mod && e.shiftKey && k === 'i') { e.preventDefault(); toggleDevTools(); }
+      else if (mod && e.shiftKey && k === 'c' && appState?.settings?.behavior?.copyPageUrlShortcut !== false) { e.preventDefault(); runMenuCmd('copy-url'); }
+      else if (mod && k === 'p') { e.preventDefault(); window.print(); }
+      else if (mod && (k === '=' || k === '+')) { e.preventDefault(); api.zoom('in'); }
+      else if (mod && k === '-') { e.preventDefault(); api.zoom('out'); }
+      else if (mod && k === '0') { e.preventDefault(); api.zoom('reset'); }
+      else if (mod && k === 'w') { e.preventDefault(); const t = getActiveTab(); if (t) api.closeTab(t.id); }
+      else if (mod && k === 'f') { e.preventDefault(); openFind(); }
+      else if (mod && k === 'd') { e.preventDefault(); openBookmarkBubble(); }
+      else if (mod && k === 'h') { e.preventDefault(); api.navigate('helium://history'); }
+      else if (mod && k === 'j') { e.preventDefault(); api.navigate('helium://downloads'); }
+      else if (mod && e.shiftKey && k === 'o') { e.preventDefault(); api.navigate('helium://bookmarks'); }
+      else if (mod && e.shiftKey && k === 'b') { e.preventDefault(); api.updateSetting('appearance', 'bookmarksBar', !getAppearance().bookmarksBar); }
+      else if (mod && !e.shiftKey && k === 's') {
+        e.preventDefault();
+        if (appState?.settings?.behavior?.verticalCollapseShortcut !== false) {
+          toggleSidebarMode();
+        } else {
+          saveActivePageAsHtml();
+        }
+      }
+      else if (mod && e.shiftKey && k === 'a') { e.preventDefault(); openBubble('tab-search-bubble', $('btn-tab-search'), renderTabSearchBubble); updateZenRevealLocks(); }
+      else if (e.altKey && e.shiftKey && k === 'z') { e.preventDefault(); api.updateSetting('appearance', 'zen', !getAppearance().zen); }
+      else if (mod && e.shiftKey && k === 'l') {
+        e.preventDefault();
+        if (getAppearance().zen) api.updateSetting('appearance', 'zenTopPinned', !getAppearance().zenTopPinned);
+      }
+      else if (e.altKey && e.shiftKey && k === 'l') {
+        e.preventDefault();
+        api.updateSetting('appearance', 'verticalSide', getAppearance().verticalSide === 'right' ? 'left' : 'right');
+      } else if (keyIsDigit(k) && mod && appState && appState.tabs.length) {
+        e.preventDefault();
+        const idx = k === '9' ? appState.tabs.length - 1 : Number(k) - 1;
+        api.activateTab(appState.tabs[Math.min(idx, appState.tabs.length - 1)].id);
+      }
+    });
+
+    $('tabstrip-scroll').addEventListener('scroll', hideTabHoverCard, { passive: true });
+    $('compact-tabstrip-scroll').addEventListener('scroll', hideTabHoverCard, { passive: true });
+    vSidebar.addEventListener('scroll', hideTabHoverCard, { passive: true });
+    $('viewport').addEventListener('scroll', scheduleAmbientGlowFromScroll, { passive: true });
+    $('viewport-secondary').addEventListener('scroll', scheduleAmbientGlowFromScroll, { passive: true });
+    document.addEventListener('visibilitychange', () => syncAtmosphereExperience());
+    window.addEventListener('resize', () => { updateZenSideTopVar(); updateLocationBarGeometry(); syncAtmosphereExperience(); reportElectronViewport(); });
+    if (api.onState) api.onState(render);
+    if (api.onFocusAddress) api.onFocusAddress(() => { openZenTop(); locInput.focus(); });
+    if (api.onFindShortcut) api.onFindShortcut(openFind);
+    if (api.onBookmarkBarShortcut) api.onBookmarkBarShortcut(() => api.updateSetting('appearance', 'bookmarksBar', !getAppearance().bookmarksBar));
+    if (api.onToast) api.onToast(showToast);
+    if (api.onBookmarkShortcut) api.onBookmarkShortcut(() => openBookmarkBubble());
+    if (api.onFileShortcut) api.onFileShortcut((cmd) => { if (cmd === 'save-page') api.savePage?.(); });
+    if (api.onShortcut) api.onShortcut((cmd) => {
+      const p = getAppearance();
+      if (cmd === 'toggle-sidebar') toggleSidebarMode();
+      else if (cmd === 'toggle-zen') api.updateSetting('appearance', 'zen', !p.zen);
+      else if (cmd === 'zen-pin-top' && p.zen) api.updateSetting('appearance', 'zenTopPinned', !p.zenTopPinned);
+      else if (cmd === 'flip-sidebar') api.updateSetting('appearance', 'verticalSide', p.verticalSide === 'right' ? 'left' : 'right');
+      else if (cmd === 'tab-search') openBubble('tab-search-bubble', $('btn-tab-search'), renderTabSearchBubble);
+      else if (cmd === 'copy-url') runMenuCmd('copy-url');
+    });
+    if (api.onOverlayMirrorEvent) api.onOverlayMirrorEvent((ev) => {
+      if (!ev || !ev.ovId) return;
+      const el = document.querySelector(`[data-ov-id="${CSS.escape(ev.ovId)}"]`);
+      if (!el) return;
+      if (ev.type === 'input' || ev.type === 'change') {
+        if ('checked' in el && (el.type === 'checkbox' || el.type === 'radio') && ev.checked !== undefined) el.checked = Boolean(ev.checked);
+        else if ('value' in el && ev.value !== undefined) el.value = ev.value;
+        el.dispatchEvent(new Event(ev.type, { bubbles: true }));
+      } else if (ev.type === 'mouseenter') {
+        el.dispatchEvent(new MouseEvent('mouseenter', { bubbles: false }));
+      } else if (ev.type === 'mousedown') {
+        el.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
+      } else if (ev.type === 'click') {
+        el.click();
+      }
+      scheduleOverlayMirror();
+    });
+    if (api.onOverlayMirrorDismiss) api.onOverlayMirrorDismiss(() => {
+      overlayMirrorActive = false;
+      closePopups();
+      closeOmnibox();
+      closeModal();
+    });
+  }
+
+  function keyIsDigit(k) { return k >= '1' && k <= '9'; }
+
+  bindEvents();
+  api.getState().then(render);
 })();

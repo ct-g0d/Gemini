@@ -6,154 +6,93 @@ const { WindowController } = require('./window-controller.js');
 const { OverlayController } = require('./overlay-controller.js');
 const { isHttpUrl, isFileUrl } = require('./navigation.js');
 
-const TAB_SLEEP_SWEEP_MS = 30_000;
-
 class AppController {
   constructor(opts = {}) {
-    if (!opts.store || !opts.sessionManager || typeof opts.createBrowserWindow !== 'function' || typeof opts.createRemoteView !== 'function') {
-      throw new Error('AppController dependencies are incomplete');
-    }
-    this.app = opts.app;
-    this.store = opts.store;
-    this.sessionManager = opts.sessionManager;
-    this.createBrowserWindow = opts.createBrowserWindow;
-    this.createRemoteView = opts.createRemoteView;
-    this.createOverlayView = opts.createOverlayView || null;
-    this.overlayUrl = opts.overlayUrl || null;
-    this.normalizeUrl = opts.normalizeUrl;
-    this.downloadManagers = opts.downloadManagers || {};
-    this.popupManager = opts.popupManager || null;
-    this.certificateManager = null;
-    this.screenModule = opts.screenModule || null;
-    this.runtimeProvider = opts.runtimeProvider || null;
-    this.idFactory = opts.idFactory || (() => crypto.randomUUID());
-    this.windows = new Map();
-    this.pendingStateControllers = new Set();
-    this.stateNotificationHandle = null;
-    this.recentlyClosedWindows = [];
-    this.quitting = false;
-    this.sessionSavedForQuit = false;
-    this.sessionSaveTimer = null;
-    this.stealthEnabled = Boolean(opts.stealthEnabled);
-    this.stealthCoverUrl = opts.stealthCoverUrl;
-    this.trayEnabled = Boolean(opts.trayEnabled);
-    this.onTrayHide = typeof opts.onTrayHide === 'function' ? opts.onTrayHide : null;
-    this.isDarkTheme = typeof opts.isDarkTheme === 'function' ? opts.isDarkTheme : () => false;
-
-    this.historyMaintenanceTimer = setInterval(() => {
-      if (this.store.pruneHistory?.()) this.emitModeState('normal');
-    }, 3600_000);
+    if (!opts.store || !opts.sessionManager || typeof opts.createBrowserWindow !== 'function' || typeof opts.createRemoteView !== 'function') throw new Error('AppController dependencies are incomplete');
+    Object.assign(this, {
+      app: opts.app, store: opts.store, sessionManager: opts.sessionManager, createBrowserWindow: opts.createBrowserWindow,
+      createRemoteView: opts.createRemoteView, createOverlayView: opts.createOverlayView || null, overlayUrl: opts.overlayUrl || null,
+      normalizeUrl: opts.normalizeUrl, downloadManagers: opts.downloadManagers || {}, popupManager: opts.popupManager || null,
+      certificateManager: null, screenModule: opts.screenModule || null, runtimeProvider: opts.runtimeProvider || null,
+      idFactory: opts.idFactory || (() => crypto.randomUUID()), windows: new Map(), pendingStateControllers: new Set(),
+      stateNotificationHandle: null, recentlyClosedWindows: [], quitting: false, sessionSavedForQuit: false, sessionSaveTimer: null,
+      stealthEnabled: Boolean(opts.stealthEnabled), stealthCoverUrl: opts.stealthCoverUrl, trayEnabled: Boolean(opts.trayEnabled),
+      onTrayHide: typeof opts.onTrayHide === 'function' ? opts.onTrayHide : null, isDarkTheme: typeof opts.isDarkTheme === 'function' ? opts.isDarkTheme : () => false,
+    });
+    this.historyMaintenanceTimer = setInterval(() => { if (this.store.pruneHistory?.()) this.emitModeState('normal'); }, 3600_000);
     this.historyMaintenanceTimer.unref?.();
-
-    this.tabSleepTimer = setInterval(() => this.sweepIdleTabs(), TAB_SLEEP_SWEEP_MS);
+    this.tabSleepTimer = setInterval(() => this.sweepIdleTabs(), 30_000);
     this.tabSleepTimer.unref?.();
   }
 
   get normalWindows() { return [...this.windows.values()].filter((w) => w.mode === 'normal'); }
   get privateWindows() { return [...this.windows.values()].filter((w) => w.mode === 'private'); }
 
-  handleTabStateSaved(controller, tab, snapshot) {
-    if (!controller.privateMode) {
-      if (tab === null && snapshot === null) this.saveSession({ force: true });
-      else this.scheduleSessionSave();
-    }
-  }
-
-  scheduleSessionSave(delayMs = 1500) {
+  handleTabStateSaved(c, tab, snap) { if (!c.privateMode) { if (tab === null && snap === null) this.saveSession({ force: true }); else this.scheduleSessionSave(); } }
+  scheduleSessionSave(ms = 1500) {
     if (this.sessionSavedForQuit || typeof this.store?.setSessionRestore !== 'function' || this.sessionSaveTimer) return;
-    this.sessionSaveTimer = setTimeout(() => { this.sessionSaveTimer = null; this.saveSession(); }, Math.max(0, delayMs));
+    this.sessionSaveTimer = setTimeout(() => { this.sessionSaveTimer = null; this.saveSession(); }, Math.max(0, ms));
     this.sessionSaveTimer.unref?.();
   }
-
   saveSession({ force = false } = {}) {
     if (this.sessionSaveTimer) { clearTimeout(this.sessionSaveTimer); this.sessionSaveTimer = null; }
     if (typeof this.store?.setSessionRestore !== 'function' || (this.sessionSavedForQuit && !force)) return null;
     const windows = [];
-    for (const c of this.windows.values()) {
-      if (c.mode !== 'normal' || c.privateMode || c.closed) continue;
-      const snap = c.tabs?.getRestoreSnapshot?.();
-      if (snap?.tabs?.length) windows.push(snap);
-    }
-    if (!windows.length && (this.quitting || force)) return null;
-    return this.store.setSessionRestore({ windows });
+    for (const c of this.windows.values()) { if (c.mode === 'normal' && !c.privateMode && !c.closed) { const s = c.tabs?.getRestoreSnapshot?.(); if (s?.tabs?.length) windows.push(s); } }
+    return (!windows.length && (this.quitting || force)) ? null : this.store.setSessionRestore({ windows });
   }
-
   sweepIdleTabs() {
     for (const c of this.windows.values()) {
       if (c.closed) continue;
       c.checkWatchdog?.();
-      const activeDlTabs = new Set((c.downloads?.getActiveRecords?.(c.privateMode) || []).map((r) => r.sourceTabId).filter(Boolean));
-      for (const tab of c.tabs?.tabs?.values?.() || []) {
-        Promise.resolve(c.tabs.sleepTab(tab, activeDlTabs)).catch(() => {});
-      }
+      const activeDl = new Set((c.downloads?.getActiveRecords?.(c.privateMode) || []).map((r) => r.sourceTabId).filter(Boolean));
+      for (const tab of c.tabs?.tabs?.values?.() || []) Promise.resolve(c.tabs.sleepTab(tab, activeDl)).catch(() => {});
     }
   }
 
   createWindow({ mode = 'normal', ensureInitialTab = true } = {}) {
     const privateMode = mode === 'private';
     const targetSession = privateMode ? this.sessionManager.acquirePrivateSession() : this.sessionManager.getNormalSession();
-    const windowId = this.idFactory();
-    const browserWindow = this.createBrowserWindow({ mode, privateMode });
+    const windowId = this.idFactory(), bw = this.createBrowserWindow({ mode, privateMode });
     const sessionPartition = privateMode ? this.sessionManager.privatePartition : this.sessionManager.normalPartition;
     const settings = this.store.getSettingsRaw?.() || this.store.getSettings?.() || {};
 
     let controller = null;
     const overlayController = new OverlayController({
-      ownerId: windowId,
-      container: browserWindow.contentView,
-      createView: this.createOverlayView ? (o) => this.createOverlayView({ ...o, browserWindow }) : null,
+      ownerId: windowId, container: bw.contentView,
+      createView: this.createOverlayView ? (o) => this.createOverlayView({ ...o, browserWindow: bw }) : null,
       overlayUrl: this.overlayUrl,
-      getViewport: () => { const [w, h] = browserWindow.getContentSize?.() || [1280, 800]; return { width: w, height: h }; },
+      getViewport: () => { const [w, h] = bw.getContentSize?.() || [1280, 800]; return { width: w, height: h }; },
       onAction: (req) => this.handleOverlayAction(controller, req),
-      onDismiss: (state) => {
-        if (state?.surfaceType === 'permission') controller?.permissionManager?.respond?.(state.payload?.id, 'block', controller.id);
-        if (state?.surfaceType === 'sheet') {
-          const deny = (state.payload?.options || []).find((o) => o?.action === 'cert-deny');
-          if (deny?.payload?.id) this.certificateManager?.deny?.(deny.payload.id);
-        }
+      onDismiss: (st) => {
+        if (st?.surfaceType === 'html-mirror') controller?.shellWebContents?.send?.('overlay:mirror-dismiss');
+        if (st?.surfaceType === 'permission') controller?.permissionManager?.respond?.(st.payload?.id, 'block', controller.id);
+        if (st?.surfaceType === 'sheet') { const d = (st.payload?.options || []).find((o) => o?.action === 'cert-deny'); if (d?.payload?.id) this.certificateManager?.deny?.(d.payload.id); }
       },
       getLocale: () => (this.store.getSettingsRaw?.() || {})?.general?.language || 'system',
       onState: () => { if (controller) this.emitState(controller); },
     });
 
     controller = new WindowController({
-      id: windowId,
-      browserWindow,
-      mode,
-      sessionPartition,
-      privateMode,
+      id: windowId, browserWindow: bw, mode, sessionPartition, privateMode, overlayController, screenModule: this.screenModule,
       viewFactory: (o = {}) => this.createRemoteView({ session: targetSession, sessionPartition, privateMode, stealthCover: Boolean(o?.stealthCover) }),
-      normalizeUrl: this.normalizeUrl,
-      newTabUrl: () => (privateMode ? '' : this.extensions?.newTabUrl() || ''),
-      screenModule: this.screenModule,
-      overlayController,
+      normalizeUrl: this.normalizeUrl, newTabUrl: () => (privateMode ? '' : this.extensions?.newTabUrl() || ''),
       onPopup: ({ url }) => { if (isHttpUrl(url)) controller.createTab(url, true); },
       onWindowOpen: (req) => this.handleWindowOpen(controller, req),
-      isTabBusy: (tab, activeDlIds = null) => {
-        const sid = tab?.view?.webContents?.id;
-        if (sid === undefined) return false;
-        if (activeDlIds instanceof Set) return activeDlIds.has(String(sid));
-        return Boolean(controller?.downloads?.getActiveRecords?.(privateMode)?.some((r) => r.sourceTabId === String(sid)));
+      isTabBusy: (tab, dlSet = null) => {
+        const sid = tab?.view?.webContents?.id; if (sid === undefined) return false;
+        return dlSet instanceof Set ? dlSet.has(String(sid)) : Boolean(controller?.downloads?.getActiveRecords?.(privateMode)?.some((r) => r.sourceTabId === String(sid)));
       },
-      onContextMenu: (owner, tab, params, wc) => this.showContextMenu(owner, tab, params, wc),
-      onShortcut: (owner, tab, cmd) => this.handleRemoteShortcut(owner, tab, cmd),
-      onVisit: (tab, meta) => this.recordVisit(controller, tab, meta),
-      onPrivateClose: (owner) => this.requestWindowClose(owner, true),
-      onNormalClose: (owner) => this.requestWindowClose(owner, false),
-      onState: (owner, opts) => this.emitState(owner, opts),
-      onClosed: (owner) => this.removeWindow(owner),
-      onTabStateSaved: (tab, snap) => this.handleTabStateSaved(controller, tab, snap),
-      stateProvider: (owner) => this.stateFor(owner),
-      deferLocalViews: true,
-      stealthEnabled: this.stealthEnabled,
-      startInStealthCover: this.stealthEnabled && !privateMode,
-      stealthCoverUrl: this.stealthCoverUrl,
-      onHideToTray: this.trayEnabled ? (owner, reason) => this.hideWindowToTray(owner, reason) : null,
-      isQuitting: () => Boolean(this.quitting),
-      onStealthWindowOpen: (owner, details, view) => this.handleStealthWindowOpen(owner, details, view),
-      isDarkTheme: this.isDarkTheme,
+      onContextMenu: (o, t, p, wc) => this.showContextMenu(o, t, p, wc),
+      onShortcut: (o, t, cmd) => this.handleRemoteShortcut(o, t, cmd),
+      onVisit: (t, m) => this.recordVisit(controller, t, m),
+      onPrivateClose: (o) => this.requestWindowClose(o, true), onNormalClose: (o) => this.requestWindowClose(o, false),
+      onState: (o, opts) => this.emitState(o, opts), onClosed: (o) => this.removeWindow(o),
+      onTabStateSaved: (t, s) => this.handleTabStateSaved(controller, t, s), stateProvider: (o) => this.stateFor(o),
+      deferLocalViews: true, stealthEnabled: this.stealthEnabled, startInStealthCover: this.stealthEnabled && !privateMode,
+      stealthCoverUrl: this.stealthCoverUrl, onHideToTray: this.trayEnabled ? (o, r) => this.hideWindowToTray(o, r) : null,
+      isQuitting: () => Boolean(this.quitting), onStealthWindowOpen: (o, d, v) => this.handleStealthWindowOpen(o, d, v), isDarkTheme: this.isDarkTheme,
     });
-
     controller.applySettings(settings);
     controller.overlay = overlayController;
     controller.downloads = this.downloadManagers[mode] || (privateMode ? this.sessionManager.privateDownloadManager : null);
@@ -161,238 +100,139 @@ class AppController {
     controller.permissionManager = privateMode ? this.sessionManager.privatePermissionManager : this.sessionManager.normalPermissionManager;
     this.windows.set(windowId, controller);
 
-    browserWindow.on?.('maximize', () => browserWindow.webContents.send?.('window:maximized', true));
-    browserWindow.on?.('unmaximize', () => browserWindow.webContents.send?.('window:maximized', false));
-    browserWindow.webContents.once?.('did-finish-load', () => {
+    bw.on?.('maximize', () => bw.webContents.send?.('window:maximized', true));
+    bw.on?.('unmaximize', () => bw.webContents.send?.('window:maximized', false));
+    bw.webContents.once?.('did-finish-load', () => {
       if (ensureInitialTab && !controller.tabs.getActive()) controller.createTab('', true);
       this.emitState(controller, { immediate: true });
-      // Defer background pre-warm (overlay + spare tab view + stealth cover) until after first paint
-      const warmTimer = setTimeout(() => {
+      const t = setTimeout(() => {
         if (controller.closed) return;
         controller.overlay?.warmUp?.();
         controller.tabs?.warmSpareView?.();
         if (this.stealthEnabled && !privateMode) controller.scheduleStealthPrewarm?.(200);
-      }, 600);
-      warmTimer.unref?.();
+      }, 300);
+      t.unref?.();
     });
-    browserWindow.webContents.on?.('render-process-gone', () => {
-      if (browserWindow.isDestroyed?.()) return;
-      browserWindow.webContents.once?.('did-finish-load', () => this.emitState(controller, { immediate: true }));
-      browserWindow.webContents.reload?.();
-    });
-    browserWindow.loadFile(path.join(__dirname, '../renderer/index.html'));
+    bw.webContents.on?.('render-process-gone', () => { if (!bw.isDestroyed?.()) { bw.webContents.once?.('did-finish-load', () => this.emitState(controller, { immediate: true })); bw.webContents.reload?.(); } });
+    bw.loadFile(path.join(__dirname, '../renderer/index.html'));
     return controller;
   }
 
-  // Compact state payload (caps history to top 40 recent entries for fast IPC; full history via queryHistory)
-  stateFor(controller) {
-    const bookmarksAll = this.store.listBookmarks?.() || [];
-    const bookmarkFolders = bookmarksAll.filter((b) => b.type === 'folder').map((f) => ({
-      id: f.id === 'root-bar' ? 'bar' : f.id === 'root-other' ? 'other' : f.id,
-      rawId: f.id,
-      title: f.title,
-      parentId: f.parentId === 'root-bar' ? 'bar' : f.parentId === 'root-other' ? 'other' : f.parentId,
-      builtIn: f.id === 'root-bar' || f.id === 'root-other',
-    }));
-    const bookmarks = bookmarksAll.filter((b) => b.type === 'bookmark');
-    const history = controller.privateMode ? [] : (this.store.data?.history || []).slice(0, 40);
-    const downloads = controller.downloads?.list?.(controller.privateMode) || (controller.privateMode ? [] : (this.store.data?.downloads || []).slice(0, 40));
-    const extensions = this.extensions?.list?.() || [];
+  stateFor(c) {
+    const sRev = this.store.settingsRevision || 1, hRev = this.store.historyRevision || 1, bRev = this.store.bookmarkRevision || 1;
+    if (this._sRev !== sRev) { this._sRev = sRev; this._sCache = this.store.getSettings?.() || {}; }
+    if (this._hRev !== hRev) { this._hRev = hRev; this._hCache = (this.store.data?.history || []).slice(0, 30); }
+    if (this._bRev !== bRev) {
+      this._bRev = bRev;
+      const bmAll = this.store.listBookmarks?.() || [];
+      this._bfCache = bmAll.filter((b) => b.type === 'folder').map((f) => ({ id: f.id === 'root-bar' ? 'bar' : f.id === 'root-other' ? 'other' : f.id, rawId: f.id, title: f.title, parentId: f.parentId === 'root-bar' ? 'bar' : f.parentId === 'root-other' ? 'other' : f.parentId, builtIn: f.id === 'root-bar' || f.id === 'root-other' }));
+      this._bmCache = bmAll.filter((b) => b.type === 'bookmark');
+    }
     return {
-      settings: this.store.getSettingsRaw?.() || this.store.getSettings?.() || {},
-      bookmarks,
-      bookmarkFolders,
-      favorites: bookmarks,
-      bookmarkRevision: this.store.bookmarkRevision || 1,
-      history,
-      downloads,
-      extensions,
+      settings: this._sCache, settingsRevision: sRev, historyRevision: hRev, bookmarkRevision: bRev,
+      bookmarks: this._bmCache, bookmarkFolders: this._bfCache,
+      history: c.privateMode ? (this._emptyArr ||= []) : this._hCache,
+      downloads: c.downloads?.list?.(c.privateMode) || (c.privateMode ? (this._emptyArr ||= []) : (this.store.data?.downloads || []).slice(0, 30)),
+      extensions: this.extensions?.list?.() || [],
       ntpTiles: this.store.data?.ntpTiles || [],
       ublockEnabled: this.store.data?.ublockEnabled !== false,
       ublockBlockedTotal: this.store.data?.ublockBlockedTotal || 0,
       developerMode: Boolean(this.store.data?.developerMode),
-      recentlyClosedWindows: controller.privateMode ? [] : this.recentlyClosedWindows.slice(0, 5),
+      recentlyClosedWindows: c.privateMode ? (this._emptyArr ||= []) : this.recentlyClosedWindows.slice(0, 5),
       runtime: this.runtimeProvider?.() || null,
     };
   }
 
-  recordVisit(controller, tab, meta = {}) {
-    if (!controller || controller.privateMode) return null;
-    return this.store.recordVisit?.({ url: meta.url || tab?.url, title: meta.title || tab?.title, privateMode: false, ...meta });
-  }
+  recordVisit(c, tab, meta = {}) { return (!c || c.privateMode) ? null : this.store.recordVisit?.({ url: meta.url || tab?.url, title: meta.title || tab?.title, privateMode: false, ...meta }); }
 
-  showContextMenu(owner, tab, params = {}, wc = null) {
-    if (!owner || owner.closed) return;
+  showContextMenu(o, tab, params = {}, wc = null) {
+    if (!o || o.closed) return;
     const items = [];
-    if (params.linkURL && isHttpUrl(params.linkURL)) {
-      items.push(
-        { label: 'Open link in new tab', action: 'open-link-tab', payload: { url: params.linkURL }, icon: 'tab' },
-        { label: 'Copy link address', action: 'copy-text', payload: { text: params.linkURL }, icon: 'link' },
-        { type: 'separator' },
-      );
-    }
-    if (params.selectionText) {
-      items.push({ label: 'Copy', action: 'copy-text', payload: { text: params.selectionText }, icon: 'copy' }, { type: 'separator' });
-    }
-    items.push(
-      { label: 'Back', action: 'back', enabled: Boolean(tab?.canGoBack), icon: 'back' },
-      { label: 'Forward', action: 'forward', enabled: Boolean(tab?.canGoForward), icon: 'forward' },
-      { label: 'Reload', action: 'reload', icon: 'reload' },
-      { type: 'separator' },
-      { label: 'Save as…', action: 'save-page', icon: 'save' },
-      { label: 'Print…', action: 'print', icon: 'print' },
-      { type: 'separator' },
-      { label: 'Inspect', action: 'devtools', icon: 'code' },
-    );
-    const vp = owner.viewport || { x: 0, y: 0 };
-    const anchor = { x: Math.round((params.x || 0) + vp.x), y: Math.round((params.y || 0) + vp.y), width: 1, height: 1 };
-    owner.overlay?.show?.({ surfaceType: 'menu', payload: { contextMenu: true, items, anchor, panelWidth: 220, panelHeight: items.length * 30 + 16 }, bounds: anchor, invokingWebContents: wc });
+    if (params.linkURL && isHttpUrl(params.linkURL)) items.push({ label: 'Open link in new tab', action: 'open-link-tab', payload: { url: params.linkURL } }, { label: 'Copy link address', action: 'copy-text', payload: { text: params.linkURL } }, { type: 'separator' });
+    if (params.selectionText) items.push({ label: 'Copy', action: 'copy-text', payload: { text: params.selectionText } }, { type: 'separator' });
+    items.push({ label: 'Back', action: 'back', enabled: Boolean(tab?.canGoBack) }, { label: 'Forward', action: 'forward', enabled: Boolean(tab?.canGoForward) }, { label: 'Reload', action: 'reload' }, { type: 'separator' }, { label: 'Save as…', action: 'save-page' }, { label: 'Print…', action: 'print' }, { type: 'separator' }, { label: 'Inspect', action: 'devtools' });
+    const vp = o.viewport || { x: 0, y: 0 }, anchor = { x: Math.round((params.x || 0) + vp.x), y: Math.round((params.y || 0) + vp.y), width: 1, height: 1 };
+    o.overlay?.show?.({ surfaceType: 'menu', payload: { contextMenu: true, items, anchor, settings: this.store.getSettingsRaw?.() }, bounds: anchor, invokingWebContents: wc });
   }
 
-  handleRemoteShortcut(owner, tab, command) {
-    if (!owner || owner.closed) return false;
-    const t = owner.tabs;
+  handleRemoteShortcut(o, tab, cmd) {
+    if (!o || o.closed) return false;
+    const t = o.tabs, send = (c) => o.shellWebContents?.send?.('shell:shortcut', c);
     const map = {
-      'new-tab': () => owner.createTab('', true),
-      'close-tab': () => tab && owner.closeTab(tab.id),
-      'restore-tab': () => owner.restoreRecentlyClosed(),
-      'new-window': () => this.createWindow({ mode: 'normal' }),
-      'new-private-window': () => this.createWindow({ mode: 'private' }),
-      'close-window': () => owner.close(),
-      'focus-address': () => owner.focusAddress(),
-      reload: () => t.reload(false),
-      'hard-reload': () => t.reload(true),
-      back: () => t.goBack(),
-      forward: () => t.goForward(),
-      print: () => t.print(),
-      devtools: () => t.openDevTools(),
-      fullscreen: () => owner.toggleFullscreen(),
-      bookmark: () => owner.shellWebContents?.send?.('tabs:bookmark-shortcut'),
-      'bookmark-bar': () => owner.shellWebContents?.send?.('tabs:bookmark-bar-shortcut'),
-      history: () => owner.showPage('history'),
-      downloads: () => owner.showPage('downloads'),
-      bookmarks: () => owner.showPage('favorites'),
-      settings: () => owner.showPage('settings'),
-      'previous-tab': () => this.stepTab(owner, -1),
-      'next-tab': () => this.stepTab(owner, 1),
-      'toggle-sidebar': () => owner.shellWebContents?.send?.('shell:shortcut', 'toggle-sidebar'),
-      'toggle-zen': () => owner.shellWebContents?.send?.('shell:shortcut', 'toggle-zen'),
-      'zen-pin-top': () => owner.shellWebContents?.send?.('shell:shortcut', 'zen-pin-top'),
-      'flip-sidebar': () => owner.shellWebContents?.send?.('shell:shortcut', 'flip-sidebar'),
-      'tab-search': () => owner.shellWebContents?.send?.('shell:shortcut', 'tab-search'),
-      'copy-url': () => owner.shellWebContents?.send?.('shell:shortcut', 'copy-url'),
+      'new-tab': () => o.createTab('', true), 'close-tab': () => tab && o.closeTab(tab.id), 'restore-tab': () => o.restoreRecentlyClosed(),
+      'new-window': () => this.createWindow({ mode: 'normal' }), 'new-private-window': () => this.createWindow({ mode: 'private' }),
+      'close-window': () => o.close(), 'focus-address': () => o.focusAddress(), reload: () => t.reload(false), 'hard-reload': () => t.reload(true),
+      back: () => t.goBack(), forward: () => t.goForward(), print: () => t.print(), devtools: () => t.openDevTools(), fullscreen: () => o.toggleFullscreen(),
+      bookmark: () => o.shellWebContents?.send?.('tabs:bookmark-shortcut'), 'bookmark-bar': () => o.shellWebContents?.send?.('tabs:bookmark-bar-shortcut'),
+      history: () => o.showPage('history'), downloads: () => o.showPage('downloads'), bookmarks: () => o.showPage('favorites'), settings: () => o.showPage('settings'),
+      'previous-tab': () => this.stepTab(o, -1), 'next-tab': () => this.stepTab(o, 1),
+      'toggle-sidebar': () => send('toggle-sidebar'), 'toggle-zen': () => send('toggle-zen'), 'zen-pin-top': () => send('zen-pin-top'),
+      'flip-sidebar': () => send('flip-sidebar'), 'tab-search': () => send('tab-search'), 'copy-url': () => send('copy-url'),
     };
-    if (map[command]) { map[command](); return true; }
-    if (command?.startsWith('tab-')) {
-      const idx = Number(command.slice(4));
-      const ids = [...t.tabs.keys()];
-      if (ids.length) t.activateTab(idx === 9 ? ids.at(-1) : ids[Math.min(idx - 1, ids.length - 1)]);
-      return true;
-    }
+    if (map[cmd]) { map[cmd](); return true; }
+    if (cmd?.startsWith('tab-')) { const ids = [...t.tabs.keys()], idx = Number(cmd.slice(4)); if (ids.length) t.activateTab(idx === 9 ? ids.at(-1) : ids[Math.min(idx - 1, ids.length - 1)]); return true; }
     return false;
   }
+  stepTab(o, d) { const ids = [...o.tabs.tabs.keys()]; if (ids.length > 1) o.activateTab(ids[(ids.indexOf(o.tabs.activeTabId) + d + ids.length) % ids.length]); }
 
-  stepTab(owner, delta) {
-    const ids = [...owner.tabs.tabs.keys()];
-    if (ids.length < 2) return;
-    const i = ids.indexOf(owner.tabs.activeTabId);
-    owner.activateTab(ids[(i + delta + ids.length) % ids.length]);
-  }
-
-  handleOverlayAction(controller, { action, payload = {} } = {}) {
-    if (!controller || controller.closed) return false;
-    const actions = {
-      dismiss: () => controller.overlay?.dismiss?.(),
-      'open-link-tab': () => isHttpUrl(payload.url) && controller.createTab(payload.url, true),
+  handleOverlayAction(c, { action, payload = {} } = {}) {
+    if (!c || c.closed) return false;
+    const map = {
+      dismiss: () => c.overlay?.dismiss?.(),
+      'mirror-event': () => { c.shellWebContents?.send?.('overlay:mirror-event', payload); return true; },
+      'open-link-tab': () => isHttpUrl(payload.url) && c.createTab(payload.url, true),
       'copy-text': () => { try { require('electron').clipboard.writeText(String(payload.text || '')); } catch {} return true; },
-      back: () => controller.tabs.goBack(),
-      forward: () => controller.tabs.goForward(),
-      reload: () => controller.tabs.reload(),
-      print: () => controller.tabs.print(),
-      devtools: () => controller.tabs.openDevTools(),
-      'save-page': () => controller.shellWebContents?.send?.('files:shortcut', 'save-page'),
-      'cert-allow': () => this.certificateManager?.allow?.(payload.id),
-      'cert-deny': () => this.certificateManager?.deny?.(payload.id),
-      'normal-close-keep': () => { controller.normalClosePending = false; controller.overlay?.dismiss?.(); return true; },
-      'normal-close-cancel': async () => { controller.normalClosePending = false; controller.overlay?.dismiss?.(); await controller.downloads?.cancelAndWait?.(false); return controller.finalizeClose(); },
-      'private-close-keep': () => { controller.privateClosePending = false; controller.overlay?.dismiss?.(); return true; },
-      'private-close-cancel': async () => { controller.privateClosePending = false; controller.overlay?.dismiss?.(); await controller.downloads?.cancelAndWait?.(true); return controller.finalizeClose(); },
+      back: () => c.tabs.goBack(), forward: () => c.tabs.goForward(), reload: () => c.tabs.reload(), print: () => c.tabs.print(), devtools: () => c.tabs.openDevTools(),
+      'save-page': () => c.shellWebContents?.send?.('files:shortcut', 'save-page'),
+      'cert-allow': () => this.certificateManager?.allow?.(payload.id), 'cert-deny': () => this.certificateManager?.deny?.(payload.id),
+      'normal-close-keep': () => { c.normalClosePending = false; c.overlay?.dismiss?.(); return true; },
+      'normal-close-cancel': async () => { c.normalClosePending = false; c.overlay?.dismiss?.(); await c.downloads?.cancelAndWait?.(false); return c.finalizeClose(); },
+      'private-close-keep': () => { c.privateClosePending = false; c.overlay?.dismiss?.(); return true; },
+      'private-close-cancel': async () => { c.privateClosePending = false; c.overlay?.dismiss?.(); await c.downloads?.cancelAndWait?.(true); return c.finalizeClose(); },
     };
-    if (actions[action]) return actions[action]();
-    return false;
+    return map[action] ? map[action]() : false;
   }
 
-  emitModeState(mode) {
-    for (const c of this.windows.values()) if (c.mode === mode && !c.closed) this.emitState(c);
-  }
-
-  emitState(controller, { immediate = false } = {}) {
-    if (!controller || controller.closed || !this.windows.has(controller.id)) return;
-    if (immediate) {
-      this.pendingStateControllers.delete(controller);
-      controller.shellWebContents?.send?.('app:state', controller.getState());
-      return;
-    }
-    this.pendingStateControllers.add(controller);
+  emitModeState(mode) { for (const c of this.windows.values()) if (c.mode === mode && !c.closed) this.emitState(c); }
+  emitState(c, { immediate = false } = {}) {
+    if (!c || c.closed || !this.windows.has(c.id)) return;
+    if (immediate) { this.pendingStateControllers.delete(c); c.shellWebContents?.send?.('app:state', c.getState()); return; }
+    this.pendingStateControllers.add(c);
     if (this.stateNotificationHandle !== null) return;
     this.stateNotificationHandle = setImmediate(() => {
       this.stateNotificationHandle = null;
-      const pending = [...this.pendingStateControllers];
-      this.pendingStateControllers.clear();
-      for (const target of pending) {
-        if (!target.closed && this.windows.has(target.id)) target.shellWebContents?.send?.('app:state', target.getState());
-      }
+      const list = [...this.pendingStateControllers]; this.pendingStateControllers.clear();
+      for (const t of list) if (!t.closed && this.windows.has(t.id)) t.shellWebContents?.send?.('app:state', t.getState());
     });
     this.stateNotificationHandle.unref?.();
   }
 
-  stateForSender(sender) { return this.resolveSender(sender)?.getState() || null; }
-  resolveSender(sender) { for (const c of this.windows.values()) if (c.ownsSender(sender)) return c; return null; }
+  stateForSender(s) { return this.resolveSender(s)?.getState() || null; }
+  resolveSender(s) { for (const c of this.windows.values()) if (c.ownsSender(s)) return c; return null; }
   resolveWebContents(wc) { for (const c of this.windows.values()) if (c.ownsWebContents(wc)) return c; return null; }
   resolveWindow(id) { return this.windows.get(id) || null; }
   getActiveWindow() { for (const c of this.windows.values()) if (!c.closed && c.active) return c; return [...this.windows.values()].find((c) => !c.closed) || null; }
 
-  removeWindow(controller) {
-    if (!this.windows.has(controller.id)) return false;
-    controller.permissionManager?.clearOwner?.(controller.id);
-    this.windows.delete(controller.id);
-    if (!controller.privateMode && controller.closeSnapshot?.tabs?.length) {
-      this.recentlyClosedWindows.unshift({ id: controller.id, windowId: controller.id, ...controller.closeSnapshot });
-      if (this.recentlyClosedWindows.length > 10) this.recentlyClosedWindows.length = 10;
-    }
-    if (controller.privateMode) {
-      controller.privateClosePending = false;
-      this.sessionManager.releasePrivateSession().catch(() => {});
-    }
+  removeWindow(c) {
+    if (!this.windows.has(c.id)) return false;
+    c.permissionManager?.clearOwner?.(c.id); this.windows.delete(c.id);
+    if (!c.privateMode && c.closeSnapshot?.tabs?.length) { this.recentlyClosedWindows.unshift({ id: c.id, windowId: c.id, ...c.closeSnapshot }); if (this.recentlyClosedWindows.length > 10) this.recentlyClosedWindows.length = 10; }
+    if (c.privateMode) { c.privateClosePending = false; this.sessionManager.releasePrivateSession().catch(() => {}); }
     return true;
   }
 
-  requestNormalWindowClose(controller) { return this.requestWindowClose(controller, false); }
-  requestPrivateWindowClose(controller) { return this.requestWindowClose(controller, true); }
-
-  requestWindowClose(controller, isPrivate) {
-    if (!controller || controller.closed || Boolean(controller.privateMode) !== Boolean(isPrivate)) return false;
-    const peers = isPrivate ? this.privateWindows : this.normalWindows;
-    if ((!isPrivate && this.quitting) || peers.length > 1) return controller.finalizeClose();
-    const active = isPrivate ? (controller.downloads?.getActivePrivateRecords?.() || []) : (controller.downloads?.getActiveRecords?.(false) || []);
-    const flag = isPrivate ? 'privateClosePending' : 'normalClosePending';
-    if (!active.length) { controller[flag] = false; return controller.finalizeClose(); }
-    if (controller[flag]) return false;
-    controller[flag] = 'awaiting-choice';
-    const prefix = isPrivate ? 'private' : 'normal';
-    controller.overlay?.show?.({
-      surfaceType: 'sheet',
-      payload: {
-        label: isPrivate ? 'Private Window' : 'Downloads',
-        title: 'Downloads are still active',
-        message: `Keep this window open, or cancel ${active.length} active downloads before closing.`,
-        panelWidth: 420, panelHeight: 220,
-        options: [
-          { label: 'Keep Window Open', action: `${prefix}-close-keep`, payload: { windowId: controller.id } },
-          { label: `Close and Cancel ${active.length} Downloads`, action: `${prefix}-close-cancel`, payload: { windowId: controller.id } },
-        ],
-      },
-    });
+  requestNormalWindowClose(c) { return this.requestWindowClose(c, false); }
+  requestPrivateWindowClose(c) { return this.requestWindowClose(c, true); }
+  requestWindowClose(c, isPriv) {
+    if (!c || c.closed || Boolean(c.privateMode) !== Boolean(isPriv)) return false;
+    if ((!isPriv && this.quitting) || (isPriv ? this.privateWindows : this.normalWindows).length > 1) return c.finalizeClose();
+    const active = isPriv ? (c.downloads?.getActivePrivateRecords?.() || []) : (c.downloads?.getActiveRecords?.(false) || []);
+    const flag = isPriv ? 'privateClosePending' : 'normalClosePending';
+    if (!active.length) { c[flag] = false; return c.finalizeClose(); }
+    if (c[flag]) return false;
+    c[flag] = 'awaiting-choice';
+    const p = isPriv ? 'private' : 'normal';
+    c.overlay?.show?.({ surfaceType: 'sheet', payload: { label: isPriv ? 'Private Window' : 'Downloads', title: 'Downloads are still active', message: `Keep this window open, or cancel ${active.length} active downloads before closing.`, panelWidth: 420, panelHeight: 220, options: [{ label: 'Keep Window Open', action: `${p}-close-keep`, payload: { windowId: c.id } }, { label: `Close and Cancel ${active.length} Downloads`, action: `${p}-close-cancel`, payload: { windowId: c.id } }] } });
     return false;
   }
 
@@ -400,97 +240,41 @@ class AppController {
   setPopupManager(m) { this.popupManager = m || null; return this.popupManager; }
   setCertificateManager(m) { this.certificateManager = m || null; return this.certificateManager; }
 
-  handleWindowOpen(controller, { tab = null, webContents = null, details = {} } = {}) {
-    if (!controller || controller.closed) return { action: 'deny' };
+  handleWindowOpen(c, { tab = null, webContents = null, details = {} } = {}) {
+    if (!c || c.closed) return { action: 'deny' };
     if (this.popupManager?.handleWindowOpen) {
-      try {
-        const res = this.popupManager.handleWindowOpen({
-          owner: controller, tab, webContents, details,
-          openTab: (url, activate = true, opts = {}) => {
-            if (!isHttpUrl(url) && !isFileUrl(url)) return false;
-            controller.createTab(url, activate !== false, opts);
-            return true;
-          },
-        });
-        if (res?.action === 'allow' || res?.action === 'deny') return res;
-      } catch {}
+      try { const r = this.popupManager.handleWindowOpen({ owner: c, tab, webContents, details, openTab: (u, a = true, o = {}) => ((isHttpUrl(u) || isFileUrl(u)) ? (c.createTab(u, a !== false, o), true) : false) }); if (r?.action === 'allow' || r?.action === 'deny') return r; } catch {}
     }
-    if (isHttpUrl(details?.url) || isFileUrl(details?.url)) controller.createTab(details.url, true);
+    if (isHttpUrl(details?.url) || isFileUrl(details?.url)) c.createTab(details.url, true);
+    return { action: 'deny' };
+  }
+  handleStealthWindowOpen(c, details = {}, view = null) {
+    if (!c || c.closed) return { action: 'deny' };
+    if (this.popupManager?.handleWindowOpen) {
+      try { const r = this.popupManager.handleWindowOpen({ owner: c, tab: null, webContents: view?.webContents || null, details, openTab: (u) => (isHttpUrl(u) ? (Promise.resolve(view?.webContents?.loadURL?.(u)).catch(() => {}), true) : false) }); if (r?.action === 'allow' || r?.action === 'deny') return r; } catch {}
+    }
+    if (isHttpUrl(details?.url) && view?.webContents && !view.webContents.isDestroyed?.()) { try { Promise.resolve(view.webContents.loadURL(details.url)).catch(() => {}); } catch {} }
     return { action: 'deny' };
   }
 
-  handleStealthWindowOpen(controller, details = {}, view = null) {
-    if (!controller || controller.closed) return { action: 'deny' };
-    if (this.popupManager?.handleWindowOpen) {
-      try {
-        const res = this.popupManager.handleWindowOpen({
-          owner: controller, tab: null, webContents: view?.webContents || null, details,
-          openTab: (u) => { if (!isHttpUrl(u)) return false; try { Promise.resolve(view?.webContents?.loadURL?.(u)).catch(() => {}); } catch {} return true; },
-        });
-        if (res?.action === 'allow' || res?.action === 'deny') return res;
-      } catch {}
-    }
-    if (isHttpUrl(details?.url) && view?.webContents && !view.webContents.isDestroyed?.()) {
-      try { Promise.resolve(view.webContents.loadURL(details.url)).catch(() => {}); } catch {}
-    }
-    return { action: 'deny' };
-  }
-
-  hideWindowToTray(controller, reason = 'minimize') {
-    if (!controller || controller.closed) return false;
-    try { controller.browserWindow.hide?.(); } catch {}
-    try { this.onTrayHide?.(controller, reason); } catch {}
-    return true;
-  }
-
-  enterStealthCoverAll(reason = 'lock-screen') {
-    let count = 0;
-    for (const c of this.windows.values()) if (!c.closed && c.stealthEnabled && c.enterStealthCover?.(reason)) count += 1;
-    return count;
-  }
-
+  hideWindowToTray(c, r = 'minimize') { if (!c || c.closed) return false; try { c.browserWindow.hide?.(); } catch {} try { this.onTrayHide?.(c, r); } catch {} return true; }
+  enterStealthCoverAll(r = 'lock-screen') { let n = 0; for (const c of this.windows.values()) if (!c.closed && c.stealthEnabled && c.enterStealthCover?.(r)) n++; return n; }
   syncTitleBarOverlays() { for (const c of this.windows.values()) if (!c.closed) c.syncTitleBarOverlay?.(); }
-
-  revealWindow(target, fromTray = false) {
-    const needsReveal = fromTray || Boolean(target.stealthEnabled && (target.hiddenToTray || target.browserWindow.isMinimized?.() || !target.browserWindow.isVisible?.()));
-    target.hiddenToTray = false;
-    if (needsReveal) target.prepareForTrayReveal?.();
-    if (target.browserWindow.isMinimized?.()) target.browserWindow.restore?.();
-    target.browserWindow.show?.();
-    target.browserWindow.focus?.();
-    if (needsReveal) target.revealAfterPaint?.();
-    return target;
+  revealWindow(t, fromTray = false) {
+    const mask = fromTray || Boolean(t.stealthEnabled && (t.hiddenToTray || t.browserWindow.isMinimized?.() || !t.browserWindow.isVisible?.()));
+    t.hiddenToTray = false; if (mask) t.prepareForTrayReveal?.();
+    if (t.browserWindow.isMinimized?.()) t.browserWindow.restore?.();
+    t.browserWindow.show?.(); t.browserWindow.focus?.(); if (mask) t.revealAfterPaint?.(); return t;
   }
-
-  restoreFromTray() {
-    const target = this.normalWindows.find((c) => !c.closed && c.hiddenToTray) || [...this.windows.values()].find((c) => !c.closed && c.hiddenToTray);
-    return target ? this.revealWindow(target, true) : this.activate();
-  }
-
-  activate() {
-    const existing = this.normalWindows.find((c) => !c.closed) || [...this.windows.values()].find((c) => !c.closed);
-    return existing ? this.revealWindow(existing, false) : this.createWindow({ mode: 'normal' });
-  }
-
-  beginQuit() {
-    if (!this.sessionSavedForQuit) {
-      if (this.normalWindows.some((c) => !c.closed)) this.saveSession({ force: true });
-      this.store.markCleanExit?.();
-      this.sessionSavedForQuit = true;
-    }
-    this.quitting = true;
-    this.store.flush();
-  }
-
+  restoreFromTray() { const t = this.normalWindows.find((c) => !c.closed && c.hiddenToTray) || [...this.windows.values()].find((c) => !c.closed && c.hiddenToTray); return t ? this.revealWindow(t, true) : this.activate(); }
+  activate() { const e = this.normalWindows.find((c) => !c.closed) || [...this.windows.values()].find((c) => !c.closed); return e ? this.revealWindow(e, false) : this.createWindow({ mode: 'normal' }); }
+  beginQuit() { if (!this.sessionSavedForQuit) { if (this.normalWindows.some((c) => !c.closed)) this.saveSession({ force: true }); this.store.markCleanExit?.(); this.sessionSavedForQuit = true; } this.quitting = true; this.store.flush(); }
   flush() { this.beginQuit(); }
-
   closeAll() {
     try { this.popupManager?.closeAll?.(); } catch {}
     if (this.stateNotificationHandle) { clearImmediate(this.stateNotificationHandle); this.stateNotificationHandle = null; }
     this.pendingStateControllers.clear();
-    if (this.sessionSaveTimer) { clearTimeout(this.sessionSaveTimer); this.sessionSaveTimer = null; }
-    if (this.historyMaintenanceTimer) { clearInterval(this.historyMaintenanceTimer); this.historyMaintenanceTimer = null; }
-    if (this.tabSleepTimer) { clearInterval(this.tabSleepTimer); this.tabSleepTimer = null; }
+    for (const k of ['sessionSaveTimer', 'historyMaintenanceTimer', 'tabSleepTimer']) { if (this[k]) { clearTimeout(this[k]); clearInterval(this[k]); this[k] = null; } }
     for (const c of [...this.windows.values()]) c.close();
   }
 }

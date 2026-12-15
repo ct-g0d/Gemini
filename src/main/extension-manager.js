@@ -190,7 +190,7 @@ class ExtensionManager {
     win.on('blur', () => win.close());
     win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
     win.webContents.on('will-navigate', (event, url) => { if (!url.startsWith(`chrome-extension://${record.id}/`)) event.preventDefault(); });
-    win.once('ready-to-show', () => require('./window-motion').showWindow(win, this.appController.store.getSettings()));
+    win.once('ready-to-show', () => win.show());
     try { await win.loadURL(`chrome-extension://${record.id}/${relative}`); } catch (error) { win.close(); throw error; }
     return true;
   }
