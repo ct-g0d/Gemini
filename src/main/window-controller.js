@@ -13,8 +13,8 @@ const STEALTH_MASK_OPACITY = 0.005;
 
 function titleBarOverlayOptions({ stealthCover = false, dark = false, active = true } = {}) {
   if (stealthCover) return { color: dark ? '#212121' : '#ffffff', symbolColor: dark ? '#ececec' : '#1f1f1f', height: STEALTH_BAR_HEIGHT };
-  if (dark) return { color: active ? '#111316' : '#16181c', symbolColor: active ? '#efeff0' : '#8e929b', height: BROWSER_TITLEBAR_HEIGHT };
-  return { color: active ? '#eceef1' : '#f1f3f5', symbolColor: active ? '#181a1d' : '#71757d', height: BROWSER_TITLEBAR_HEIGHT };
+  if (dark) return { color: '#00000000', symbolColor: active ? '#efeff0' : '#8e929b', height: BROWSER_TITLEBAR_HEIGHT };
+  return { color: '#00000000', symbolColor: active ? '#181a1d' : '#71757d', height: BROWSER_TITLEBAR_HEIGHT };
 }
 
 function isStealthToggleInput(input = {}) {
@@ -59,6 +59,7 @@ class WindowController {
       normalizeUrl: opts.normalizeUrl, newTabUrl: opts.newTabUrl, onState: () => this.emitState(), onWindowShouldClose: () => this.close(),
       onFocusShell: () => this.focusShell(), onFocusRemote: (t) => this.focusRemote(t),
       onFindShortcut: () => this.shellWebContents?.send?.('tabs:find-shortcut'),
+      onEnsureOverlayOnTop: () => this.overlayController?.ensureOnTop?.(),
       onShortcut: opts.onShortcut ? (t, c) => opts.onShortcut(this, t, c) : null,
       closeWindowWithLastTab: true, recentlyClosedLimit: 25, onVisit: opts.onVisit || (() => {}), onPopup: opts.onPopup || (() => {}),
       onWindowOpen: opts.onWindowOpen || null, isTabBusy: opts.isTabBusy || (() => false),

@@ -139,11 +139,7 @@
         const focusId = ae?.dataset?.ovId || null;
         const selStart = typeof ae?.selectionStart === 'number' ? ae.selectionStart : null;
         const selEnd = typeof ae?.selectionEnd === 'number' ? ae.selectionEnd : null;
-        const b = msg.bounds || { x: 0, y: 0 };
-        const offsetStyle = curBoundsMode === 'panel'
-          ? `position:fixed;left:${-Math.round(b.x || 0)}px;top:${-Math.round(b.y || 0)}px;width:100vw;height:100vh;`
-          : 'position:fixed;inset:0;';
-        ovRoot.innerHTML = `<div class="h-overlay-stage" style="${offsetStyle}">${msg.payload?.html || ''}</div>`;
+        ovRoot.innerHTML = `<div class="h-overlay-stage" style="position:fixed;inset:0;">${msg.payload?.html || ''}</div>`;
         if (focusId) {
           const restored = ovRoot.querySelector(`[data-ov-id="${CSS.escape(focusId)}"]`);
           if (restored) {
@@ -419,8 +415,9 @@
     const el = $('status-toast');
     el.textContent = msg;
     el.hidden = false;
+    scheduleOverlayMirror();
     clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => { el.hidden = true; }, 1800);
+    toastTimer = setTimeout(() => { el.hidden = true; scheduleOverlayMirror(); }, 1800);
   }
 
   function getAppearance() {
@@ -694,6 +691,80 @@
     root.style.setProperty('--h-centered-right', '0px');
   }
 
+  /* ── T3+ Seasonal Holiday Theme Resolver (exact T3 Code t3+ plugin schedule) ─ */
+  const PERMANENT_ATMO_IDS = ['off', 'desk', 'terminal'];
+  const HOLIDAY_ORDER = ['new-year', 'lunar-new-year', 'easter', 'mid-autumn', 'halloween', 'thanksgiving', 'christmas'];
+  const HOLIDAY_SCHEDULES = {
+    'new-year': [{ day: '2027-01-01' }, { day: '2028-01-01' }, { day: '2029-01-01' }],
+    'lunar-new-year': [{ day: '2027-02-06' }, { day: '2028-01-26' }, { day: '2029-02-13' }],
+    easter: [{ day: '2027-03-28' }, { day: '2028-04-16' }, { day: '2029-04-01' }],
+    'mid-autumn': [{ day: '2027-09-15' }, { day: '2028-10-03' }, { day: '2029-09-22' }],
+    halloween: [{ day: '2027-10-31' }, { day: '2028-10-31' }, { day: '2029-10-31' }],
+    thanksgiving: [{ day: '2027-11-25' }, { day: '2028-11-23' }, { day: '2029-11-22' }],
+    christmas: [
+      { day: '2026-12-25', start: '2026-12-01', end: '2026-12-31' },
+      { day: '2027-12-25', start: '2027-12-01', end: '2027-12-31' },
+      { day: '2028-12-25', start: '2028-12-01', end: '2028-12-31' },
+      { day: '2029-12-25', start: '2029-12-01', end: '2029-12-31' },
+    ],
+  };
+  const MS_PER_DAY = 86_400_000;
+  const SHORT_MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+  const parseIsoDayNum = (iso) => { const [y, m, d] = iso.split('-').map(Number); return Math.floor(Date.UTC(y, m - 1, d) / MS_PER_DAY); };
+  const toLocalDayNum = (now = new Date()) => { const dt = now instanceof Date ? now : new Date(now); return Math.floor(Date.UTC(dt.getFullYear(), dt.getMonth(), dt.getDate()) / MS_PER_DAY); };
+  const fmtDayShort = (n) => { const dt = new Date(n * MS_PER_DAY); return `${SHORT_MONTHS[dt.getUTCMonth()]} ${dt.getUTCDate()}`; };
+  const COMPILED_HOLIDAY_WINDOWS = Object.entries(HOLIDAY_SCHEDULES).flatMap(([id, list]) =>
+    list.map((o) => {
+      const dayNum = parseIsoDayNum(o.day);
+      const startNum = o.start ? parseIsoDayNum(o.start) : dayNum - 7;
+      const endNum = o.end ? parseIsoDayNum(o.end) : dayNum + 7;
+      return { id, key: `${id}:${o.day}`, day: o.day, dayNum, startNum, endNum, rangeLabel: `${fmtDayShort(startNum)} – ${fmtDayShort(endNum)}`, order: HOLIDAY_ORDER.indexOf(id) };
+    })
+  );
+  function getActiveHolidayWindows(now = new Date()) {
+    const today = toLocalDayNum(now);
+    const active = [];
+    for (const w of COMPILED_HOLIDAY_WINDOWS) {
+      if (today >= w.startNum && today <= w.endNum) active.push({ ...w, distance: Math.abs(today - w.dayNum) });
+    }
+    active.sort((a, b) => a.distance - b.distance || a.order - b.order);
+    return active;
+  }
+  function resolveAtmosphereState(ap = {}, now = new Date()) {
+    const raw = ap.atmosphereTheme || 'off';
+    const baseTheme = PERMANENT_ATMO_IDS.includes(raw) ? raw : 'off';
+    const autoHoliday = ap.autoHoliday !== false;
+    const ovKey = typeof ap.holidayOverrideKey === 'string' ? ap.holidayOverrideKey : '';
+    const ovTheme = typeof ap.holidayOverrideTheme === 'string' ? ap.holidayOverrideTheme : '';
+    const activeWindows = getActiveHolidayWindows(now);
+    const primary = activeWindows[0] || null;
+    const availableIds = [...PERMANENT_ATMO_IDS];
+    for (const w of activeWindows) if (!availableIds.includes(w.id)) availableIds.push(w.id);
+
+    if (!primary) {
+      return { baseTheme, autoHoliday, effectiveTheme: baseTheme, activeWindow: null, primaryWindow: null, activeWindows, availableIds, isAutoOverride: false };
+    }
+    if (ovKey && ovTheme) {
+      if (ovTheme === 'base' && ovKey === primary.key) {
+        return { baseTheme, autoHoliday, effectiveTheme: baseTheme, activeWindow: null, primaryWindow: primary, activeWindows, availableIds, isAutoOverride: false };
+      }
+      const match = activeWindows.find((w) => w.key === ovKey && w.id === ovTheme);
+      if (match) {
+        return { baseTheme, autoHoliday, effectiveTheme: match.id, activeWindow: match, primaryWindow: primary, activeWindows, availableIds, isAutoOverride: false };
+      }
+    }
+    // Preserve direct holiday pick when still inside its active window
+    const directActive = activeWindows.find((w) => w.id === raw);
+    if (directActive) {
+      return { baseTheme, autoHoliday, effectiveTheme: directActive.id, activeWindow: directActive, primaryWindow: primary, activeWindows, availableIds, isAutoOverride: false };
+    }
+    if (autoHoliday) {
+      return { baseTheme, autoHoliday, effectiveTheme: primary.id, activeWindow: primary, primaryWindow: primary, activeWindows, availableIds, isAutoOverride: true };
+    }
+    return { baseTheme, autoHoliday, effectiveTheme: baseTheme, activeWindow: null, primaryWindow: primary, activeWindows, availableIds, isAutoOverride: false };
+  }
+  window.__heliumSeason = { PERMANENT_ATMO_IDS, getActiveHolidayWindows, resolve: resolveAtmosphereState };
+
   const darkMedia = window.matchMedia ? window.matchMedia('(prefers-color-scheme: dark)') : null;
   function resolveThemeMode(raw) {
     if (raw === 'dark') return 'dark';
@@ -776,9 +847,11 @@
     const activeContainerForSig = getTabContainer(activeTabForSig);
     const peForSig = (appState && appState.settings && appState.settings.people) || {};
     const resolvedTheme = resolveThemeMode(p.theme);
+    const seasonState = resolveAtmosphereState(p);
+    const effectiveAtmo = seasonState.effectiveTheme;
     const routeInfo = getRouteInfo();
     const domStateSig = JSON.stringify([
-      resolvedTheme, p.accent || 'grayscale', p.customHue ?? null, p.atmosphereTheme || 'off', Boolean(p.zen),
+      resolvedTheme, p.accent || 'grayscale', p.customHue ?? null, effectiveAtmo, p.autoHoliday !== false, p.holidayOverrideKey || '', p.holidayOverrideTheme || '', Boolean(p.zen),
       Boolean(p.zenSidebarPinned), Boolean(p.zenTopPinned), p.showProgressBar !== false, showHome,
       p.showZoomIndicator !== false, Boolean(p.roundedFrame), Boolean(p.bookmarksBar),
       p.verticalSide === 'right' ? 'right' : 'left', Boolean(p.verticalCollapsed), Boolean(p.verticalExpandOnHover),
@@ -801,7 +874,7 @@
     root.dataset.layout = 'vertical';
     root.dataset.density = 'default';
     root.dataset.theme = resolvedTheme;
-    const atmo = p.atmosphereTheme || 'off';
+    const atmo = effectiveAtmo;
     root.dataset.accent = p.accent || 'grayscale';
     root.dataset.atmosphere = atmo;
     applyCustomHueVars(atmo === 'off' ? p.customHue : null, resolvedTheme);
@@ -1072,8 +1145,12 @@
     const omniOpen = Boolean(omni && !omni.hidden);
     const findBar = $('find-bar');
     const findOpen = Boolean(findBar && !findBar.hidden);
+    const hoverCard = $('tab-hover-card');
+    const hoverOpen = Boolean(hoverCard && !hoverCard.hidden);
+    const toastEl = $('status-toast');
+    const toastOpen = Boolean(toastEl && !toastEl.hidden);
 
-    if (!hasLiveRemoteView() || (!openMenus.length && !omniOpen && !findOpen)) {
+    if (!hasLiveRemoteView() || (!openMenus.length && !omniOpen && !findOpen && !hoverOpen && !toastOpen)) {
       dismissOverlayMirror();
       return;
     }
@@ -1082,11 +1159,29 @@
     if (openMenus.length) targets.push(...openMenus);
     if (omniOpen) targets.push(omni);
     if (findOpen) targets.push(findBar);
+    if (hoverOpen) targets.push(hoverCard);
+    if (toastOpen) targets.push(toastEl);
+
+    const onlyPanelEl = targets.length === 1 && (targets[0] === omni || targets[0] === findBar || targets[0] === hoverCard || targets[0] === toastEl)
+      ? targets[0]
+      : null;
+    const boundsMode = onlyPanelEl ? 'panel' : 'viewport';
+    let bounds = null;
+    if (onlyPanelEl) {
+      const r = onlyPanelEl.getBoundingClientRect();
+      bounds = {
+        x: Math.max(0, Math.floor(r.left - 4)),
+        y: Math.max(0, Math.floor(r.top - 4)),
+        width: Math.max(1, Math.ceil(r.width + 12)),
+        height: Math.max(1, Math.ceil(r.height + 16)),
+      };
+    }
 
     let seq = 0;
     let html = '';
+    const INTERACTIVE_SEL = 'button, a, input, select, textarea, label, [role="menuitem"], [role="option"], [role="radio"], [role="switch"], [data-sub], [data-has-sub], [data-cmd], [data-wm-cmd], [data-route], [data-nav], [data-action], [data-tab-id], [data-dl-id], [data-ext-toggle], [data-color], [data-bm-id], [data-prof-switch], [data-perm], [data-site-perm], [data-group-id], [data-split], [data-container], [data-close], .h-omni-row, .h-menu-zoom-row';
     for (const el of targets) {
-      el.querySelectorAll('button, a, input, select, textarea, [role="menuitem"], [role="option"], [data-sub], [data-has-sub], [data-cmd], [data-nav], [data-action], .h-omni-row, .h-menu-zoom-row').forEach((n) => {
+      el.querySelectorAll(INTERACTIVE_SEL).forEach((n) => {
         n.dataset.ovId = 'ov-' + (seq++);
       });
       const clone = el.cloneNode(true);
@@ -1110,30 +1205,33 @@
           dst.setAttribute('value', src.value || '');
         }
       });
-      if (el === omni) {
+      if (onlyPanelEl && el === onlyPanelEl && bounds) {
+        const r = el.getBoundingClientRect();
+        clone.style.position = 'fixed';
+        clone.style.left = Math.round(r.left - bounds.x) + 'px';
+        clone.style.top = Math.round(r.top - bounds.y) + 'px';
+        clone.style.width = Math.round(r.width) + 'px';
+        clone.style.right = 'auto';
+        clone.style.bottom = 'auto';
+        clone.style.transform = 'none';
+      } else if (el === omni) {
         const r = omni.getBoundingClientRect();
         clone.style.position = 'fixed';
         clone.style.left = Math.round(r.left) + 'px';
         clone.style.top = Math.round(r.top) + 'px';
         clone.style.width = Math.round(r.width) + 'px';
-      } else if (el === findBar) {
-        const r = findBar.getBoundingClientRect();
+      } else if (el === findBar || el === hoverCard || el === toastEl) {
+        const r = el.getBoundingClientRect();
         clone.style.position = 'fixed';
         clone.style.left = Math.round(r.left) + 'px';
         clone.style.top = Math.round(r.top) + 'px';
         clone.style.right = 'auto';
+        clone.style.bottom = 'auto';
+        clone.style.transform = 'none';
       }
       html += clone.outerHTML;
     }
 
-    const onlyPanelEl = (!openMenus.length && omniOpen && !findOpen) ? omni
-      : (!openMenus.length && !omniOpen && findOpen) ? findBar : null;
-    const boundsMode = onlyPanelEl ? 'panel' : 'viewport';
-    let bounds = null;
-    if (onlyPanelEl) {
-      const r = onlyPanelEl.getBoundingClientRect();
-      bounds = { x: Math.max(0, Math.floor(r.left - 2)), y: Math.max(0, Math.floor(r.top - 2)), width: Math.max(1, Math.ceil(r.width + 6)), height: Math.max(1, Math.ceil(r.height + 10)) };
-    }
     const themeAttrs = {
       theme: root.dataset.theme || 'light',
       accent: root.dataset.accent || 'grayscale',
@@ -1209,12 +1307,16 @@
     }
     card.style.left = `${Math.round(left)}px`;
     card.style.top = `${Math.round(top)}px`;
+    scheduleOverlayMirror();
   }
 
   function hideTabHoverCard() {
     clearTimeout(hoverCardTimer);
     const card = $('tab-hover-card');
-    if (card) card.hidden = true;
+    if (card && !card.hidden) {
+      card.hidden = true;
+      scheduleOverlayMirror();
+    }
   }
 
   function cancelSplitDropHover() {
@@ -2704,6 +2806,7 @@
     const top = Math.max(8, Math.min(window.innerHeight - subEl.offsetHeight - 8, ar.top - 4));
     subEl.style.left = `${Math.round(left)}px`;
     subEl.style.top = `${Math.round(top)}px`;
+    scheduleOverlayMirror();
   }
 
   async function closeTabsList(ids) {
@@ -3037,6 +3140,7 @@
     menu.style.top = `${Math.round(r.bottom + 4)}px`;
     menu.style.left = `${Math.round(left)}px`;
     updateZenRevealLocks();
+    scheduleOverlayMirror();
   }
 
   function openTabContextMenu(tab, x, y) {
@@ -3159,6 +3263,7 @@
     menu.hidden = false;
     menu.style.left = `${Math.max(8, Math.min(window.innerWidth - menu.offsetWidth - 8, x))}px`;
     menu.style.top = `${Math.max(8, Math.min(window.innerHeight - menu.offsetHeight - 8, y))}px`;
+    scheduleOverlayMirror();
   }
 
   function openWindowContextMenu(x, y) {
@@ -3192,10 +3297,11 @@
         else if (c === 'toggle-vside') api.updateSetting('appearance', 'verticalSide', p.verticalSide === 'right' ? 'left' : 'right');
         else if (c === 'toggle-zen') api.updateSetting('appearance', 'zen', !p.zen);
         else if (c === 'toggle-bm') api.updateSetting('appearance', 'bookmarksBar', !p.bookmarksBar);
-        else if (c === 'customize') api.navigate('helium://settings/appearance');
+        else if (c === 'customize') openInternalTab('helium://settings/appearance');
         else if (c === 'task-manager') openModal('task-manager');
       });
     });
+    scheduleOverlayMirror();
   }
 
   /* ── Find Bar ────────────────────────────────────────────────────────── */
@@ -3969,7 +4075,7 @@
     if (api.isOverlay || root.classList.contains('overlay-document')) return;
     const isStealth = document.body.classList.contains('stealth-cover');
     const p = getAppearance();
-    const themeId = isStealth ? 'off' : (p.atmosphereTheme || 'off');
+    const themeId = isStealth ? 'off' : resolveAtmosphereState(p).effectiveTheme;
     const reduced = root.dataset.reducedMotion === 'true' || matchMedia('(prefers-reduced-motion: reduce)').matches;
     const topEl = $('atmosphere-top-layer');
     const skyCanvas = $('atmosphere-sky-canvas');
@@ -4017,7 +4123,7 @@
     renderCard(performance.now());
     if (document.hidden || reduced) return;
     const tick = (nowMs) => {
-      if (document.hidden || document.body.classList.contains('stealth-cover') || (getAppearance().atmosphereTheme || 'off') !== 'lunar-new-year') {
+      if (document.hidden || document.body.classList.contains('stealth-cover') || resolveAtmosphereState(getAppearance()).effectiveTheme !== 'lunar-new-year') {
         atmoRafId = 0;
         return;
       }
@@ -4827,6 +4933,7 @@
       menu.hidden = false;
       menu.style.left = `${Math.max(8, Math.min(window.innerWidth - menu.offsetWidth - 8, e.clientX))}px`;
       menu.style.top = `${Math.max(8, Math.min(window.innerHeight - menu.offsetHeight - 8, e.clientY))}px`;
+      scheduleOverlayMirror();
     });
 
     const wireDropTarget = (el, side) => {

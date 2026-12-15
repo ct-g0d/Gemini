@@ -19,9 +19,11 @@ const artifactName = pkg.build?.portable?.artifactName || `${productName}.exe`;
 const outputIdx = process.argv.indexOf('--output');
 const outputDir = outputIdx !== -1 && process.argv[outputIdx + 1] ? process.argv[outputIdx + 1] : null;
 
-const config = outputDir
-  ? { directories: { output: outputDir } }
-  : undefined;
+const localElectronDist = path.join(root, 'node_modules', 'electron', 'dist');
+const config = {
+  ...(outputDir ? { directories: { output: outputDir } } : {}),
+  ...(fs.existsSync(path.join(localElectronDist, 'electron.exe')) ? { electronDist: localElectronDist } : {}),
+};
 
 function computeBuildStamp(appDir) {
   const hash = crypto.createHash('sha256');

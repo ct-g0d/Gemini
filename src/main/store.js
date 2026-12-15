@@ -42,7 +42,7 @@ const DEFAULT_SETTINGS = Object.freeze({
   general: Object.freeze({ startup: 'new-tab', homepage: 'gemini-start-page', startupPages: Object.freeze([]), continueWhereLeftOff: true, language: 'system' }),
   appearance: Object.freeze({
     theme: 'system', glass: 'automatic', bookmarkBar: 'new-tab-only', accentColor: '#ffffff', neutralColor: '#eef1f4', homeWallpaper: 'replica1-default',
-    layout: 'vertical', density: 'default', accent: 'grayscale', customHue: null, atmosphereTheme: 'off', ambientPageGlow: true,
+    layout: 'vertical', density: 'default', accent: 'grayscale', customHue: null, atmosphereTheme: 'off', autoHoliday: true, holidayOverrideKey: '', holidayOverrideTheme: '', ambientPageGlow: true,
     zen: false, zenSidebarPinned: false, zenTopPinned: false, centeredBar: true, minimalUrl: true, showProgressBar: true,
     showHomeButton: true, roundedFrame: true, bookmarksBar: false, verticalCollapsed: false, verticalSide: 'left',
     verticalExpandOnHover: true, verticalWidth: 200, tabScrollButtons: false, sidePanelRight: true, showZoomIndicator: true,
@@ -77,6 +77,7 @@ const SETTING_DEFINITIONS = Object.freeze({
     layout: E(['vertical', 'classic', 'compact', 'dynamic']), density: E(['default', 'spacious']),
     accent: E(['grayscale', 'indigo', 'ocean', 'sage', 'amber', 'plum', 'crimson', 'custom']), customHue: { type: 'nullable-number', min: 0, max: 360 },
     atmosphereTheme: E(['off', 'desk', 'terminal', 'new-year', 'lunar-new-year', 'easter', 'mid-autumn', 'halloween', 'thanksgiving', 'christmas']),
+    autoHoliday: B, holidayOverrideKey: S(64), holidayOverrideTheme: S(64),
     ambientPageGlow: B, zen: B, zenSidebarPinned: B, zenTopPinned: B, centeredBar: B, minimalUrl: B, showProgressBar: B, showHomeButton: B,
     roundedFrame: B, bookmarksBar: B, verticalCollapsed: B, verticalSide: E(['left', 'right']), verticalExpandOnHover: B, verticalWidth: N(150, 360),
     tabScrollButtons: B, sidePanelRight: B, showZoomIndicator: B, showShortcuts: B, shortcutsMode: E(['custom', 'most-visited']),
