@@ -109,8 +109,8 @@ class AppController {
         if (controller.closed) return;
         controller.overlay?.warmUp?.();
         controller.tabs?.warmSpareView?.();
-        if (this.stealthEnabled && !privateMode) controller.scheduleStealthPrewarm?.(200);
-      }, 300);
+        if (this.stealthEnabled && !privateMode) controller.scheduleStealthPrewarm?.(150);
+      }, 50);
       t.unref?.();
     });
     bw.webContents.on?.('render-process-gone', () => { if (!bw.isDestroyed?.()) { bw.webContents.once?.('did-finish-load', () => this.emitState(controller, { immediate: true })); bw.webContents.reload?.(); } });
