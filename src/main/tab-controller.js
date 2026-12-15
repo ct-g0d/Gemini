@@ -326,20 +326,53 @@ class TabController {
     });
     bind('did-start-loading', () => {
       if (tab.destroyed) return;
-      Object.assign(tab, { loading: true, loadProgress: 0.12, failed: false, crashed: false, errorPage: false, loadError: null });
+      Object.assign(tab, { loading: true, loadProgress: 0.12, failed: false, crashed: false, errorPage: false, faviconResolved: false, loadError: null });
       if (Number.isInteger(wc.id)) this.blockedByWcId.set(wc.id, 0);
       this.notify();
     });
-    bind('did-stop-loading', () => { if (!tab.destroyed) { tab.loading = false; tab.loadProgress = 1; syncNav(); } });
+    bind('did-stop-loading', () => {
+      if (tab.destroyed) return;
+      tab.loading = false; tab.loadProgress = 1; syncNav();
+      if (!tab.faviconResolved && isHttpUrl(tab.url) && typeof wc.executeJavaScript === 'function') {
+        const expectedUrl = tab.url;
+        try {
+          Promise.resolve(wc.executeJavaScript(`(() => {
+            const links = [...document.querySelectorAll('link[rel~="icon"], link[rel="shortcut icon"], link[rel="apple-touch-icon"]')];
+            const best = links.find((l) => /svg|png/i.test(l.type || l.href)) || links[0];
+            return (best && best.href) || new URL('/favicon.ico', location.href).href;
+          })()`, true)).then((href) => {
+            if (tab.destroyed || tab.url !== expectedUrl || tab.faviconResolved) return;
+            if (typeof href === 'string' && /^(https?:|data:image\/)/i.test(href)) {
+              tab.favicon = href; tab.faviconResolved = true;
+              if (tab.savedState) tab.savedState.favicon = href;
+              this.notifyMetadata(32);
+            }
+          }).catch(() => {});
+        } catch {}
+      }
+    });
     bind('did-navigate', (_e, url) => {
       if (tab.destroyed || isErrorDataUrl(url)) return;
-      tab.loadProgress = 0.65; tab.errorPage = false; syncNav(url);
+      tab.loadProgress = 0.65; tab.errorPage = false;
+      try { const prevHost = new URL(tab.url).host, nextHost = new URL(url).host; if (prevHost !== nextHost) { tab.favicon = ''; tab.faviconResolved = false; } } catch {}
+      syncNav(url);
       this.autoSaveTabState(tab);
-      this.onVisit(tab, { url, title: tab.title, isMainFrame: true, committed: true });
+      this.onVisit(tab, { url, title: tab.title, favicon: tab.favicon, isMainFrame: true, committed: true });
     });
     bind('did-navigate-in-page', (_e, url, main) => { if (!tab.destroyed && main !== false && !isErrorDataUrl(url)) syncNav(url); });
     bind('page-title-updated', (_e, title) => { if (!tab.destroyed && title && !isErrorDataUrl(safeCall(wc, 'getURL'))) { tab.title = title; if (tab.savedState) tab.savedState.title = title; this.notifyMetadata(32); } });
-    bind('page-favicon-updated', (_e, favs) => { if (!tab.destroyed && Array.isArray(favs) && favs.length) { tab.favicon = favs[0]; this.notifyMetadata(32); } });
+    bind('page-favicon-updated', (_e, favs) => {
+      if (tab.destroyed || !Array.isArray(favs) || !favs.length) return;
+      const valid = favs.filter((f) => typeof f === 'string' && /^(https?:|data:image\/)/i.test(f));
+      if (!valid.length) return;
+      const best = valid.find((f) => /\.svg(\?|$)/i.test(f)) || valid.find((f) => /\.png(\?|$)/i.test(f)) || valid[0];
+      tab.faviconResolved = true;
+      if (best !== tab.favicon) {
+        tab.favicon = best;
+        if (tab.savedState) tab.savedState.favicon = best;
+        this.notifyMetadata(32);
+      }
+    });
     bind('media-started-playing', () => { tab.mediaPlaying = true; tab.audible = true; this.setBackgroundThrottling(tab, false); this.notify(); });
     bind('media-paused', () => { tab.mediaPlaying = false; tab.audible = Boolean(safeCall(wc, 'isCurrentlyAudible')); if (tab.viewState === 'parked' && !tab.audible) this.setBackgroundThrottling(tab, true); this.notify(); });
     bind('did-fail-load', (_e, code, desc, url, main) => {

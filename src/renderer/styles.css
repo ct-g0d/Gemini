@@ -2244,6 +2244,34 @@ button, input, select, textarea { font-weight: inherit; }
  * ========================================================================== */
 .h-viewport.is-remote { background: transparent !important; overflow: hidden; }
 
+/* Real Website Favicons with Zero-Flicker Fallback */
+.h-fav-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  flex-shrink: 0;
+}
+.h-fav-img {
+  width: 16px;
+  height: 16px;
+  object-fit: contain;
+  border-radius: 3px;
+  display: block;
+}
+.h-fav-wrap .h-fav-fallback {
+  display: none;
+  width: 16px;
+  height: 16px;
+}
+.h-fav-wrap.is-fallback .h-fav-img { display: none; }
+.h-fav-wrap.is-fallback .h-fav-fallback { display: block; }
+.h-ntp-tile-icon .h-fav-wrap,
+.h-ntp-tile-icon .h-fav-img,
+.h-ntp-tile-icon .h-fav-fallback { width: 22px; height: 22px; border-radius: 4px; }
+
 .stealth-bar {
   display: flex; align-items: center; justify-content: space-between;
   height: 32px; width: 100%; padding: 0 0 0 12px;
