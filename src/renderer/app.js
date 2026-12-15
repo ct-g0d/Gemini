@@ -810,11 +810,12 @@
     const pv = (appState && appState.settings && appState.settings.privacy) || {};
     const mode = pv.proxyMode || 'system';
     const rules = String(pv.proxyRules || '');
-    if (mode === 'direct') return { id: 'direct', badge: 'OFF', label: 'Direct (None)', active: false };
-    if (mode === 'dove' || rules.includes('17897')) return { id: 'dove', badge: 'DOVE', label: 'Dove (17897)', active: true };
-    if (mode === 'lisahost' || rules.includes('28443')) return { id: 'lisahost', badge: 'LISA', label: 'Lisahost (28443)', active: true };
-    if (mode === 'system') return { id: 'system', badge: 'SYS', label: 'System Proxy', active: false };
-    return { id: 'custom', badge: 'PROXY', label: 'Custom Proxy', active: true };
+    const direct = { id: 'direct', badge: 'Direct', label: 'Direct, no proxy', active: false };
+    if (mode === 'direct') return direct;
+    if (mode === 'dove' || rules.includes('17897')) return { id: 'dove', badge: 'Dove', label: 'Dove, 127.0.0.1:17897', active: true };
+    if (mode === 'lisahost' || rules.includes('28443')) return { id: 'lisahost', badge: 'Lisahost', label: 'Lisahost, 127.0.0.1:28443', active: true };
+    if (mode === 'system') return direct;
+    return { id: 'custom', badge: 'Custom', label: 'Custom proxy', active: true };
   }
   function openInternalTab(url) {
     const targetBase = String(url || '').split('?')[0].split('#')[0];
@@ -884,6 +885,7 @@
       routeBadge.textContent = routeInfo.badge;
       routeBtn.classList.toggle('is-proxy', routeInfo.active);
       routeBtn.title = `Connection route: ${routeInfo.label}`;
+      routeBtn.setAttribute('aria-label', `Connection route: ${routeInfo.label}`);
     }
     root.dataset.ambientGlow = String(p.ambientPageGlow !== false);
     root.dataset.zen = String(Boolean(p.zen));
@@ -1277,23 +1279,20 @@
     api.reportViewport(payload);
   }
 
-  function showTabHoverCard(tab, anchorEl) {
-    if (tabDrag) return;
-    const card = $('tab-hover-card');
-    if (!card || !tab || !anchorEl) return;
-    const container = getTabContainer(tab);
-    const domain = extractDomain(tab.url);
-    const hib = isTabHibernated(tab);
-    card.innerHTML = `
-      <div class="h-hover-title">${esc(tab.title || 'New Tab')}</div>
-      <div class="h-hover-domain">
-        ${container ? `<span class="h-hover-container" style="color:${esc(container.color)}">${esc(container.name)}</span> · ` : ''}<span>${esc(domain)}</span>${hib ? ' · Hibernated' : ''}
-      </div>
-    `;
-    card.hidden = false;
+  let hoverCardTabId = null;
+  let hoverPreviewSeq = 0;
+
+  function formatMemoryKb(kb) {
+    if (!Number.isFinite(kb) || kb <= 0) return '';
+    const mb = kb / 1024;
+    if (mb >= 1024) return `${(mb / 1024).toFixed(2)} GB`;
+    return `${Math.round(mb)} MB`;
+  }
+
+  function positionTabHoverCard(card, anchorEl) {
     const ar = anchorEl.getBoundingClientRect();
-    const cw = card.offsetWidth || 200;
-    const ch = card.offsetHeight || 48;
+    const cw = card.offsetWidth || 248;
+    const ch = card.offsetHeight || 96;
     const isVert = anchorEl.classList.contains('h-vtab');
     const rightSide = getAppearance().verticalSide === 'right';
     let left;
@@ -1307,11 +1306,72 @@
     }
     card.style.left = `${Math.round(left)}px`;
     card.style.top = `${Math.round(top)}px`;
+  }
+
+  function renderHoverCardContent(card, tab, preview = null) {
+    const container = getTabContainer(tab);
+    const domain = extractDomain(tab.url);
+    const hib = isTabHibernated(tab) || Boolean(preview?.sleeping);
+    const thumb = preview?.thumbnail || null;
+    const memStr = formatMemoryKb(preview?.memoryKb);
+    const memLabel = hib
+      ? 'Inactive · Sleeping'
+      : preview?.localPage
+        ? 'Built-in page'
+        : memStr
+          ? `Memory usage: ${memStr}`
+          : (preview ? 'Memory usage: —' : 'Memory usage: …');
+    const cpuLabel = (!hib && Number.isFinite(preview?.cpuPercent) && preview.cpuPercent >= 0.5)
+      ? `${preview.cpuPercent.toFixed(1)}% CPU`
+      : '';
+    card.innerHTML = `
+      <div class="h-hover-head">
+        <div class="h-hover-title">${esc(tab.title || 'New Tab')}</div>
+        <div class="h-hover-domain">
+          ${container ? `<span class="h-hover-container" style="color:${esc(container.color)}">${esc(container.name)}</span> · ` : ''}<span>${esc(domain)}</span>${hib ? ' · Sleeping' : ''}
+        </div>
+      </div>
+      <div class="h-hover-preview-wrap" ${thumb ? '' : 'hidden'}>
+        ${thumb ? `<img class="h-hover-preview-img" src="${thumb}" alt="" />` : ''}
+      </div>
+      <div class="h-hover-footer">
+        <span class="h-hover-mem">
+          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="10" height="10" rx="1.5"/><path d="M6 1v2M10 1v2M6 13v2M10 13v2M1 6h2M1 10h2M13 6h2M13 10h2"/></svg>
+          <span>${esc(memLabel)}</span>
+        </span>
+        ${cpuLabel ? `<span class="h-hover-cpu">${esc(cpuLabel)}</span>` : ''}
+      </div>
+    `;
+  }
+
+  function showTabHoverCard(tabOrId, anchorEl) {
+    if (tabDrag) return;
+    const tabId = typeof tabOrId === 'string' ? tabOrId : tabOrId?.id;
+    const tab = (appState?.tabs || []).find((x) => x.id === tabId) || (typeof tabOrId === 'object' ? tabOrId : null);
+    const card = $('tab-hover-card');
+    if (!card || !tab || !anchorEl || !anchorEl.isConnected) return;
+    hoverCardTabId = tab.id;
+    const seq = ++hoverPreviewSeq;
+    renderHoverCardContent(card, tab, null);
+    card.hidden = false;
+    positionTabHoverCard(card, anchorEl);
     scheduleOverlayMirror();
+
+    if (typeof api.getTabPreview === 'function') {
+      api.getTabPreview(tab.id).then((preview) => {
+        if (seq !== hoverPreviewSeq || hoverCardTabId !== tab.id || card.hidden || !anchorEl.isConnected) return;
+        const latestTab = (appState?.tabs || []).find((x) => x.id === tab.id) || tab;
+        renderHoverCardContent(card, latestTab, preview || {});
+        positionTabHoverCard(card, anchorEl);
+        scheduleOverlayMirror();
+      }).catch(() => {});
+    }
   }
 
   function hideTabHoverCard() {
     clearTimeout(hoverCardTimer);
+    hoverCardTabId = null;
+    hoverPreviewSeq += 1;
     const card = $('tab-hover-card');
     if (card && !card.hidden) {
       card.hidden = true;
@@ -1435,7 +1495,8 @@
     el.addEventListener('mouseenter', () => {
       if (tabDrag) return;
       clearTimeout(hoverCardTimer);
-      hoverCardTimer = setTimeout(() => showTabHoverCard(tab, el), 80);
+      const tid = el.dataset.tabId || tab.id;
+      hoverCardTimer = setTimeout(() => showTabHoverCard(tid, el), 90);
     });
     el.addEventListener('mouseleave', () => hideTabHoverCard());
 
@@ -1599,8 +1660,6 @@
     for (const t of pinned) pinnedBox.appendChild(createTabNode(t, false));
     sep.hidden = pinned.length === 0;
 
-    const reduced = root.dataset.reducedMotion === 'true' || matchMedia('(prefers-reduced-motion: reduce)').matches;
-    const enteringNodes = [];
     const nextKnownIds = new Set();
 
     const unpinned = appState.tabs.filter((x) => !x.pinned);
@@ -1621,11 +1680,7 @@
           return;
         }
       }
-      const node = createTabNode(tabItem, true);
-      if (verticalInitialized && !reduced && !knownVerticalTabIds.has(tabItem.id)) {
-        enteringNodes.push(node);
-      }
-      targetList.appendChild(node);
+      targetList.appendChild(createTabNode(tabItem, true));
     };
 
     const shownGroups = new Set();
@@ -1689,12 +1744,6 @@
 
     knownVerticalTabIds = nextKnownIds;
     verticalInitialized = true;
-    for (const n of enteringNodes) {
-      n.animate(
-        [{ opacity: 0, transform: 'translateY(4px) scale(.96)' }, { opacity: 1, transform: 'translateY(0) scale(1)' }],
-        { duration: 160, easing: 'cubic-bezier(.2,0,0,1)' }
-      );
-    }
   }
 
   /* ── Location Bar & Progress ─────────────────────────────────────────── */
@@ -2455,23 +2504,25 @@
   function renderRouteMenu(el) {
     const cur = getRouteInfo().id;
     const routes = [
-      { id: 'system', label: 'System Proxy', sub: 'OS default' },
       { id: 'dove', label: 'Dove', sub: '127.0.0.1:17897' },
       { id: 'lisahost', label: 'Lisahost', sub: '127.0.0.1:28443' },
-      { id: 'direct', label: 'Direct (None)', sub: 'No proxy' },
+      { id: 'direct', label: 'Direct', sub: 'No proxy' },
     ];
-    el.innerHTML = routes.map((r) => `
-      <button class="h-menu-item" type="button" data-route="${r.id}">
-        <span class="h-menu-icon">${cur === r.id ? vecSvg(VEC.check) : ''}</span>
-        <span class="h-menu-text">${esc(r.label)}</span>
-        <kbd>${esc(r.sub)}</kbd>
+    el.classList.add('h-route-menu');
+    el.innerHTML = routes.map((r) => `${r.id === 'direct' ? '<div class="h-menu-sep" role="separator"></div>' : ''}
+      <button class="h-menu-item h-route-item${cur === r.id ? ' is-current' : ''}${r.id === 'direct' ? ' is-direct' : ''}" type="button" role="menuitemradio" aria-checked="${cur === r.id}" data-route="${r.id}">
+        <span class="h-route-item-node" aria-hidden="true"></span>
+        <span class="h-route-item-text">
+          <span class="h-route-item-name">${esc(r.label)}</span>
+          <span class="h-route-item-host">${esc(r.sub)}</span>
+        </span>
       </button>
     `).join('');
     el.querySelectorAll('[data-route]').forEach((btn) => {
       btn.addEventListener('click', () => {
         const id = btn.dataset.route;
         closePopups();
-        api.setRoute?.(id).then(() => showToast(`Route: ${routes.find((r) => r.id === id)?.label || id}`));
+        api.setRoute?.(id).then(() => showToast(`Route set to ${routes.find((r) => r.id === id)?.label || id}`));
       });
     });
   }
@@ -4171,7 +4222,9 @@
       pendingRenderState = state;
       return;
     }
-    hideTabHoverCard();
+    if (hoverCardTabId && !(state && Array.isArray(state.tabs) && state.tabs.some((t) => t.id === hoverCardTabId))) {
+      hideTabHoverCard();
+    }
     const curTab = getActiveTab();
     if (curTab) {
       hibernatedIds.delete(curTab.id);
