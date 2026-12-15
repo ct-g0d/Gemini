@@ -87,16 +87,27 @@ class WindowController {
     bw.on?.('minimize', (e) => { if (this.closed || this.isQuitting()) return; if (this.onHideToTray) { e?.preventDefault?.(); this.hideToTray('minimize'); } else if (this.stealthEnabled && !this.stealthCover) this.enterStealthCover('minimize'); });
     bw.on?.('hide', () => { if (!this.closed && !this.isQuitting() && this.stealthEnabled && !this.stealthCover) this.enterStealthCover('hide'); });
     bw.on?.('show', () => { if (!this.closed && !this.revealInFlight && this.stealthEnabled && bw.getOpacity?.() < 1) this.revealAfterPaint(); });
-    bw.on?.('maximize', () => { this.maximized = true; this.emitState(); });
-    bw.on?.('unmaximize', () => { this.maximized = false; this.emitState(); });
-    bw.on?.('enter-full-screen', () => { this.fullscreen = true; this.emitState(); });
-    bw.on?.('leave-full-screen', () => { this.fullscreen = false; this.emitState(); });
-    bw.on?.('resize', () => {
+    const syncShellResize = () => {
+      const prevShell = this.shellViewport || { width: 1280, height: 800 };
+      const rightInset = Math.max(0, prevShell.width - (this.viewport.x + this.viewport.width));
+      const bottomInset = Math.max(0, prevShell.height - (this.viewport.y + this.viewport.height));
       this.shellViewport = this.measureShellViewport();
       if (this.stealthCover) this.updateStealthCoverBounds();
-      else { const x = clamp(this.viewport.x, 0, Math.max(0, this.shellViewport.width - 1)), y = clamp(this.viewport.y, 0, Math.max(0, this.shellViewport.height - 1)); this.setViewport({ x, y, width: Math.max(1, this.shellViewport.width - x), height: Math.max(1, this.shellViewport.height - y) }); }
+      else {
+        const x = clamp(this.viewport.x, 0, Math.max(0, this.shellViewport.width - 1));
+        const y = clamp(this.viewport.y, 0, Math.max(0, this.shellViewport.height - 1));
+        const width = Math.max(1, this.shellViewport.width - x - rightInset);
+        const height = Math.max(1, this.shellViewport.height - y - bottomInset);
+        this.setViewport({ x, y, width, height });
+      }
       this.overlayController?.updateViewport?.();
-    });
+    };
+    bw.on?.('maximize', () => { this.maximized = true; syncShellResize(); this.emitState({ immediate: true }); });
+    bw.on?.('unmaximize', () => { this.maximized = false; syncShellResize(); this.emitState({ immediate: true }); });
+    bw.on?.('enter-full-screen', () => { this.fullscreen = true; syncShellResize(); this.emitState({ immediate: true }); });
+    bw.on?.('leave-full-screen', () => { this.fullscreen = false; syncShellResize(); this.emitState({ immediate: true }); });
+    bw.on?.('resize', syncShellResize);
+    bw.on?.('resized', syncShellResize);
     bw.on?.('closed', () => {
       if (this.closed) return;
       this.closed = true; this.stopStealthTimers(); this.destroyStealthCoverView();
@@ -222,12 +233,14 @@ class WindowController {
     if (this.stealthCoverView) { try { this.stealthCoverView.setVisible?.(false); this.browserWindow.contentView?.removeChildView?.(this.stealthCoverView); } catch {} this.stealthCoverAttached = false; }
     this.emitState({ immediate: true });
     try { this.shellWebContents?.invalidate?.(); } catch {}
+    const prevShell = this.shellViewport || { width: 1280, height: 800 };
+    const saved = this.lastBrowserViewport || this.viewport;
+    const prevBottomInset = Math.max(0, prevShell.height - (finiteInt(saved?.y, BROWSER_TITLEBAR_HEIGHT) + finiteInt(saved?.height, prevShell.height - BROWSER_TITLEBAR_HEIGHT)));
     this.shellViewport = this.measureShellViewport();
     const minY = (Boolean(this.browserWindow.isFullScreen?.()) || this.zenMode) ? 0 : Math.min(REMOTE_VIEWPORT_MIN_Y, Math.max(0, this.shellViewport.height - 1));
-    const saved = this.lastBrowserViewport || this.viewport;
     const x = clamp(finiteInt(saved?.x, 0), 0, Math.max(0, this.shellViewport.width - 1));
     const y = clamp(finiteInt(saved?.y, BROWSER_TITLEBAR_HEIGHT), minY, Math.max(minY, this.shellViewport.height - 1));
-    this.viewport = { x, y, width: Math.max(1, Math.min(finiteInt(saved?.width, this.shellViewport.width - x), this.shellViewport.width - x)), height: Math.max(1, this.shellViewport.height - y) };
+    this.viewport = { x, y, width: Math.max(1, Math.min(finiteInt(saved?.width, this.shellViewport.width - x), this.shellViewport.width - x)), height: Math.max(1, this.shellViewport.height - y - prevBottomInset) };
     this.tabs.setViewsSuppressed(false); this.tabs.setViewport(this.viewport);
     if (this.secondaryViewport) this.tabs.setSecondaryViewport?.(this.secondaryViewport);
     const active = this.tabs.getActive();
