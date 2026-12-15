@@ -408,6 +408,13 @@
   const pinnedUrls = new Map();
   const siteDrmAllow = new Set();
   let hoverCardTimer = null;
+  let hoverHideTimer = null;
+  let hoverAnchorRect = null;
+  const hoverPreviewCache = new Map();
+  let lastFavBmRev = -1;
+  let lastFavHistRev = -1;
+  let lastRemoteContentsKey = '';
+  let lastAtmoSyncSig = '';
   let pageInfoSubview = 'main';
 
   const HELIUM_LOGO_INLINE = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" aria-hidden="true"><defs><linearGradient id="helium-logo-grad" x1="256" y1="89" x2="256" y2="935" gradientUnits="userSpaceOnUse"><stop offset="0%" stop-color="#a2b4fb"/><stop offset="100%" stop-color="#3551d2"/></linearGradient></defs><circle cx="512" cy="512" r="466" fill="url(#helium-logo-grad)" stroke="#f6f7fa" stroke-width="58"/><path fill="#ffffff" d="M512 184 L554 432 L784 328 L612 512 L784 696 L554 592 L512 840 L470 592 L240 696 L412 512 L240 328 L470 432 Z"/></svg>';
@@ -647,11 +654,19 @@
     const storeIcon = (url, fav) => {
       if (!isValidFaviconSrc(fav)) return;
       const org = extractOrigin(url);
-      if (org) faviconCache.set(org, fav);
+      if (org && faviconCache.get(org) !== fav) faviconCache.set(org, fav);
     };
-    for (const t of state.tabs || []) storeIcon(t.url, t.favicon);
-    for (const b of state.bookmarks || []) storeIcon(b.url, b.favicon);
-    for (const h of state.history || []) storeIcon(h.url, h.favicon);
+    for (const t of state.tabs || []) if (t.favicon) storeIcon(t.url, t.favicon);
+    const bmRev = state.bookmarkRevision || 0;
+    if (bmRev !== lastFavBmRev && Array.isArray(state.bookmarks)) {
+      lastFavBmRev = bmRev;
+      for (const b of state.bookmarks) if (b.favicon) storeIcon(b.url, b.favicon);
+    }
+    const hRev = state.historyRevision || 0;
+    if (hRev !== lastFavHistRev && Array.isArray(state.history)) {
+      lastFavHistRev = hRev;
+      for (const h of state.history) if (h.favicon) storeIcon(h.url, h.favicon);
+    }
   }
 
   function faviconSvgForUrl(url, explicitFavicon = '') {
@@ -1183,15 +1198,21 @@
     if (onlyPanelEl) {
       const r = onlyPanelEl.getBoundingClientRect();
       const pad = 24;
-      const bx = Math.max(0, Math.floor(r.left - pad));
-      const by = Math.max(0, Math.floor(r.top - pad));
-      const maxW = Math.max(1, window.innerWidth - bx);
-      const maxH = Math.max(1, window.innerHeight - by);
+      let bx = Math.max(0, Math.floor(r.left - pad));
+      let by = Math.max(0, Math.floor(r.top - pad));
+      let br = Math.min(window.innerWidth, Math.ceil(r.right + pad));
+      let bb = Math.min(window.innerHeight, Math.ceil(r.bottom + pad));
+      // Never let the hover preview overlay overlap the hovered tab (prevents OS-level mouseleave flicker loops)
+      if (onlyPanelEl === hoverCard && hoverAnchorRect) {
+        if (r.left >= hoverAnchorRect.right - 2) bx = Math.max(bx, Math.ceil(hoverAnchorRect.right) + 1);
+        else if (r.right <= hoverAnchorRect.left + 2) br = Math.min(br, Math.floor(hoverAnchorRect.left) - 1);
+        else if (r.top >= hoverAnchorRect.bottom - 2) by = Math.max(by, Math.ceil(hoverAnchorRect.bottom) + 1);
+      }
       bounds = {
         x: bx,
         y: by,
-        width: Math.min(maxW, Math.max(1, Math.ceil((r.right + pad) - bx))),
-        height: Math.min(maxH, Math.max(1, Math.ceil((r.bottom + pad) - by))),
+        width: Math.max(1, br - bx),
+        height: Math.max(1, bb - by),
       };
     }
 
@@ -1314,6 +1335,7 @@
 
   function positionTabHoverCard(card, anchorEl) {
     const ar = anchorEl.getBoundingClientRect();
+    hoverAnchorRect = { left: ar.left, top: ar.top, right: ar.right, bottom: ar.bottom };
     const cw = card.offsetWidth || 248;
     const ch = card.offsetHeight || 96;
     const isVert = anchorEl.classList.contains('h-vtab');
@@ -1321,11 +1343,11 @@
     let left;
     let top;
     if (isVert) {
-      left = rightSide ? Math.max(8, ar.left - cw - 6) : Math.min(window.innerWidth - cw - 8, ar.right + 6);
+      left = rightSide ? Math.max(8, ar.left - cw - 8) : Math.min(window.innerWidth - cw - 8, ar.right + 8);
       top = Math.max(8, Math.min(window.innerHeight - ch - 8, ar.top));
     } else {
       left = Math.max(8, Math.min(window.innerWidth - cw - 8, ar.left));
-      top = Math.min(window.innerHeight - ch - 8, ar.bottom + 6);
+      top = Math.min(window.innerHeight - ch - 8, ar.bottom + 8);
     }
     card.style.left = `${Math.round(left)}px`;
     card.style.top = `${Math.round(top)}px`;
@@ -1369,31 +1391,75 @@
 
   function showTabHoverCard(tabOrId, anchorEl) {
     if (tabDrag) return;
+    clearTimeout(hoverHideTimer);
+    hoverHideTimer = null;
     const tabId = typeof tabOrId === 'string' ? tabOrId : tabOrId?.id;
     const tab = (appState?.tabs || []).find((x) => x.id === tabId) || (typeof tabOrId === 'object' ? tabOrId : null);
     const card = $('tab-hover-card');
     if (!card || !tab || !anchorEl || !anchorEl.isConnected) return;
     hoverCardTabId = tab.id;
     const seq = ++hoverPreviewSeq;
-    renderHoverCardContent(card, tab, null);
-    card.hidden = false;
-    positionTabHoverCard(card, anchorEl);
-    scheduleOverlayMirror();
+
+    const cached = hoverPreviewCache.get(tab.id);
+    const revealWith = (preview) => {
+      if (seq !== hoverPreviewSeq || hoverCardTabId !== tab.id || !anchorEl.isConnected) return;
+      const latestTab = (appState?.tabs || []).find((x) => x.id === tab.id) || tab;
+      renderHoverCardContent(card, latestTab, preview);
+      card.hidden = false;
+      positionTabHoverCard(card, anchorEl);
+      scheduleOverlayMirror();
+    };
+
+    if (cached) {
+      revealWith(cached.preview);
+      if (typeof api.getTabPreview === 'function' && (Date.now() - cached.at) > 2000) {
+        api.getTabPreview(tab.id).then((preview) => {
+          if (preview) hoverPreviewCache.set(tab.id, { preview, at: Date.now() });
+          if (seq !== hoverPreviewSeq || hoverCardTabId !== tab.id || card.hidden || !anchorEl.isConnected) return;
+          revealWith(preview || cached.preview);
+        }).catch(() => {});
+      }
+      return;
+    }
 
     if (typeof api.getTabPreview === 'function') {
+      let shown = false;
+      const fallbackTimer = setTimeout(() => {
+        if (!shown && seq === hoverPreviewSeq && hoverCardTabId === tab.id) {
+          shown = true;
+          revealWith(null);
+        }
+      }, 90);
       api.getTabPreview(tab.id).then((preview) => {
-        if (seq !== hoverPreviewSeq || hoverCardTabId !== tab.id || card.hidden || !anchorEl.isConnected) return;
-        const latestTab = (appState?.tabs || []).find((x) => x.id === tab.id) || tab;
-        renderHoverCardContent(card, latestTab, preview || {});
-        positionTabHoverCard(card, anchorEl);
-        scheduleOverlayMirror();
-      }).catch(() => {});
+        clearTimeout(fallbackTimer);
+        if (preview) hoverPreviewCache.set(tab.id, { preview, at: Date.now() });
+        if (seq !== hoverPreviewSeq || hoverCardTabId !== tab.id || !anchorEl.isConnected) return;
+        shown = true;
+        revealWith(preview || {});
+      }).catch(() => {
+        clearTimeout(fallbackTimer);
+        if (!shown) revealWith({});
+      });
+    } else {
+      revealWith(null);
     }
+  }
+
+  function scheduleHideTabHoverCard(delayMs = 75) {
+    clearTimeout(hoverCardTimer);
+    clearTimeout(hoverHideTimer);
+    hoverHideTimer = setTimeout(() => {
+      hoverHideTimer = null;
+      hideTabHoverCard();
+    }, delayMs);
   }
 
   function hideTabHoverCard() {
     clearTimeout(hoverCardTimer);
+    clearTimeout(hoverHideTimer);
+    hoverHideTimer = null;
     hoverCardTabId = null;
+    hoverAnchorRect = null;
     hoverPreviewSeq += 1;
     const card = $('tab-hover-card');
     if (card && !card.hidden) {
@@ -1518,10 +1584,19 @@
     el.addEventListener('mouseenter', () => {
       if (tabDrag) return;
       clearTimeout(hoverCardTimer);
+      clearTimeout(hoverHideTimer);
+      hoverHideTimer = null;
       const tid = el.dataset.tabId || tab.id;
-      hoverCardTimer = setTimeout(() => showTabHoverCard(tid, el), 90);
+      const card = $('tab-hover-card');
+      const alreadyVisible = Boolean(card && !card.hidden);
+      if (alreadyVisible && hoverCardTabId === tid) return;
+      if (alreadyVisible) {
+        showTabHoverCard(tid, el);
+      } else {
+        hoverCardTimer = setTimeout(() => showTabHoverCard(tid, el), 110);
+      }
     });
-    el.addEventListener('mouseleave', () => hideTabHoverCard());
+    el.addEventListener('mouseleave', () => scheduleHideTabHoverCard(75));
 
     if (!isVertical) {
       el.addEventListener('dragstart', (e) => {
@@ -1626,24 +1701,25 @@
     const split = getSplitState();
     const tabs = appState.tabs || [];
     const groups = appState.groups || [];
-    const renderSig = JSON.stringify({
-      activeTabId: appState.activeTabId,
-      split: split ? [split.leftTabId, split.rightTabId, Boolean(split.vertical)] : null,
-      tabs: tabs.map((t) => {
-        const c = getTabContainer(t);
-        return [t.id, t.title, t.url, t.favicon || '', Boolean(t.pinned), t.groupId || '', Boolean(t.audible), Boolean(t.muted), isTabHibernated(t), c ? c.color : ''];
-      }),
-      groups: groups.map((g) => [g.id, g.title, g.color, Boolean(g.collapsed)]),
-    });
+    let renderSig = `${appState.activeTabId || ''}|${split ? `${split.leftTabId}:${split.rightTabId}:${split.vertical ? 1 : 0}` : ''}|`;
+    let structSig = `${split ? `${split.leftTabId}:${split.rightTabId}:${split.vertical ? 1 : 0}` : ''}|`;
+    for (let i = 0; i < tabs.length; i++) {
+      const t = tabs[i];
+      const c = getTabContainer(t);
+      const col = c ? c.color : '';
+      renderSig += `${t.id}\x1f${t.title || ''}\x1f${t.url || ''}\x1f${t.favicon || ''}\x1f${t.pinned ? 1 : 0}${t.audible ? 1 : 0}${t.muted ? 1 : 0}${isTabHibernated(t) ? 1 : 0}\x1f${t.groupId || ''}\x1f${col}\x1e`;
+      structSig += `${t.id}\x1f${t.pinned ? 1 : 0}${t.audible || t.muted ? 1 : 0}\x1f${t.groupId || ''}\x1f${col}\x1e`;
+    }
+    for (let i = 0; i < groups.length; i++) {
+      const g = groups[i];
+      const gs = `${g.id}\x1f${g.title || ''}\x1f${g.color || ''}\x1f${g.collapsed ? 1 : 0}\x1e`;
+      renderSig += gs;
+      structSig += gs;
+    }
     if (renderSig === lastVerticalRenderSig) return;
     lastVerticalRenderSig = renderSig;
 
     // Fast path: when tab IDs/order/pins/groups/split/audio didn't change, patch existing DOM nodes in-place (0 DOM teardown!)
-    const structSig = JSON.stringify([
-      split ? [split.leftTabId, split.rightTabId, Boolean(split.vertical)] : null,
-      tabs.map((t) => [t.id, Boolean(t.pinned), t.groupId || '', Boolean(t.audible || t.muted), getTabContainer(t)?.color || '']),
-      groups.map((g) => [g.id, g.title, g.color, Boolean(g.collapsed)]),
-    ]);
     if (structSig === lastVerticalStructSig && verticalInitialized) {
       const tabById = new Map(tabs.map((t) => [t.id, t]));
       const patchNode = (node) => {
@@ -1983,6 +2059,16 @@
     const splitBtn = $('btn-split-view');
     const split = getSplitState();
     const showSplit = Boolean(split && activeTab && (activeTab.id === split.leftTabId || activeTab.id === split.rightTabId));
+
+    if (!showSplit && activeTab && isRemoteUrl(normalizeInternalUrl(activeTab))) {
+      const remoteKey = `${activeTab.id}|${activeTab.url || ''}`;
+      if (remoteKey === lastRemoteContentsKey && !frame.classList.contains('is-split')) {
+        return;
+      }
+      lastRemoteContentsKey = remoteKey;
+    } else {
+      lastRemoteContentsKey = '';
+    }
 
     if (showSplit) {
       const startTab = appState.tabs.find((t) => t.id === split.leftTabId);
@@ -4278,8 +4364,8 @@
     return t3PlusLoadingPromise;
   }
 
-  function triggerAtmosphereType() { /* Handled natively by T3 Code keydown listener in t3plus/bundle.js */ }
-  function triggerAtmosphereSend() { /* Handled natively by T3 Code keydown listener in t3plus/bundle.js */ }
+  function triggerAtmosphereType() { api.pulseAtmosphere?.('type'); }
+  function triggerAtmosphereSend() { api.pulseAtmosphere?.('send'); }
 
   function drawLunarCardFrame(ctx, w, h, t) {
     ctx.clearRect(0, 0, w, h);
@@ -4337,17 +4423,47 @@
     const stageEl = $('atmosphere-sidebar-stage');
     const canvas = $('atmosphere-sidebar-canvas');
 
-    if (topEl) topEl.innerHTML = '';
-    if (skyCanvas) skyCanvas.hidden = true;
+    if (topEl && topEl.childNodes.length) topEl.innerHTML = '';
+    if (skyCanvas && !skyCanvas.hidden) skyCanvas.hidden = true;
 
-    const t3 = window.__heliumT3Themes;
-    if (t3) {
-      t3.setTheme(themeId);
-      t3.sync();
-    } else if (themeId !== 'off') {
-      ensureT3PlusLoaded().then((loaded) => {
-        if (loaded) syncAtmosphereExperience();
-      });
+    if (!api.isMock && typeof api.syncAtmosphere === 'function') {
+      const toRect = (el) => {
+        if (!el) return null;
+        const r = el.getBoundingClientRect();
+        return { left: Math.round(r.left), top: Math.round(r.top), width: Math.round(r.width), height: Math.round(r.height) };
+      };
+      const sidebarHidden = root.dataset.sidebarHidden === 'true';
+      const vSide = $('vertical-sidebar');
+      const vtabEffectiveW = sidebarHidden ? 0 : Math.round(vSide?.getBoundingClientRect?.().width || customVtabWidth || 200);
+      const primary = activeThemeVars?.['--h-primary'] || '';
+      const locR = themeId !== 'off' ? toRect($('location-bar')) : null;
+      const mainR = themeId !== 'off' ? toRect($('main-area')) : null;
+      const sideR = themeId !== 'off' ? toRect(vSide) : null;
+      const payload = {
+        theme: root.dataset.theme || 'light',
+        atmosphere: themeId,
+        verticalSide: root.dataset.verticalSide || 'left',
+        sidebarHidden,
+        reducedMotion: reduced,
+        vtabEffectiveW,
+        primary,
+        rects: themeId !== 'off' ? { locBar: locR, mainArea: mainR, sidebar: sideR } : null,
+      };
+      const sig = `${payload.theme}|${payload.atmosphere}|${payload.verticalSide}|${payload.sidebarHidden}|${payload.reducedMotion}|${payload.vtabEffectiveW}|${payload.primary}|${locR ? `${locR.left},${locR.top},${locR.width},${locR.height}` : ''}|${mainR ? `${mainR.left},${mainR.top},${mainR.width},${mainR.height}` : ''}|${sideR ? `${sideR.left},${sideR.top},${sideR.width},${sideR.height}` : ''}`;
+      if (sig !== lastAtmoSyncSig) {
+        lastAtmoSyncSig = sig;
+        api.syncAtmosphere(payload);
+      }
+    } else {
+      const t3 = window.__heliumT3Themes;
+      if (t3) {
+        t3.setTheme(themeId);
+        t3.sync();
+      } else if (themeId !== 'off') {
+        ensureT3PlusLoaded().then((loaded) => {
+          if (loaded) syncAtmosphereExperience();
+        });
+      }
     }
 
     if (themeId !== 'lunar-new-year') {
@@ -4406,6 +4522,15 @@
   }
 
   function render(state) {
+    if (state && state._delta && appState) {
+      if (state.settings === undefined) state.settings = appState.settings;
+      if (state.bookmarks === undefined) state.bookmarks = appState.bookmarks;
+      if (state.bookmarkFolders === undefined) state.bookmarkFolders = appState.bookmarkFolders;
+      if (state.history === undefined) state.history = appState.history;
+      if (state.downloads === undefined) state.downloads = appState.downloads;
+      if (state.extensions === undefined) state.extensions = appState.extensions;
+      if (state.ntpTiles === undefined) state.ntpTiles = appState.ntpTiles;
+    }
     appState = state;
     primeFaviconCache(state);
     const wasStealth = document.body.classList.contains('stealth-cover');

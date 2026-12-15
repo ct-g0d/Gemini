@@ -6,6 +6,7 @@ const path = require('node:path');
 const fs = require('node:fs');
 
 const { AppController } = require('./main/app-controller.js');
+const { AtmosphereOverlay } = require('./main/atmosphere-overlay.js');
 const { SessionManager, browserAcceptLanguages, browserUserAgent } = require('./main/session-manager.js');
 const { Store } = require('./main/store.js');
 const { CONTENT_CORNER_RADIUS } = require('./main/tab-controller.js');
@@ -38,7 +39,7 @@ app.commandLine.appendSwitch('force-webrtc-ip-handling-policy', 'disable_non_pro
 app.commandLine.appendSwitch('disable-background-networking');
 app.commandLine.appendSwitch('disable-quic');
 app.commandLine.appendSwitch('disable-blink-features', 'AutomationControlled');
-app.commandLine.appendSwitch('enable-features', 'SpareRendererForSitePerProcess,ParallelDownloading,BackForwardCache');
+app.commandLine.appendSwitch('enable-features', 'SpareRendererForSitePerProcess,ParallelDownloading,BackForwardCache,CanvasOopRasterization');
 app.commandLine.appendSwitch('enable-gpu-rasterization');
 app.commandLine.appendSwitch('enable-zero-copy');
 app.commandLine.appendSwitch('disable-background-timer-throttling');
@@ -243,6 +244,13 @@ function buildControllers() {
 
   appController = new AppController({
     app, store, sessionManager, createBrowserWindow, createRemoteView, createOverlayView,
+    createAtmosphereOverlay: ({ parentWindow }) => new AtmosphereOverlay({
+      parentWindow,
+      BrowserWindow,
+      preloadPath: path.join(__dirname, 'atmosphere-preload.js'),
+      htmlPath: path.join(__dirname, 'renderer/atmosphere.html'),
+      enabled: !isHeadless || process.env.GEMINI_ATMOSPHERE_TEST === '1',
+    }),
     overlayUrl: path.join(__dirname, 'renderer/index.html'),
     normalizeUrl: (v) => appController?.extensions?.allows(v) ? v : normalizeNavigation(v, { searchEngine: store.getSettingsRaw()?.search?.defaultEngine || store.getSettingsRaw()?.search?.engine }),
     screenModule: screen,
@@ -358,38 +366,16 @@ if (!hasSingleInstanceLock) {
     controller.extensionsReady = Promise.all([proxyReady, controller.extensions.initialize().catch(() => { controller.extensions.records = []; })])
       .then(() => { if (!opened && !firstWindow.closed && !firstWindow.tabs.tabs.size) openInitialTabs(true); });
 
-    // Gate initial window reveal until shell + overlay + proxy + active view are ready (hard max 2.5s cap)
+    // Reveal window immediately as soon as shell UI finishes loading (hard 450ms cap; no network wait!)
     if (!isHeadless) {
-      const waitWcReady = (wc, ms = 2000) => new Promise((resolve) => {
-        if (!wc || wc.isDestroyed?.() || !wc.isLoading?.()) return resolve(true);
-        const done = () => { clearTimeout(t); wc.removeListener?.('dom-ready', done); wc.removeListener?.('did-finish-load', done); wc.removeListener?.('did-fail-load', done); resolve(true); };
-        const t = setTimeout(done, ms); t.unref?.();
-        wc.once?.('dom-ready', done); wc.once?.('did-finish-load', done); wc.once?.('did-fail-load', done);
-      });
-      const waitOverlayReady = () => new Promise((resolve) => {
-        const ov = firstWindow.overlay;
-        if (!ov || ov.loaded) return resolve(true);
-        const wc = ov.view?.webContents;
-        if (!wc || wc.isDestroyed?.()) return resolve(true);
-        const done = () => { clearTimeout(t); wc.removeListener?.('dom-ready', done); resolve(true); };
-        const t = setTimeout(done, 1500); t.unref?.();
-        wc.once?.('dom-ready', done);
-      });
-      const bootReady = Promise.all([
+      Promise.race([
         firstWindow.shellReadyPromise || Promise.resolve(true),
-        waitOverlayReady(),
-        tabsOpenedPromise.then(() => {
-          if (firstWindow.closed) return true;
-          const activeWc = firstWindow.stealthCover
-            ? firstWindow.stealthCoverView?.webContents
-            : firstWindow.tabs.getActive()?.view?.webContents;
-          return waitWcReady(activeWc, 1800);
-        }),
-      ]);
-      Promise.race([bootReady, new Promise((r) => { const t = setTimeout(r, 2500); t.unref?.(); })]).then(() => {
+        new Promise((r) => { const t = setTimeout(r, 450); t.unref?.(); }),
+      ]).then(() => {
         if (!firstWindow.closed && !firstWindow.hiddenToTray && !firstWindow.browserWindow.isDestroyed?.()) {
           firstWindow.browserWindow.show();
           firstWindow.browserWindow.focus();
+          firstWindow.atmosphereOverlay?.syncVisibility?.();
         }
       });
     }

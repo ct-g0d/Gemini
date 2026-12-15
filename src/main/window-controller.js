@@ -36,7 +36,7 @@ class WindowController {
     Object.defineProperty(this, 'mode', { value: isPriv ? 'private' : 'normal', enumerable: true });
     Object.defineProperty(this, 'privateMode', { value: isPriv, enumerable: true });
     Object.assign(this, {
-      id: opts.id, browserWindow: opts.browserWindow, overlayController: opts.overlayController || null, screenModule: opts.screenModule || null,
+      id: opts.id, browserWindow: opts.browserWindow, overlayController: opts.overlayController || null, atmosphereOverlay: opts.atmosphereOverlay || null, screenModule: opts.screenModule || null,
       onState: opts.onState || (() => {}), onClosed: opts.onClosed || (() => {}), onPrivateClose: opts.onPrivateClose || null, onNormalClose: opts.onNormalClose || null,
       stateProvider: opts.stateProvider || (() => ({})), onTabStateSaved: opts.onTabStateSaved || (() => {}),
       stealthEnabled: Boolean(opts.stealthEnabled), stealthCoverUrl: opts.stealthCoverUrl?.trim?.() || STEALTH_COVER_URL,
@@ -115,7 +115,7 @@ class WindowController {
       if (this.closed) return;
       this.closed = true; this.stopStealthTimers(); this.destroyStealthCoverView();
       if (!this.closeSnapshot && !this.privateMode) this.closeSnapshot = this.captureCloseSnapshot();
-      this.permissionManager?.clearOwner?.(this.id); this.overlayController?.destroy?.(); this.tabs.destroyAll(); this.onClosed(this);
+      this.permissionManager?.clearOwner?.(this.id); this.overlayController?.destroy?.(); this.atmosphereOverlay?.destroy?.(); this.tabs.destroyAll(); this.onClosed(this);
     });
     bw.on?.('close', (e) => {
       if (!this.closed && !this.closeRequested && !this.isQuitting() && this.onHideToTray) { e?.preventDefault?.(); this.hideToTray('close'); return; }
@@ -131,7 +131,7 @@ class WindowController {
   focusShell() { const wc = this.shellWebContents; if (!wc) return false; try { wc.focus?.(); this.focusTarget = 'shell'; return true; } catch { return false; } }
   focusRemote(t = this.tabs?.getActive()) { if (!t?.view?.webContents) return false; try { t.view.webContents.focus?.(); this.focusTarget = 'remote'; return true; } catch { return false; } }
   ownsSender(s) { return Boolean(!this.closed && s && (s === this.shellWebContents || (this.overlayController?.ownsWebContents?.(s)))); }
-  ownsWebContents(wc) { return Boolean(!this.closed && wc && (wc === this.shellWebContents || wc === this.stealthCoverView?.webContents || this.overlayController?.ownsWebContents?.(wc) || this.tabs.ownsWebContents(wc))); }
+  ownsWebContents(wc) { return Boolean(!this.closed && wc && (wc === this.shellWebContents || wc === this.stealthCoverView?.webContents || this.overlayController?.ownsWebContents?.(wc) || this.atmosphereOverlay?.ownsWebContents?.(wc) || this.tabs.ownsWebContents(wc))); }
   captureCloseSnapshot() { return this.tabs.getRestoreSnapshot(); }
   checkWatchdog() { return this.tabs.checkWatchdog(); }
 
@@ -220,6 +220,7 @@ class WindowController {
     if (this.closed) return false;
     if (this.stealthSettleTimer) { clearTimeout(this.stealthSettleTimer); this.stealthSettleTimer = null; }
     this.stealthCover = true; this.syncStealthFocusGuard(); this.syncTitleBarOverlay();
+    this.atmosphereOverlay?.setSuppressed?.(true);
     try { this.overlayController?.dismiss?.(); } catch {}
     this.tabs.setViewsSuppressed(true);
     const v = this.mountStealthCoverTopmost();
@@ -233,6 +234,7 @@ class WindowController {
     this.stealthCover = false;
     if (this.htmlFullscreen && !this.browserWindow.isFullScreen?.()) this.htmlFullscreen = false;
     this.syncStealthFocusGuard(); this.syncTitleBarOverlay();
+    this.atmosphereOverlay?.setSuppressed?.(false);
     if (this.stealthCoverView) { try { this.stealthCoverView.setVisible?.(false); this.browserWindow.contentView?.removeChildView?.(this.stealthCoverView); } catch {} this.stealthCoverAttached = false; }
     this.emitState({ immediate: true });
     try { this.shellWebContents?.invalidate?.(); } catch {}
@@ -347,7 +349,7 @@ class WindowController {
     if (this.closed || this.closeRequested) return false;
     this.closeRequested = true; this.stopStealthTimers(); this.destroyStealthCoverView();
     if (!this.privateMode) { this.closeSnapshot = this.captureCloseSnapshot(); this.onTabStateSaved?.(null, null); }
-    this.permissionManager?.clearOwner?.(this.id); this.overlayController?.dismiss?.(); this.tabs.destroyAll(); this.browserWindow.close?.(); return true;
+    this.permissionManager?.clearOwner?.(this.id); this.overlayController?.dismiss?.(); this.atmosphereOverlay?.destroy?.(); this.tabs.destroyAll(); this.browserWindow.close?.(); return true;
   }
   close() {
     if (this.closed) return false;
