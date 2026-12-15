@@ -17,6 +17,8 @@ const bridge = {
   setSidePanel: (open, view) => inv('side-panel:set', { open: Boolean(open), ...(view ? { view } : {}) }),
   reportViewport: (b) => snd('shell:viewport', b),
   preconnect: (u) => snd('shell:preconnect', u),
+  syncAtmosphere: (p) => snd('shell:atmosphere-sync', p),
+  pulseAtmosphere: (k) => snd('shell:atmosphere-pulse', k),
 
   createTab: (u, o) => inv('tabs:create', typeof u === 'object' ? u : (o ? { url: u, ...o } : u)),
   duplicateTab: (id) => inv('tabs:duplicate', id), activateTab: (id) => inv('tabs:activate', id),

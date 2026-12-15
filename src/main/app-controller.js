@@ -11,7 +11,7 @@ class AppController {
     if (!opts.store || !opts.sessionManager || typeof opts.createBrowserWindow !== 'function' || typeof opts.createRemoteView !== 'function') throw new Error('AppController dependencies are incomplete');
     Object.assign(this, {
       app: opts.app, store: opts.store, sessionManager: opts.sessionManager, createBrowserWindow: opts.createBrowserWindow,
-      createRemoteView: opts.createRemoteView, createOverlayView: opts.createOverlayView || null, overlayUrl: opts.overlayUrl || null,
+      createRemoteView: opts.createRemoteView, createOverlayView: opts.createOverlayView || null, createAtmosphereOverlay: opts.createAtmosphereOverlay || null, overlayUrl: opts.overlayUrl || null,
       normalizeUrl: opts.normalizeUrl, downloadManagers: opts.downloadManagers || {}, popupManager: opts.popupManager || null,
       certificateManager: null, screenModule: opts.screenModule || null, runtimeProvider: opts.runtimeProvider || null,
       idFactory: opts.idFactory || (() => crypto.randomUUID()), windows: new Map(), pendingStateControllers: new Set(),
@@ -73,8 +73,12 @@ class AppController {
       onState: () => { if (controller) this.emitState(controller); },
     });
 
+    const atmosphereOverlay = (!privateMode && typeof this.createAtmosphereOverlay === 'function')
+      ? this.createAtmosphereOverlay({ parentWindow: bw })
+      : null;
+
     controller = new WindowController({
-      id: windowId, browserWindow: bw, mode, sessionPartition, privateMode, overlayController, screenModule: this.screenModule,
+      id: windowId, browserWindow: bw, mode, sessionPartition, privateMode, overlayController, atmosphereOverlay, screenModule: this.screenModule,
       viewFactory: (o = {}) => this.createRemoteView({ session: targetSession, sessionPartition, privateMode, stealthCover: Boolean(o?.stealthCover) }),
       normalizeUrl: this.normalizeUrl, newTabUrl: () => (privateMode ? '' : this.extensions?.newTabUrl() || ''),
       onPopup: ({ url }) => { if (isHttpUrl(url)) controller.createTab(url, true); },
@@ -112,12 +116,13 @@ class AppController {
       if (ensureInitialTab && !controller.tabs.getActive()) controller.createTab('', true);
       this.emitState(controller, { immediate: true });
       resolveShellReady(true);
+      setImmediate(() => {
+        if (!controller.closed) {
+          controller.overlay?.warmUp?.();
+          controller.tabs?.warmSpareView?.();
+        }
+      });
     });
-    // Pre-warm overlayView & spareView immediately at 0ms so shadows, popups, and tabs work on frame 0
-    if (!controller.closed) {
-      controller.overlay?.warmUp?.();
-      controller.tabs?.warmSpareView?.();
-    }
     bw.webContents.on?.('render-process-gone', () => { if (!bw.isDestroyed?.()) { bw.webContents.once?.('did-finish-load', () => this.emitState(controller, { immediate: true })); bw.webContents.reload?.(); } });
     bw.loadFile(path.join(__dirname, '../renderer/index.html'));
     return controller;
@@ -218,15 +223,53 @@ class AppController {
   }
 
   emitModeState(mode) { for (const c of this.windows.values()) if (c.mode === mode && !c.closed) this.emitState(c); }
+  _payloadFor(c) {
+    const full = c.getState();
+    const sent = c._sentRevs;
+    const dlSig = Array.isArray(full.downloads)
+      ? full.downloads.map((d) => `${d.id}:${d.state}:${d.receivedBytes || 0}:${d.totalBytes || 0}`).join('|')
+      : '';
+    const extSig = Array.isArray(full.extensions)
+      ? full.extensions.map((e) => `${e.id}:${e.enabled ? 1 : 0}:${e.desc || ''}`).join('|')
+      : '';
+    const ntpSig = Array.isArray(full.ntpTiles)
+      ? full.ntpTiles.map((t) => `${t.url}:${t.title}`).join('|')
+      : '';
+    if (!sent) {
+      c._sentRevs = {
+        s: full.settingsRevision,
+        h: full.historyRevision,
+        b: full.bookmarkRevision,
+        d: dlSig,
+        e: extSig,
+        n: ntpSig,
+      };
+      return full;
+    }
+    const delta = { ...full, _delta: true };
+    if (sent.s === full.settingsRevision) delete delta.settings;
+    else sent.s = full.settingsRevision;
+    if (sent.h === full.historyRevision) delete delta.history;
+    else sent.h = full.historyRevision;
+    if (sent.b === full.bookmarkRevision) { delete delta.bookmarks; delete delta.bookmarkFolders; }
+    else sent.b = full.bookmarkRevision;
+    if (sent.d === dlSig) delete delta.downloads;
+    else sent.d = dlSig;
+    if (sent.e === extSig) delete delta.extensions;
+    else sent.e = extSig;
+    if (sent.n === ntpSig) delete delta.ntpTiles;
+    else sent.n = ntpSig;
+    return delta;
+  }
   emitState(c, { immediate = false } = {}) {
     if (!c || c.closed || !this.windows.has(c.id)) return;
-    if (immediate) { this.pendingStateControllers.delete(c); c.shellWebContents?.send?.('app:state', c.getState()); return; }
+    if (immediate) { this.pendingStateControllers.delete(c); c.shellWebContents?.send?.('app:state', this._payloadFor(c)); return; }
     this.pendingStateControllers.add(c);
     if (this.stateNotificationHandle !== null) return;
     this.stateNotificationHandle = setImmediate(() => {
       this.stateNotificationHandle = null;
       const list = [...this.pendingStateControllers]; this.pendingStateControllers.clear();
-      for (const t of list) if (!t.closed && this.windows.has(t.id)) t.shellWebContents?.send?.('app:state', t.getState());
+      for (const t of list) if (!t.closed && this.windows.has(t.id)) t.shellWebContents?.send?.('app:state', this._payloadFor(t));
     });
     this.stateNotificationHandle.unref?.();
   }

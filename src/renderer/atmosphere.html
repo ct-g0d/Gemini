@@ -1,0 +1,176 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="light" data-atmosphere="off" data-layout="vertical" data-vertical-side="left" data-sidebar-hidden="false" data-reduced-motion="false">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; script-src 'self' 'unsafe-inline'" />
+  <title>Atmosphere</title>
+  <style>
+    :root {
+      --h-text: #181A1D;
+      --h-vtab-effective-w: 200px;
+      --app-theme-accent: #3551D2;
+      --app-theme-foreground: #181A1D;
+      --app-theme-text: #181A1D;
+      --app-theme-surface: #FFFFFF;
+      --app-theme-border: rgba(15, 23, 42, 0.095);
+    }
+    html[data-theme="dark"] {
+      --h-text: #EFEFF0;
+      --app-theme-foreground: #EFEFF0;
+      --app-theme-text: #EFEFF0;
+      --app-theme-surface: #282B32;
+      --app-theme-border: rgba(255, 255, 255, 0.095);
+    }
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      background: transparent !important;
+      overflow: hidden !important;
+      pointer-events: none !important;
+      user-select: none !important;
+    }
+    .atmo-anchor {
+      position: fixed;
+      pointer-events: none;
+      visibility: hidden;
+    }
+    .t3plus-holiday-lights {
+      position: fixed;
+      top: 0;
+      left: 0;
+      right: 0;
+      height: 32px;
+      pointer-events: none;
+      z-index: 48;
+      overflow: visible;
+      user-select: none;
+    }
+    .t3plus-holiday-lights > svg {
+      display: block;
+      width: 100%;
+      height: 32px;
+    }
+    .t3plus-holiday-lights > svg.t3plus-bulb-layer {
+      position: absolute;
+      top: 0;
+      left: 0;
+      will-change: opacity;
+      animation: t3plus-bulb-breathe var(--t3h-dur, 5.4s) ease-in-out var(--t3h-delay, 0s) infinite;
+    }
+    .t3plus-holiday-lights-wire {
+      stroke: color-mix(in srgb, var(--h-text) 34%, transparent);
+    }
+    .t3plus-bulb-cap {
+      fill: color-mix(in srgb, var(--h-text) 56%, transparent);
+    }
+    @keyframes t3plus-bulb-breathe {
+      0%, 100% { opacity: 0.42; }
+      50% { opacity: 0.96; }
+    }
+    .t3plus-holiday-lights.t3plus-hw-top-webs { height: 68px; }
+    .t3plus-holiday-lights.t3plus-hw-top-webs > svg { height: 68px; }
+
+    /* Full-window click-through sky animations (Rudolph/Santa sleigh, snow, fireworks, lanterns, petals) pass ON TOP of webpages */
+    .t3plus-holiday-sky,
+    .t3plus-ambient-snow {
+      position: fixed;
+      top: 0;
+      left: 0;
+      pointer-events: none;
+      z-index: 44;
+      user-select: none;
+      contain: strict;
+    }
+    .t3plus-holiday-burst {
+      position: fixed;
+      pointer-events: none;
+      z-index: 46;
+      user-select: none;
+      contain: strict;
+    }
+    .t3plus-floor-snow {
+      position: fixed;
+      left: 0;
+      bottom: 0;
+      pointer-events: none;
+      z-index: 45;
+      user-select: none;
+      contain: strict;
+    }
+    html[data-layout="vertical"]:not([data-vertical-side="right"]):not([data-atmosphere="christmas"]) .t3plus-floor-snow {
+      clip-path: inset(0 calc(100% - var(--h-vtab-effective-w, 0px)) 0 0);
+    }
+    html[data-layout="vertical"][data-vertical-side="right"]:not([data-atmosphere="christmas"]) .t3plus-floor-snow {
+      clip-path: inset(0 0 0 calc(100% - var(--h-vtab-effective-w, 0px)));
+    }
+    html[data-sidebar-hidden="true"] .t3plus-floor-snow { opacity: 0; }
+    .t3plus-santa-hat, .t3plus-hw-web, .t3plus-hw-eyes { pointer-events: none; }
+    @media (prefers-reduced-motion: reduce) {
+      .t3plus-holiday-lights > svg.t3plus-bulb-layer { animation: none; }
+    }
+    html[data-reduced-motion="true"] .t3plus-holiday-lights > svg.t3plus-bulb-layer { animation: none; }
+  </style>
+</head>
+<body>
+  <div id="location-bar" class="atmo-anchor"><input id="omnibox-input" type="text" tabindex="-1" aria-hidden="true" /></div>
+  <div id="main-area" class="atmo-anchor"></div>
+  <div id="vertical-sidebar" class="atmo-anchor"></div>
+  <script src="./t3plus/bundle.js"></script>
+  <script>
+    (function () {
+      'use strict';
+      const root = document.documentElement;
+      const locEl = document.getElementById('location-bar');
+      const inpEl = document.getElementById('omnibox-input');
+      const mainEl = document.getElementById('main-area');
+      const sideEl = document.getElementById('vertical-sidebar');
+
+      const applyRect = (el, r) => {
+        if (!el || !r) return;
+        el.style.left = Math.round(r.left || 0) + 'px';
+        el.style.top = Math.round(r.top || 0) + 'px';
+        el.style.width = Math.max(0, Math.round(r.width || 0)) + 'px';
+        el.style.height = Math.max(0, Math.round(r.height || 0)) + 'px';
+      };
+
+      const applyPayload = (p) => {
+        if (!p || typeof p !== 'object') return;
+        root.dataset.theme = p.theme === 'dark' ? 'dark' : 'light';
+        root.dataset.atmosphere = p.atmosphere || 'off';
+        root.dataset.verticalSide = p.verticalSide === 'right' ? 'right' : 'left';
+        root.dataset.sidebarHidden = String(Boolean(p.sidebarHidden));
+        root.dataset.reducedMotion = String(Boolean(p.reducedMotion));
+        if (typeof p.vtabEffectiveW === 'number') {
+          root.style.setProperty('--h-vtab-effective-w', p.vtabEffectiveW + 'px');
+        }
+        if (p.primary) root.style.setProperty('--app-theme-accent', p.primary);
+        if (p.rects) {
+          applyRect(locEl, p.rects.locBar);
+          applyRect(mainEl, p.rects.mainArea);
+          applyRect(sideEl, p.rects.sidebar);
+        }
+        const t3 = window.__heliumT3Themes;
+        if (t3) {
+          t3.setTheme(p.atmosphere || 'off');
+          if (p.atmosphere && p.atmosphere !== 'off') t3.sync();
+        }
+      };
+
+      if (window.atmosphereBridge) {
+        window.atmosphereBridge.onSync(applyPayload);
+        window.atmosphereBridge.onPulse((kind) => {
+          if (kind === 'type' && inpEl) {
+            inpEl.dispatchEvent(new Event('input', { bubbles: true }));
+          } else if (kind === 'send' && inpEl) {
+            inpEl.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+          }
+        });
+        window.atmosphereBridge.ready();
+      }
+    })();
+  </script>
+</body>
+</html>

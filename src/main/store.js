@@ -363,7 +363,7 @@ class Store {
       return true;
     } catch (err) { this.dirty = true; this.lastFlushError = err; return false; }
   }
-  scheduleSave(ms = 600) {
+  scheduleSave(ms = 1500) {
     this.dirty = true;
     const delay = Math.max(0, Number(ms) || 0), dueAt = Date.now() + delay;
     if (this.saveTimer && this.saveDueAt <= dueAt) return;
@@ -382,7 +382,9 @@ class Store {
     if (privateMode) return null;
     const next = normalizeSessionRestore(snap, { now: this.now, idFactory: this.idFactory });
     const prev = this.data.sessionRestore;
-    const unchanged = prev && prev.cleanExit === next.cleanExit && JSON.stringify(prev.windows) === JSON.stringify(next.windows);
+    const nextWinJson = JSON.stringify(next.windows);
+    const unchanged = prev && prev.cleanExit === next.cleanExit && this._lastSessionWinJson === nextWinJson;
+    this._lastSessionWinJson = nextWinJson;
     this.data.sessionRestore = next;
     if (!unchanged) this.scheduleSave();
     return this.data.sessionRestore;

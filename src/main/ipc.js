@@ -84,6 +84,15 @@ function registerIpc({ ipcMain, appController, dialogModule = null, shellModule 
   h('tabs:find', (o, p = {}) => o.tabs.findInPage(p.text, p));
   h('tabs:find-stop', (o, a) => o.tabs.stopFind(a || 'clearSelection'));
   h('tabs:set-layout', (o, l) => o.tabs.setLayout(l));
+  let cachedMetrics = null;
+  let cachedMetricsAt = 0;
+  const getAppMetricsCached = () => {
+    const now = Date.now();
+    if (cachedMetrics && (now - cachedMetricsAt) < 1500) return cachedMetrics;
+    cachedMetrics = electron.app?.getAppMetrics?.() || [];
+    cachedMetricsAt = now;
+    return cachedMetrics;
+  };
   h('tabs:preview', async (o, tabId) => {
     const t = o.tabs.getTab(tabId);
     if (!t || t.destroyed) return null;
@@ -94,7 +103,7 @@ function registerIpc({ ipcMain, appController, dialogModule = null, shellModule 
     if (wc && !wc.isDestroyed?.()) {
       try {
         const pid = wc.getOSProcessId?.();
-        const metrics = electron.app?.getAppMetrics?.() || [];
+        const metrics = getAppMetricsCached();
         const match = metrics.find((m) => m && m.pid === pid);
         if (match?.memory) {
           memoryKb = Number(match.memory.workingSetSize || match.memory.privateBytes || 0) || null;
@@ -104,7 +113,15 @@ function registerIpc({ ipcMain, appController, dialogModule = null, shellModule 
         }
       } catch {}
     }
-    const thumbnail = (!t.localPage && !sleeping) ? await o.tabs.captureTabThumbnail(t) : (t.thumbnail || null);
+    const hasFreshThumb = Boolean(t.thumbnail && t.thumbnailUrl === t.url);
+    let thumbnail = t.thumbnail || null;
+    if (!t.localPage && !sleeping) {
+      if (hasFreshThumb) {
+        if ((Date.now() - (t.thumbnailAt || 0)) >= 12000) o.tabs.captureTabThumbnail(t).catch(() => {});
+      } else {
+        thumbnail = await o.tabs.captureTabThumbnail(t);
+      }
+    }
     return {
       id: t.id,
       title: t.title || 'New Tab',
@@ -328,6 +345,15 @@ function registerIpc({ ipcMain, appController, dialogModule = null, shellModule 
   h('context-menu', (o, p = {}) => o.overlay?.show?.({ surfaceType: 'menu', payload: { contextMenu: true, ...p }, bounds: p.anchor }));
 
   ipcMain.on('shell:viewport', (e, b) => { try { ownerFor(e).setViewport(validateViewport(b)); } catch {} });
+  ipcMain.on('shell:atmosphere-sync', (e, p) => { try { ownerFor(e).atmosphereOverlay?.sync?.(p); } catch {} });
+  ipcMain.on('shell:atmosphere-pulse', (e, k) => { try { ownerFor(e).atmosphereOverlay?.pulse?.(k); } catch {} });
+  ipcMain.on('atmosphere:ready', (e) => {
+    try {
+      for (const c of appController.windows?.values?.() || []) {
+        if (!c.closed && c.atmosphereOverlay?.ownsWebContents?.(e.sender)) { c.atmosphereOverlay.handleReady(); break; }
+      }
+    } catch {}
+  });
   ipcMain.on('shell:preconnect', (e, url) => {
     try {
       if (typeof url !== 'string' || !isHttpUrl(url)) return;

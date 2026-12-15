@@ -138,7 +138,7 @@ class TabController {
     this._notifyHandle = setImmediate(() => { this._notifyHandle = null; if (this._metaNotifyTimer) { clearTimeout(this._metaNotifyTimer); this._metaNotifyTimer = null; } this._emitNotify(); });
     this._notifyHandle.unref?.();
   }
-  notifyMetadata(ms = 32) {
+  notifyMetadata(ms = 50) {
     if (this._notifyHandle || this._metaNotifyTimer) return;
     this._metaNotifyTimer = setTimeout(() => { this._metaNotifyTimer = null; this._emitNotify(); }, ms);
     this._metaNotifyTimer.unref?.();
@@ -967,7 +967,7 @@ class TabController {
     const wc = tab.view.webContents;
     if (safeCall(wc, 'isDestroyed') === true || typeof wc.capturePage !== 'function') return tab.thumbnail || null;
     const now = Date.now();
-    if (!force && tab.thumbnail && tab.thumbnailUrl === tab.url && (now - (tab.thumbnailAt || 0)) < 4000) return tab.thumbnail;
+    if (!force && tab.thumbnail && tab.thumbnailUrl === tab.url && (now - (tab.thumbnailAt || 0)) < 15000) return tab.thumbnail;
     if (tab.viewState !== 'live') return tab.thumbnail || null;
     if (tab._thumbInFlight) return tab._thumbInFlight;
     tab._thumbInFlight = (async () => {
