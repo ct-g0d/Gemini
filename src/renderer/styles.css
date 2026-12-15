@@ -2306,7 +2306,8 @@ body.stealth-dark .stealth-bar { background: #212121; color: #ececec; }
 body.stealth-cover { background: #ffffff; }
 body.stealth-cover.stealth-dark { background: #212121; }
 body.stealth-cover #browser-view,
-body.stealth-cover header { display: none !important; }
+body.stealth-cover header,
+body.stealth-cover [data-t3plus-owned] { display: none !important; }
 
 body.native-titlebar .window-controls { width: 138px; flex-shrink: 0; -webkit-app-region: no-drag; }
 body.native-titlebar .window-controls .h-win-btn { display: none !important; }

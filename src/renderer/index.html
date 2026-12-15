@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="en" data-theme="light" data-accent="grayscale" data-atmosphere="off" data-ambient-glow="false" data-density="default" data-layout="vertical" data-rounded-frame="true" data-centered-bar="true" data-minimal-url="true" data-show-progress="true" data-show-home="true" data-show-zoom="true" data-zen="false" data-zen-sidebar-pinned="false" data-zen-top-pinned="false" data-vertical-collapsed="false" data-vertical-side="left" data-vertical-expand-hover="true" data-bookmarks="false" data-dynamic-tabs="true" data-side-panel="false" data-side-panel-right="true">
+<html lang="en" data-theme="light" data-accent="grayscale" data-atmosphere="off" data-ambient-glow="true" data-density="default" data-layout="vertical" data-rounded-frame="true" data-centered-bar="true" data-minimal-url="true" data-show-progress="true" data-show-home="true" data-show-zoom="true" data-zen="false" data-zen-sidebar-pinned="false" data-zen-top-pinned="false" data-vertical-collapsed="false" data-vertical-side="left" data-vertical-expand-hover="true" data-bookmarks="false" data-dynamic-tabs="true" data-side-panel="false" data-side-panel-right="true">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
@@ -34,6 +34,7 @@
     <!-- TopContainerView -->
     <header id="top-container" class="h-top-container">
       <div id="atmosphere-top-layer" class="h-atmo-top" aria-hidden="true"></div>
+      <canvas id="atmosphere-sky-canvas" class="h-atmo-sky-canvas" aria-hidden="true" hidden></canvas>
       <!-- HorizontalTabStripRegionView -->
       <div id="tabstrip-region" class="h-tabstrip-region">
         <div id="tabstrip-scroll" class="h-tabstrip-scroll" role="tablist" aria-label="Tabs"></div>
@@ -167,6 +168,9 @@
           <svg viewBox="0 0 24 24" fill="none"><path d="M10.86 13.14h-4.93q-0.48 0 -0.81 -0.33A1.1 1.1 0 0 1 4.8 12q0 -0.48 0.33 -0.81q0.33 -0.33 0.81 -0.33h4.93v-4.93q0 -0.48 0.33 -0.81q0.33 -0.33 0.81 -0.33q0.48 0 0.81 0.33q0.33 0.33 0.33 0.81v4.93h4.93q0.48 0 0.81 0.33q0.33 0.33 0.33 0.81q0 0.48 -0.33 0.81a1.1 1.1 0 0 1 -0.81 0.33h-4.93v4.93q0 0.48 -0.33 0.81a1.1 1.1 0 0 1 -0.81 0.33q-0.48 0 -0.81 -0.33a1.1 1.1 0 0 1 -0.33 -0.81Zm0 0Z" fill="currentColor"/></svg>
           <span class="h-vtab-new-label">New Tab</span>
         </button>
+        <div id="atmosphere-sidebar-stage" class="h-atmo-sidebar-stage" aria-hidden="true" hidden>
+          <canvas id="atmosphere-sidebar-canvas"></canvas>
+        </div>
         <div id="vertical-resize" class="h-vertical-resize" title="Drag to resize vertical tabs"><div class="h-vertical-resize-handle"></div></div>
       </aside>
 
