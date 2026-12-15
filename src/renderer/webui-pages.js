@@ -1783,7 +1783,7 @@ window.HeliumWebUI = (function () {
           <h2 class="he-section-title">Appearance</h2>
           <div class="he-card">
             ${selectHtml({
-              sec: 'appearance', key: 'theme', value: ap.theme,
+              sec: 'appearance', key: 'theme', value: ap.theme === 'system' ? 'device' : (ap.theme || 'device'),
               label: 'Mode',
               options: [
                 { value: 'light',  label: 'Light' },
@@ -2765,12 +2765,17 @@ window.HeliumWebUI = (function () {
           if (hue !== undefined && hue !== '') {
             const h = Number(hue);
             ap.customHue = h;
+            ap.atmosphereTheme = 'off';
             renderSettingsMainContent(scope);
+            api.updateSetting('appearance', 'atmosphereTheme', 'off');
             api.updateSetting('appearance', 'customHue', h);
           } else {
             ap.accent = id;
             ap.customHue = null;
+            ap.atmosphereTheme = 'off';
             renderSettingsMainContent(scope);
+            api.updateSetting('appearance', 'atmosphereTheme', 'off');
+            api.updateSetting('appearance', 'customHue', null);
             api.updateSetting('appearance', 'accent', id);
           }
         });
@@ -2806,7 +2811,9 @@ window.HeliumWebUI = (function () {
         btn.addEventListener('click', () => {
           const nextAtmo = btn.dataset.atmosphereTheme || 'off';
           ap.atmosphereTheme = nextAtmo;
+          if (nextAtmo !== 'off') ap.customHue = null;
           renderSettingsMainContent(scope);
+          if (nextAtmo !== 'off') api.updateSetting('appearance', 'customHue', null);
           api.updateSetting('appearance', 'atmosphereTheme', nextAtmo);
         });
       });
@@ -4020,7 +4027,7 @@ window.HeliumWebUI = (function () {
           <div class="he-sp-segmented">
             <button type="button" class="he-sp-seg-btn ${ap.theme === 'light' ? 'is-active' : ''}" data-sp-theme="light">Light</button>
             <button type="button" class="he-sp-seg-btn ${ap.theme === 'dark' ? 'is-active' : ''}" data-sp-theme="dark">Dark</button>
-            <button type="button" class="he-sp-seg-btn ${ap.theme === 'device' ? 'is-active' : ''}" data-sp-theme="device">Device</button>
+            <button type="button" class="he-sp-seg-btn ${(ap.theme === 'device' || ap.theme === 'system') ? 'is-active' : ''}" data-sp-theme="device">Device</button>
           </div>
           <div class="he-theme-swatches" style="margin-top:10px;" role="radiogroup" aria-label="Theme color swatches">
             ${THEME_SWATCHES.map((sw) => {
@@ -4114,8 +4121,11 @@ window.HeliumWebUI = (function () {
     container.querySelectorAll('[data-sp-swatch]').forEach((b) => {
       b.addEventListener('click', () => {
         if (b.dataset.spHue !== undefined && b.dataset.spHue !== '') {
+          api.updateSetting('appearance', 'atmosphereTheme', 'off');
           api.updateSetting('appearance', 'customHue', Number(b.dataset.spHue));
         } else {
+          api.updateSetting('appearance', 'atmosphereTheme', 'off');
+          api.updateSetting('appearance', 'customHue', null);
           api.updateSetting('appearance', 'accent', b.dataset.spSwatch);
         }
       });

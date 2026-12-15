@@ -127,6 +127,11 @@
       } else if (msg.theme) {
         root.dataset.theme = msg.theme === 'dark' ? 'dark' : 'light';
       }
+      const cssVars = msg.payload?.themeVars;
+      for (const k of ['--h-primary', '--h-primary-hover', '--h-focus-ring', '--h-accent-soft', '--h-frame', '--h-bar-bg', '--h-bar-bg-hover', '--h-tab-hover', '--h-border']) {
+        if (cssVars && cssVars[k]) root.style.setProperty(k, cssVars[k]);
+        else root.style.removeProperty(k);
+      }
       ovRoot.hidden = false;
 
       if (msg.surfaceType === 'html-mirror') {
@@ -689,6 +694,76 @@
     root.style.setProperty('--h-centered-right', '0px');
   }
 
+  const darkMedia = window.matchMedia ? window.matchMedia('(prefers-color-scheme: dark)') : null;
+  function resolveThemeMode(raw) {
+    if (raw === 'dark') return 'dark';
+    if (raw === 'light') return 'light';
+    return darkMedia?.matches ? 'dark' : 'light';
+  }
+  const CUSTOM_HUE_KEYS = ['--h-primary', '--h-primary-hover', '--h-focus-ring', '--h-accent-soft', '--h-frame', '--h-bar-bg', '--h-bar-bg-hover', '--h-tab-hover', '--h-border'];
+  let activeThemeVars = null;
+  function applyCustomHueVars(hue, mode) {
+    const valid = hue !== null && hue !== undefined && hue !== '' && Number.isFinite(Number(hue));
+    if (!valid) {
+      activeThemeVars = null;
+      for (const k of CUSTOM_HUE_KEYS) root.style.removeProperty(k);
+      return;
+    }
+    const h = ((Number(hue) % 360) + 360) % 360;
+    const dark = mode === 'dark';
+    const vars = dark ? {
+      '--h-primary': `hsl(${h}, 78%, 68%)`,
+      '--h-primary-hover': `hsl(${h}, 84%, 76%)`,
+      '--h-focus-ring': `hsl(${h}, 78%, 68%)`,
+      '--h-accent-soft': `hsla(${h}, 78%, 65%, 0.18)`,
+      '--h-frame': `hsl(${h}, 22%, 10%)`,
+      '--h-bar-bg': `hsla(${h}, 20%, 19%, 0.92)`,
+      '--h-bar-bg-hover': `hsla(${h}, 22%, 24%, 0.96)`,
+      '--h-tab-hover': `hsla(${h}, 60%, 70%, 0.10)`,
+      '--h-border': `hsla(${h}, 50%, 75%, 0.13)`,
+    } : {
+      '--h-primary': `hsl(${h}, 66%, 46%)`,
+      '--h-primary-hover': `hsl(${h}, 70%, 39%)`,
+      '--h-focus-ring': `hsl(${h}, 66%, 46%)`,
+      '--h-accent-soft': `hsla(${h}, 66%, 48%, 0.12)`,
+      '--h-frame': `hsl(${h}, 28%, 92%)`,
+      '--h-bar-bg': 'rgba(255, 255, 255, 0.88)',
+      '--h-bar-bg-hover': '#FFFFFF',
+      '--h-tab-hover': `hsla(${h}, 60%, 45%, 0.08)`,
+      '--h-border': `hsla(${h}, 50%, 35%, 0.14)`,
+    };
+    activeThemeVars = vars;
+    for (const [k, v] of Object.entries(vars)) root.style.setProperty(k, v);
+  }
+  function getRouteInfo() {
+    const pv = (appState && appState.settings && appState.settings.privacy) || {};
+    const mode = pv.proxyMode || 'system';
+    const rules = String(pv.proxyRules || '');
+    if (mode === 'direct') return { id: 'direct', badge: 'OFF', label: 'Direct (None)', active: false };
+    if (mode === 'dove' || rules.includes('17897')) return { id: 'dove', badge: 'DOVE', label: 'Dove (17897)', active: true };
+    if (mode === 'lisahost' || rules.includes('28443')) return { id: 'lisahost', badge: 'LISA', label: 'Lisahost (28443)', active: true };
+    if (mode === 'system') return { id: 'system', badge: 'SYS', label: 'System Proxy', active: false };
+    return { id: 'custom', badge: 'PROXY', label: 'Custom Proxy', active: true };
+  }
+  function openInternalTab(url) {
+    const targetBase = String(url || '').split('?')[0].split('#')[0];
+    const existing = (appState?.tabs || []).find((t) => {
+      const tu = normalizeInternalUrl(t).split('?')[0].split('#')[0];
+      return tu === targetBase || (targetBase.startsWith('helium://settings') && tu.startsWith('helium://settings'));
+    });
+    if (existing) {
+      const curExact = normalizeInternalUrl(existing);
+      api.activateTab(existing.id).then(() => {
+        if (curExact !== url) api.navigate(url);
+      });
+      return;
+    }
+    const active = getActiveTab();
+    const curUrl = active ? normalizeInternalUrl(active) : '';
+    if (!curUrl || curUrl === 'helium://newtab') api.navigate(url);
+    else api.createTab(url);
+  }
+
   let lastDomStateSig = '';
 
   function applyStateToDom() {
@@ -700,15 +775,17 @@
     const activeTabForSig = getActiveTab();
     const activeContainerForSig = getTabContainer(activeTabForSig);
     const peForSig = (appState && appState.settings && appState.settings.people) || {};
+    const resolvedTheme = resolveThemeMode(p.theme);
+    const routeInfo = getRouteInfo();
     const domStateSig = JSON.stringify([
-      p.theme || 'light', p.accent || 'grayscale', p.atmosphereTheme || 'off', Boolean(p.zen),
+      resolvedTheme, p.accent || 'grayscale', p.customHue ?? null, p.atmosphereTheme || 'off', Boolean(p.zen),
       Boolean(p.zenSidebarPinned), Boolean(p.zenTopPinned), p.showProgressBar !== false, showHome,
       p.showZoomIndicator !== false, Boolean(p.roundedFrame), Boolean(p.bookmarksBar),
       p.verticalSide === 'right' ? 'right' : 'left', Boolean(p.verticalCollapsed), Boolean(p.verticalExpandOnHover),
       tabCount > 1, Boolean(appState?.sidePanelOpen), appState?.sidePanelView || '', p.sidePanelRight !== false,
       Boolean(appState?.incognito), perf.dimHibernatedTabs !== false,
       Boolean(appState?.settings?.accessibility?.reducedMotion), customVtabWidth,
-      Boolean(appState?.ublockEnabled), activeContainerForSig?.id || '', peForSig.activeProfileId || '',
+      Boolean(appState?.ublockEnabled), routeInfo.id, activeContainerForSig?.id || '', peForSig.activeProfileId || '',
       peForSig.profileName || '', (peForSig.profiles || []).length, tb,
     ]);
     if (domStateSig === lastDomStateSig) {
@@ -723,9 +800,18 @@
 
     root.dataset.layout = 'vertical';
     root.dataset.density = 'default';
-    root.dataset.theme = p.theme || 'light';
+    root.dataset.theme = resolvedTheme;
+    const atmo = p.atmosphereTheme || 'off';
     root.dataset.accent = p.accent || 'grayscale';
-    root.dataset.atmosphere = p.atmosphereTheme || 'off';
+    root.dataset.atmosphere = atmo;
+    applyCustomHueVars(atmo === 'off' ? p.customHue : null, resolvedTheme);
+    const routeBtn = $('btn-route');
+    const routeBadge = $('route-badge');
+    if (routeBtn && routeBadge) {
+      routeBadge.textContent = routeInfo.badge;
+      routeBtn.classList.toggle('is-proxy', routeInfo.active);
+      routeBtn.title = `Connection route: ${routeInfo.label}`;
+    }
     root.dataset.ambientGlow = String(p.ambientPageGlow !== false);
     root.dataset.zen = String(Boolean(p.zen));
     root.dataset.zenSidebarPinned = String(Boolean(p.zenSidebarPinned));
@@ -1055,11 +1141,11 @@
       density: root.dataset.density || 'default',
       incognito: root.dataset.incognito || 'false',
     };
-    const payloadKey = `${boundsMode}|${bounds ? `${bounds.x},${bounds.y},${bounds.width},${bounds.height}` : ''}|${themeAttrs.theme}|${themeAttrs.accent}|${html}`;
+    const payloadKey = `${boundsMode}|${bounds ? `${bounds.x},${bounds.y},${bounds.width},${bounds.height}` : ''}|${themeAttrs.theme}|${themeAttrs.accent}|${themeAttrs.atmosphere}|${activeThemeVars ? activeThemeVars['--h-primary'] : ''}|${html}`;
     if (overlayMirrorActive && payloadKey === lastOverlayPayloadKey) return;
     lastOverlayPayloadKey = payloadKey;
     overlayMirrorActive = true;
-    api.showOverlay('html-mirror', { html, themeAttrs, boundsMode }, bounds, { focus: !onlyPanelEl });
+    api.showOverlay('html-mirror', { html, themeAttrs, themeVars: activeThemeVars, boundsMode }, bounds, { focus: !onlyPanelEl });
   }
 
   function scheduleOverlayMirror() {
@@ -1587,6 +1673,7 @@
       btn.dataset.nav = bm.url;
       btn.dataset.bmId = bm.id;
       btn.innerHTML = `${faviconSvgForUrl(bm.url, bm.favicon)}<span>${esc(bm.title)}</span>`;
+      btn.addEventListener('mouseenter', () => { if (isRemoteUrl(bm.url)) api.preconnect?.(bm.url); });
       btn.addEventListener('click', () => api.navigate(bm.url));
       btn.addEventListener('auxclick', (e) => {
         if (e.button === 1) {
@@ -2000,6 +2087,7 @@
       vp.querySelectorAll('.h-ntp-tile[data-nav]').forEach((b) => {
         const tileUrl = b.dataset.nav;
         const tile = tiles.find((x) => x.url === tileUrl) || { title: b.querySelector('.h-ntp-tile-title')?.textContent || tileUrl, url: tileUrl };
+        b.addEventListener('mouseenter', () => { if (isRemoteUrl(tileUrl)) api.preconnect?.(tileUrl); });
         b.addEventListener('click', () => api.navigate(tileUrl));
         b.addEventListener('keydown', (e) => {
           if (e.key === 'Enter' || e.key === ' ') {
@@ -2022,7 +2110,7 @@
       });
       vp.querySelectorAll('[data-del-tile]').forEach((b) => b.addEventListener('click', (e) => { e.stopPropagation(); api.removeNtpTile?.(b.dataset.delTile); }));
       vp.querySelector('#btn-ntp-add')?.addEventListener('click', () => openModal('add-ntp-tile'));
-      vp.querySelector('#btn-ntp-customize')?.addEventListener('click', () => api.navigate('helium://settings/appearance'));
+      vp.querySelector('#btn-ntp-customize')?.addEventListener('click', () => openInternalTab('helium://settings/appearance'));
       return;
     }
 
@@ -2187,7 +2275,7 @@
     sub.style.left = `${Math.round(left)}px`;
     sub.style.top = `${Math.round(top)}px`;
 
-    sub.querySelectorAll('[data-nav]').forEach((b) => b.addEventListener('click', () => { closePopups(); api.navigate(b.dataset.nav); }));
+    sub.querySelectorAll('[data-nav]').forEach((b) => b.addEventListener('click', () => { closePopups(); const u = b.dataset.nav; if (u.startsWith('helium://')) openInternalTab(u); else api.navigate(u); }));
     sub.querySelectorAll('[data-cmd]').forEach((b) => b.addEventListener('click', () => { closePopups(); runMenuCmd(b.dataset.cmd); }));
     sub.querySelectorAll('[data-reopen-url]').forEach((b) => b.addEventListener('click', () => { closePopups(); api.restoreRecentlyClosed(b.dataset.reopenUrl); }));
     sub.querySelectorAll('[data-toggle-grp]').forEach((b) => b.addEventListener('click', () => { closePopups(); const g = appState.groups.find((x) => x.id === b.dataset.toggleGrp); if (g) api.setGroupCollapsed(g.id, !g.collapsed); }));
@@ -2224,18 +2312,18 @@
     if (cmd === 'new-tab') api.createTab('helium://newtab');
     else if (cmd === 'new-window') api.openNewWindow?.({ incognito: false });
     else if (cmd === 'new-incognito') api.openNewWindow?.({ incognito: true });
-    else if (cmd === 'downloads') api.navigate('helium://downloads');
-    else if (cmd === 'extensions') api.navigate('helium://extensions');
+    else if (cmd === 'downloads') openInternalTab('helium://downloads');
+    else if (cmd === 'extensions') openInternalTab('helium://extensions');
     else if (cmd === 'clear-data') openModal('delete-data');
     else if (cmd === 'fullscreen') { api.toggleFullscreen ? api.toggleFullscreen() : (document.fullscreenElement ? document.exitFullscreen?.() : document.documentElement.requestFullscreen?.()); }
     else if (cmd === 'print') (api.print ? api.print() : window.print());
-    else if (cmd === 'about') api.navigate('helium://settings/about');
-    else if (cmd === 'settings') api.navigate('helium://settings/appearance');
+    else if (cmd === 'about') openInternalTab('helium://settings/about');
+    else if (cmd === 'settings') openInternalTab('helium://settings/appearance');
     else if (cmd === 'exit') api.closeWindow();
     else if (cmd === 'bookmark-tab') openBookmarkBubble();
     else if (cmd === 'toggle-bookmarks-bar') api.updateSetting('appearance', 'bookmarksBar', !p.bookmarksBar);
     else if (cmd === 'side-bookmarks') api.setSidePanel(true, 'bookmarks');
-    else if (cmd === 'side-customize') api.navigate('helium://settings/appearance');
+    else if (cmd === 'side-customize') openInternalTab('helium://settings/appearance');
     else if (cmd === 'new-group') api.createGroup({ tabId: tab?.id });
     else if (cmd === 'open-ubo') openBubble('ublock-bubble', $('btn-ublock'), renderUblockBubble);
     else if (cmd === 'find') openFind();
@@ -2254,13 +2342,37 @@
   const ALL_POPUPS = [
     'app-menu', 'app-submenu', 'profile-bubble', 'page-info-bubble',
     'bookmark-bubble', 'extensions-bubble', 'ublock-bubble',
-    'tab-search-bubble', 'downloads-bubble', 'media-bubble',
+    'tab-search-bubble', 'downloads-bubble', 'media-bubble', 'route-menu',
     'tab-menu', 'tab-submenu', 'split-menu', 'group-editor-bubble', 'window-menu', 'window-submenu',
   ];
   const ANCHOR_BTNS = [
     'btn-app-menu', 'btn-profile', 'btn-page-info', 'btn-bookmark-star',
-    'btn-extensions', 'btn-ublock', 'btn-tab-search', 'btn-split-view', 'btn-downloads', 'btn-media',
+    'btn-extensions', 'btn-ublock', 'btn-tab-search', 'btn-split-view', 'btn-downloads', 'btn-media', 'btn-route',
   ];
+
+  function renderRouteMenu(el) {
+    const cur = getRouteInfo().id;
+    const routes = [
+      { id: 'system', label: 'System Proxy', sub: 'OS default' },
+      { id: 'dove', label: 'Dove', sub: '127.0.0.1:17897' },
+      { id: 'lisahost', label: 'Lisahost', sub: '127.0.0.1:28443' },
+      { id: 'direct', label: 'Direct (None)', sub: 'No proxy' },
+    ];
+    el.innerHTML = routes.map((r) => `
+      <button class="h-menu-item" type="button" data-route="${r.id}">
+        <span class="h-menu-icon">${cur === r.id ? vecSvg(VEC.check) : ''}</span>
+        <span class="h-menu-text">${esc(r.label)}</span>
+        <kbd>${esc(r.sub)}</kbd>
+      </button>
+    `).join('');
+    el.querySelectorAll('[data-route]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const id = btn.dataset.route;
+        closePopups();
+        api.setRoute?.(id).then(() => showToast(`Route: ${routes.find((r) => r.id === id)?.label || id}`));
+      });
+    });
+  }
 
   function closePopups(exceptId) {
     hideTabHoverCard();
@@ -2327,7 +2439,7 @@
       <div class="h-menu-sep"></div>
       <button class="h-menu-item" id="prof-bubble-add" type="button">${menuIconHtml('personAdd')}<span class="h-menu-text">Add profile</span></button>
     `;
-    el.querySelectorAll('[data-nav]').forEach((b) => b.addEventListener('click', () => { closePopups(); api.navigate(b.dataset.nav); }));
+    el.querySelectorAll('[data-nav]').forEach((b) => b.addEventListener('click', () => { closePopups(); openInternalTab(b.dataset.nav); }));
     el.querySelectorAll('[data-prof-switch]').forEach((b) => b.addEventListener('click', () => { closePopups(); api.switchProfile?.(b.dataset.profSwitch); }));
     el.querySelector('#prof-bubble-add')?.addEventListener('click', () => { closePopups(); openModal('add-profile'); });
   }
@@ -2374,7 +2486,7 @@
         if (siteNoiseOn && origin) nextEx.push({ origin, allow: true });
         api.updateSetting('privacy', 'noiseExceptions', nextEx).then(() => renderPageInfoBubble(el, 'noise'));
       });
-      el.querySelectorAll('[data-nav]').forEach((b) => b.addEventListener('click', () => { closePopups(); api.navigate(b.dataset.nav); }));
+      el.querySelectorAll('[data-nav]').forEach((b) => b.addEventListener('click', () => { closePopups(); openInternalTab(b.dataset.nav); }));
       return;
     }
 
@@ -2402,7 +2514,7 @@
       </div>
     `;
     el.querySelector('#pi-cookies-btn').addEventListener('click', () => { closePopups(); openModal('site-cookies'); });
-    el.querySelectorAll('[data-nav]').forEach((b) => b.addEventListener('click', () => { closePopups(); api.navigate(b.dataset.nav); }));
+    el.querySelectorAll('[data-nav]').forEach((b) => b.addEventListener('click', () => { closePopups(); openInternalTab(b.dataset.nav); }));
   }
 
   function renderTabSearchBubble(el) {
@@ -2477,7 +2589,7 @@
       <button type="button" class="h-menu-item" data-nav="helium://downloads">${menuIconHtml('download')}<span class="h-menu-text">Show all downloads</span><kbd>Ctrl+J</kbd></button>
     `;
     el.querySelector('#dl-clear-btn')?.addEventListener('click', () => api.clearCompletedDownloads?.().then(() => renderDownloadsBubble(el)));
-    el.querySelectorAll('[data-nav]').forEach((b) => b.addEventListener('click', () => { closePopups(); api.navigate(b.dataset.nav); }));
+    el.querySelectorAll('[data-nav]').forEach((b) => b.addEventListener('click', () => { closePopups(); openInternalTab(b.dataset.nav); }));
   }
 
   function renderMediaBubble(el) {
@@ -2557,7 +2669,7 @@
       <button type="button" class="h-menu-item" data-nav="helium://extensions"><span class="h-menu-text">Manage extensions</span></button>
     `;
     el.querySelectorAll('[data-ext-id]').forEach((b) => b.addEventListener('click', () => api.toggleExtension(b.dataset.extId).then(() => renderExtensionsBubble(el))));
-    el.querySelector('[data-nav]').addEventListener('click', () => { closePopups(); api.navigate('helium://extensions'); });
+    el.querySelector('[data-nav]').addEventListener('click', () => { closePopups(); openInternalTab('helium://extensions'); });
   }
 
   function renderUblockBubble(el) {
@@ -2581,7 +2693,7 @@
     `;
     el.querySelector('#ubo-power-btn').addEventListener('click', () => api.toggleUblock().then(() => renderUblockBubble(el)));
     el.querySelector('#ubo-purge-btn').addEventListener('click', () => api.purgeUblockFilters?.().then(() => renderUblockBubble(el)));
-    el.querySelector('[data-nav]').addEventListener('click', () => { closePopups(); api.navigate('helium://extensions'); });
+    el.querySelector('[data-nav]').addEventListener('click', () => { closePopups(); openInternalTab('helium://extensions'); });
   }
 
   function positionSubmenuBeside(subEl, anchorBtn, parentMenuRect) {
@@ -3838,6 +3950,8 @@
     $('btn-tab-search').addEventListener('click', (e) => { e.stopPropagation(); openBubble('tab-search-bubble', e.currentTarget, renderTabSearchBubble); updateZenRevealLocks(); });
     $('btn-downloads').addEventListener('click', (e) => { e.stopPropagation(); openBubble('downloads-bubble', e.currentTarget, renderDownloadsBubble); updateZenRevealLocks(); });
     $('btn-media').addEventListener('click', (e) => { e.stopPropagation(); openBubble('media-bubble', e.currentTarget, renderMediaBubble); updateZenRevealLocks(); });
+    $('btn-route')?.addEventListener('click', (e) => { e.stopPropagation(); openBubble('route-menu', e.currentTarget, renderRouteMenu); updateZenRevealLocks(); });
+    darkMedia?.addEventListener?.('change', () => { lastDomStateSig = ''; if (appState) applyStateToDom(); });
 
     $('btn-side-panel-close').addEventListener('click', () => api.setSidePanel(false));
     $('side-panel-select').addEventListener('change', (e) => api.setSidePanel(true, e.target.value));
@@ -4746,7 +4860,7 @@
     });
 
     document.addEventListener('click', (e) => {
-      if (!e.target.closest('.h-menu') && !e.target.closest('.h-bubble') && !e.target.closest('#btn-app-menu') && !e.target.closest('#btn-profile') && !e.target.closest('#btn-page-info') && !e.target.closest('#btn-bookmark-star') && !e.target.closest('#btn-extensions') && !e.target.closest('#btn-ublock') && !e.target.closest('#btn-tab-search') && !e.target.closest('#btn-split-view') && !e.target.closest('#btn-downloads') && !e.target.closest('#btn-media')) {
+      if (!e.target.closest('.h-menu') && !e.target.closest('.h-bubble') && !e.target.closest('#btn-app-menu') && !e.target.closest('#btn-profile') && !e.target.closest('#btn-page-info') && !e.target.closest('#btn-bookmark-star') && !e.target.closest('#btn-extensions') && !e.target.closest('#btn-ublock') && !e.target.closest('#btn-tab-search') && !e.target.closest('#btn-split-view') && !e.target.closest('#btn-downloads') && !e.target.closest('#btn-media') && !e.target.closest('#btn-route')) {
         closePopups();
       }
       if (!e.target.closest('#location-slot')) {
@@ -4795,9 +4909,9 @@
       else if (mod && k === 'w') { e.preventDefault(); const t = getActiveTab(); if (t) api.closeTab(t.id); }
       else if (mod && k === 'f') { e.preventDefault(); openFind(); }
       else if (mod && k === 'd') { e.preventDefault(); openBookmarkBubble(); }
-      else if (mod && k === 'h') { e.preventDefault(); api.navigate('helium://history'); }
-      else if (mod && k === 'j') { e.preventDefault(); api.navigate('helium://downloads'); }
-      else if (mod && e.shiftKey && k === 'o') { e.preventDefault(); api.navigate('helium://bookmarks'); }
+      else if (mod && k === 'h') { e.preventDefault(); openInternalTab('helium://history'); }
+      else if (mod && k === 'j') { e.preventDefault(); openInternalTab('helium://downloads'); }
+      else if (mod && e.shiftKey && k === 'o') { e.preventDefault(); openInternalTab('helium://bookmarks'); }
       else if (mod && e.shiftKey && k === 'b') { e.preventDefault(); api.updateSetting('appearance', 'bookmarksBar', !getAppearance().bookmarksBar); }
       else if (mod && !e.shiftKey && k === 's') {
         e.preventDefault();

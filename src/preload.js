@@ -16,6 +16,7 @@ const bridge = {
   copyText: (t) => inv('shell:copy-text', t), setWindowName: (n) => inv('window:set-name', n),
   setSidePanel: (open, view) => inv('side-panel:set', { open: Boolean(open), ...(view ? { view } : {}) }),
   reportViewport: (b) => snd('shell:viewport', b),
+  preconnect: (u) => snd('shell:preconnect', u),
 
   createTab: (u, o) => inv('tabs:create', typeof u === 'object' ? u : (o ? { url: u, ...o } : u)),
   duplicateTab: (id) => inv('tabs:duplicate', id), activateTab: (id) => inv('tabs:activate', id),

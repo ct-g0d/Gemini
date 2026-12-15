@@ -60,7 +60,19 @@ function buildErrorPageHtml({ title = '无法访问此网站', url = '', code = 
 const isErrorDataUrl = (u) => typeof u === 'string' && u.startsWith('data:text/html;');
 const localPageUrl = (p = 'home', s = '') => (p === 'settings' && s ? `${LOCAL_PAGE_URLS.settings}/${s}` : (LOCAL_PAGE_URLS[p] || LOCAL_PAGE_URLS.home));
 const displayTitleForLocalPage = (p) => LOCAL_TITLES[p] || 'New Tab';
-const displayTitleForUrl = (u) => { if (!u) return 'New Tab'; const l = localPageRouteForUrl(u); if (l) return displayTitleForLocalPage(l.page); try { return new URL(u).hostname || u; } catch { return u; } };
+const displayTitleForUrl = (u) => { if (!u) return 'New Tab'; const l = localPageRouteForUrl(u); if (l) return displayTitleForLocalPage(l.page); try { return new URL(u).hostname.replace(/^www\./i, '') || u; } catch { return u; } };
+const isRawUrlTitle = (title = '', url = '') => {
+  const t = String(title || '').trim();
+  if (!t) return true;
+  if (/^https?:\/\//i.test(t) || t === url) return true;
+  try {
+    const u = new URL(url);
+    const host = u.hostname.replace(/^www\./i, '');
+    const stripped = t.replace(/^https?:\/\//i, '').replace(/^www\./i, '').replace(/\/+$/, '');
+    const uStripped = (host + u.pathname).replace(/\/+$/, '');
+    return stripped === host || stripped === uStripped;
+  } catch { return false; }
+};
 const navHistory = (wc) => wc?.navigationHistory || null;
 const navCan = (wc, fn) => { const nh = navHistory(wc); return Boolean(nh && typeof nh[fn] === 'function' ? safeCall(nh, fn) : safeCall(wc, fn)); };
 const loadUrlSafe = (wc, u) => { try { Promise.resolve(wc?.loadURL?.(u)).catch(() => {}); } catch {} };
@@ -148,7 +160,12 @@ class TabController {
     try { const v = this.createView({ sessionPartition: this.sessionPartition, privateMode: this.privateMode }); if (!v) return false; safeCall(v, 'setVisible', false); this.spareView = v; return true; } catch { return false; }
   }
   acquireView() {
-    if (this.spareView && safeCall(this.spareView.webContents, 'isDestroyed') !== true) { const v = this.spareView; this.spareView = null; return v; }
+    if (this.spareView && safeCall(this.spareView.webContents, 'isDestroyed') !== true) {
+      const v = this.spareView; this.spareView = null;
+      const t = setTimeout(() => { if (!this.spareView && !this.viewsSuppressed) this.warmSpareView(); }, 150);
+      t.unref?.();
+      return v;
+    }
     this.spareView = null;
     return this.createView({ sessionPartition: this.sessionPartition, privateMode: this.privateMode });
   }
@@ -308,7 +325,9 @@ class TabController {
       const raw = (typeof evUrl === 'string' && evUrl) || safeCall(wc, 'getURL') || tab.url;
       if (raw && !isErrorDataUrl(raw) && raw !== 'about:blank') Object.assign(tab, { url: raw, localPage: null, localSection: null, localUrl: '' });
       const title = safeCall(wc, 'getTitle');
-      if (title && !isErrorDataUrl(raw)) tab.title = title;
+      if (title && !isErrorDataUrl(raw)) {
+        if (!isRawUrlTitle(title, raw) || isRawUrlTitle(tab.title, raw)) tab.title = isRawUrlTitle(title, raw) ? displayTitleForUrl(raw) : title;
+      }
       tab.canGoBack = navCan(wc, 'canGoBack'); tab.canGoForward = navCan(wc, 'canGoForward');
       tab.audible = Boolean(safeCall(wc, 'isCurrentlyAudible'));
       this.notify();
@@ -333,20 +352,29 @@ class TabController {
     bind('did-stop-loading', () => {
       if (tab.destroyed) return;
       tab.loading = false; tab.loadProgress = 1; syncNav();
-      if (!tab.faviconResolved && isHttpUrl(tab.url) && typeof wc.executeJavaScript === 'function') {
+      const needFav = !tab.faviconResolved;
+      const needTitle = isRawUrlTitle(tab.title, tab.url);
+      if ((needFav || needTitle) && isHttpUrl(tab.url) && typeof wc.executeJavaScript === 'function') {
         const expectedUrl = tab.url;
         try {
           Promise.resolve(wc.executeJavaScript(`(() => {
             const links = [...document.querySelectorAll('link[rel~="icon"], link[rel="shortcut icon"], link[rel="apple-touch-icon"]')];
             const best = links.find((l) => /svg|png/i.test(l.type || l.href)) || links[0];
-            return (best && best.href) || new URL('/favicon.ico', location.href).href;
-          })()`, true)).then((href) => {
-            if (tab.destroyed || tab.url !== expectedUrl || tab.faviconResolved) return;
-            if (typeof href === 'string' && /^(https?:|data:image\/)/i.test(href)) {
-              tab.favicon = href; tab.faviconResolved = true;
-              if (tab.savedState) tab.savedState.favicon = href;
-              this.notifyMetadata(32);
+            return { icon: (best && best.href) || new URL('/favicon.ico', location.href).href, title: (document.title || '').trim() };
+          })()`, true)).then((res) => {
+            if (tab.destroyed || tab.url !== expectedUrl || !res) return;
+            let changed = false;
+            if (!tab.faviconResolved && typeof res.icon === 'string' && /^(https?:|data:image\/)/i.test(res.icon)) {
+              tab.favicon = res.icon; tab.faviconResolved = true;
+              if (tab.savedState) tab.savedState.favicon = res.icon;
+              changed = true;
             }
+            if (res.title && !isRawUrlTitle(res.title, expectedUrl) && tab.title !== res.title) {
+              tab.title = res.title;
+              if (tab.savedState) tab.savedState.title = res.title;
+              changed = true;
+            }
+            if (changed) this.notifyMetadata(16);
           }).catch(() => {});
         } catch {}
       }
@@ -360,7 +388,15 @@ class TabController {
       this.onVisit(tab, { url, title: tab.title, favicon: tab.favicon, isMainFrame: true, committed: true });
     });
     bind('did-navigate-in-page', (_e, url, main) => { if (!tab.destroyed && main !== false && !isErrorDataUrl(url)) syncNav(url); });
-    bind('page-title-updated', (_e, title) => { if (!tab.destroyed && title && !isErrorDataUrl(safeCall(wc, 'getURL'))) { tab.title = title; if (tab.savedState) tab.savedState.title = title; this.notifyMetadata(32); } });
+    bind('page-title-updated', (_e, title) => {
+      if (tab.destroyed || !title) return;
+      const curUrl = safeCall(wc, 'getURL') || tab.url;
+      if (isErrorDataUrl(curUrl)) return;
+      if (isRawUrlTitle(title, curUrl) && !isRawUrlTitle(tab.title, curUrl)) return;
+      tab.title = isRawUrlTitle(title, curUrl) ? displayTitleForUrl(curUrl) : title;
+      if (tab.savedState) tab.savedState.title = tab.title;
+      this.notifyMetadata(16);
+    });
     bind('page-favicon-updated', (_e, favs) => {
       if (tab.destroyed || !Array.isArray(favs) || !favs.length) return;
       const valid = favs.filter((f) => typeof f === 'string' && /^(https?:|data:image\/)/i.test(f));
@@ -571,7 +607,13 @@ class TabController {
     }
     entries.splice(insertAt, 0, [id, tab]);
     this.tabs = new Map(entries);
-    if (!localPage && !lazy && url) { this.ensureTabView(tab); if (tab.view) loadUrlSafe(tab.view.webContents, url); }
+    if (!localPage && !lazy && url) {
+      this.ensureTabView(tab);
+      if (tab.view) {
+        if (activate) this.setBackgroundThrottling(tab, false);
+        loadUrlSafe(tab.view.webContents, url);
+      }
+    }
     if (activate || (!this._activeTabId && !lazy)) this.activateTab(id);
     else { if (tab.view) this.setBackgroundThrottling(tab, true); this.notify(); }
     this.onTabStateSaved(tab, null);
@@ -673,7 +715,7 @@ class TabController {
       this.notify(); return true;
     }
     Object.assign(tab, { localPage: null, localSection: null, localUrl: '', url: normalized, title: displayTitleForUrl(normalized), loading: true, loadProgress: 0.1, failed: false, crashed: false });
-    this.visiblePage = 'browser'; this.ensureTabView(tab); this.syncVisibleViews();
+    this.visiblePage = 'browser'; this.ensureTabView(tab); this.setBackgroundThrottling(tab, false); this.syncVisibleViews();
     if (tab.view) { loadUrlSafe(tab.view.webContents, normalized); if (!this.viewsSuppressed && !this.overlayVisible) this.onFocusRemote(tab); }
     this.notify(); return true;
   }

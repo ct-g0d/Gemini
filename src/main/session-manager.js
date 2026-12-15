@@ -13,10 +13,11 @@ const AD_URL_PATTERNS = [
   '*://*.moatads.com/*', '*://*.rubiconproject.com/*', '*://*.pubmatic.com/*', '*://*.openx.net/*',
 ];
 const AUTH_HEADER_URLS = [
-  'https://*.google.com/*', 'https://*.google.co.uk/*', 'https://*.google.co.jp/*', 'https://*.google.co.in/*',
-  'https://*.google.co.kr/*', 'https://*.google.ca/*', 'https://*.google.de/*', 'https://*.google.fr/*',
-  'https://*.google.com.au/*', 'https://*.google.com.br/*', 'https://*.youtube.com/*',
-  'https://*.gstatic.com/*', 'https://*.googleapis.com/*',
+  'https://accounts.google.com/*', 'https://accounts.google.co.uk/*', 'https://accounts.google.co.jp/*',
+  'https://accounts.google.co.in/*', 'https://accounts.google.co.kr/*', 'https://accounts.google.ca/*',
+  'https://accounts.google.de/*', 'https://accounts.google.fr/*', 'https://accounts.google.com.au/*',
+  'https://accounts.google.com.br/*', 'https://accounts.youtube.com/*', 'https://myaccount.google.com/*',
+  'https://gds.google.com/*',
   'http://localhost/*', 'http://127.0.0.1/*', 'http://[::1]/*',
   'https://localhost/*', 'https://127.0.0.1/*', 'https://[::1]/*',
 ];
@@ -160,6 +161,7 @@ class SessionManager {
 
   createSession(partition, privateMode) {
     const s = this.sessionModule.fromPartition(partition, { cache: !privateMode });
+    try { s.setSpellCheckerEnabled?.(false); } catch {}
     this.configureSessionHeaders(s); installLocalFiles(s);
     const pm = this.createPermissionManager({ session: s, privateMode }), dm = this.createDownloadManager({ session: s, privateMode });
     pm?.install?.(s); dm?.install?.(s, { privateMode });
@@ -175,11 +177,12 @@ class SessionManager {
 
   proxyConfig() {
     let p = {}; try { p = this.proxySettingsProvider?.() || {}; } catch {}
+    const bypass = (typeof p.proxyBypass === 'string' && p.proxyBypass.trim()) ? p.proxyBypass.trim() : 'localhost,127.0.0.1,<local>';
     if (p.proxyMode === 'direct') return { mode: 'direct' };
-    if (p.proxyMode === 'dove') return { proxyRules: 'http=127.0.0.1:17897;https=127.0.0.1:17897;socks5=127.0.0.1:17897', proxyBypassRules: p.proxyBypass || 'localhost;127.0.0.1;<local>' };
-    if (p.proxyMode === 'lisahost') return { proxyRules: 'http=127.0.0.1:28443;https=127.0.0.1:28443;socks5=127.0.0.1:28443', proxyBypassRules: p.proxyBypass || 'localhost;127.0.0.1;<local>' };
+    if (p.proxyMode === 'dove') return { mode: 'fixed_servers', proxyRules: 'http://127.0.0.1:17897', proxyBypassRules: bypass };
+    if (p.proxyMode === 'lisahost') return { mode: 'fixed_servers', proxyRules: 'http://127.0.0.1:28443', proxyBypassRules: bypass };
     if ((p.proxyMode === 'manual' || p.proxyMode === 'custom') && typeof p.proxyRules === 'string' && p.proxyRules.trim()) {
-      return { proxyRules: p.proxyRules.trim(), ...(p.proxyBypass?.trim() ? { proxyBypassRules: p.proxyBypass.trim() } : {}) };
+      return { mode: 'fixed_servers', proxyRules: p.proxyRules.trim(), proxyBypassRules: bypass };
     }
     return { mode: 'system' };
   }

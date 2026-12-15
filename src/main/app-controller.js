@@ -128,15 +128,24 @@ class AppController {
       this._bfCache = bmAll.filter((b) => b.type === 'folder').map((f) => ({ id: f.id === 'root-bar' ? 'bar' : f.id === 'root-other' ? 'other' : f.id, rawId: f.id, title: f.title, parentId: f.parentId === 'root-bar' ? 'bar' : f.parentId === 'root-other' ? 'other' : f.parentId, builtIn: f.id === 'root-bar' || f.id === 'root-other' }));
       this._bmCache = bmAll.filter((b) => b.type === 'bookmark');
     }
+    const uboEnabled = this.store.data?.ublockEnabled !== false;
+    const uboBlockedTotal = this.store.data?.ublockBlockedTotal || 0;
+    const userExts = this.extensions?.list?.() || [];
+    const uboBuiltIn = {
+      id: 'ext-ubo', name: 'uBlock Origin', version: '1.63.2', builtin: true, enabled: uboEnabled,
+      desc: `Built-in privacy & ad blocker (${uboBlockedTotal.toLocaleString()} requests blocked).`,
+      permissions: ['webRequest', 'webRequestBlocking', '<all_urls>'],
+    };
+    const extensions = userExts.some((e) => e.id === 'ext-ubo') ? userExts : [uboBuiltIn, ...userExts];
     return {
       settings: this._sCache, settingsRevision: sRev, historyRevision: hRev, bookmarkRevision: bRev,
       bookmarks: this._bmCache, bookmarkFolders: this._bfCache,
       history: c.privateMode ? (this._emptyArr ||= []) : this._hCache,
       downloads: c.downloads?.list?.(c.privateMode) || (c.privateMode ? (this._emptyArr ||= []) : (this.store.data?.downloads || []).slice(0, 30)),
-      extensions: this.extensions?.list?.() || [],
+      extensions,
       ntpTiles: this.store.data?.ntpTiles || [],
-      ublockEnabled: this.store.data?.ublockEnabled !== false,
-      ublockBlockedTotal: this.store.data?.ublockBlockedTotal || 0,
+      ublockEnabled: uboEnabled,
+      ublockBlockedTotal: uboBlockedTotal,
       developerMode: Boolean(this.store.data?.developerMode),
       recentlyClosedWindows: c.privateMode ? (this._emptyArr ||= []) : this.recentlyClosedWindows.slice(0, 5),
       runtime: this.runtimeProvider?.() || null,
@@ -164,7 +173,8 @@ class AppController {
       'close-window': () => o.close(), 'focus-address': () => o.focusAddress(), reload: () => t.reload(false), 'hard-reload': () => t.reload(true),
       back: () => t.goBack(), forward: () => t.goForward(), print: () => t.print(), devtools: () => t.openDevTools(), fullscreen: () => o.toggleFullscreen(),
       bookmark: () => o.shellWebContents?.send?.('tabs:bookmark-shortcut'), 'bookmark-bar': () => o.shellWebContents?.send?.('tabs:bookmark-bar-shortcut'),
-      history: () => o.showPage('history'), downloads: () => o.showPage('downloads'), bookmarks: () => o.showPage('favorites'), settings: () => o.showPage('settings'),
+      history: () => this.openInternalTab(o, 'history'), downloads: () => this.openInternalTab(o, 'downloads'),
+      bookmarks: () => this.openInternalTab(o, 'favorites'), settings: () => this.openInternalTab(o, 'settings'),
       'previous-tab': () => this.stepTab(o, -1), 'next-tab': () => this.stepTab(o, 1),
       'toggle-sidebar': () => send('toggle-sidebar'), 'toggle-zen': () => send('toggle-zen'), 'zen-pin-top': () => send('zen-pin-top'),
       'flip-sidebar': () => send('flip-sidebar'), 'tab-search': () => send('tab-search'), 'copy-url': () => send('copy-url'),
@@ -172,6 +182,15 @@ class AppController {
     if (map[cmd]) { map[cmd](); return true; }
     if (cmd?.startsWith('tab-')) { const ids = [...t.tabs.keys()], idx = Number(cmd.slice(4)); if (ids.length) t.activateTab(idx === 9 ? ids.at(-1) : ids[Math.min(idx - 1, ids.length - 1)]); return true; }
     return false;
+  }
+  openInternalTab(o, page) {
+    const t = o?.tabs;
+    if (!t) return false;
+    const existing = [...t.tabs.values()].find((tab) => tab.localPage === page);
+    if (existing) return t.activateTab(existing.id);
+    const active = t.getActive();
+    if (!active || active.localPage === 'home' || !active.url) return o.showPage(page);
+    return Boolean(o.createTab(`gemini://${page}`, true));
   }
   stepTab(o, d) { const ids = [...o.tabs.tabs.keys()]; if (ids.length > 1) o.activateTab(ids[(ids.indexOf(o.tabs.activeTabId) + d + ids.length) % ids.length]); }
 

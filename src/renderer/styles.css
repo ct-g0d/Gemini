@@ -334,7 +334,8 @@ html[data-layout="vertical"] .h-win-controls--toolbar { display: flex; }
 /* ============================================================================
  * LocationBarView & OmniboxPopupViewViews
  * ========================================================================== */
-.h-location-slot { position: relative; flex: 1 1 auto; min-width: 180px; margin: 0 var(--h-loc-margin); -webkit-app-region: no-drag; }
+.h-location-slot { position: relative; flex: 1 1 auto; min-width: 180px; margin: 0 var(--h-loc-margin); -webkit-app-region: drag; }
+.h-location-bar, .h-omnibox-popup { -webkit-app-region: no-drag; }
 html[data-centered-bar="true"]:not([data-layout="compact"]) .h-location-slot { display: flex; justify-content: flex-start; }
 html[data-centered-bar="true"]:not([data-layout="compact"]) .h-location-bar {
   width: var(--h-centered-w, min(100%, 700px));
@@ -2271,6 +2272,21 @@ button, input, select, textarea { font-weight: inherit; }
 .h-ntp-tile-icon .h-fav-wrap,
 .h-ntp-tile-icon .h-fav-img,
 .h-ntp-tile-icon .h-fav-fallback { width: 22px; height: 22px; border-radius: 4px; }
+
+/* Proxy Route Toolbar Button (System / Dove / Lisahost / Direct) */
+.h-route-btn {
+  display: inline-flex; align-items: center; justify-content: center;
+  height: 24px; padding: 0 8px; border-radius: var(--h-r-chip);
+  font-size: 11.5px; font-weight: 620; letter-spacing: 0.03em;
+  font-variant-numeric: tabular-nums;
+  color: var(--h-text-secondary); background: var(--h-btn-hover);
+  flex-shrink: 0; -webkit-app-region: no-drag;
+  transition: background-color 80ms ease, color 80ms ease;
+}
+.h-route-btn:hover { background: var(--h-btn-active); color: var(--h-text); }
+.h-route-btn[aria-expanded="true"],
+.h-route-btn.is-proxy { background: var(--h-accent-soft); color: var(--h-primary); }
+.h-route-badge { line-height: 1; }
 
 .stealth-bar {
   display: flex; align-items: center; justify-content: space-between;
