@@ -33,16 +33,13 @@ let preferDarkSurface = () => Boolean(nativeTheme?.shouldUseDarkColors);
 // & CalculateNativeWinOcclusion (prevents Windows Chromium from throttling/freezing the shell renderer when stealthCoverView covers it)
 app.commandLine.appendSwitch(
   'disable-features',
-  'MediaRouter,DialMediaRouteProvider,CastMediaRouteProvider,GlobalMediaControlsCastStartStop,WebRtcHideLocalIpsWithMdns,CalculateNativeWinOcclusion',
+  'MediaRouter,DialMediaRouteProvider,CastMediaRouteProvider,GlobalMediaControlsCastStartStop,WebRtcHideLocalIpsWithMdns,CalculateNativeWinOcclusion,SpareRendererForSitePerProcess',
 );
 app.commandLine.appendSwitch('force-webrtc-ip-handling-policy', 'disable_non_proxied_udp');
 app.commandLine.appendSwitch('disable-background-networking');
 app.commandLine.appendSwitch('disable-quic');
 app.commandLine.appendSwitch('disable-blink-features', 'AutomationControlled');
-app.commandLine.appendSwitch('enable-features', 'SpareRendererForSitePerProcess,ParallelDownloading,BackForwardCache,CanvasOopRasterization');
-app.commandLine.appendSwitch('enable-gpu-rasterization');
-app.commandLine.appendSwitch('enable-zero-copy');
-app.commandLine.appendSwitch('disable-background-timer-throttling');
+app.commandLine.appendSwitch('enable-features', 'ParallelDownloading,BackForwardCache');
 
 const cliDebugPort = process.argv.find((a) => a.startsWith('--remote-debugging-port='))?.split('=')[1];
 if (cliDebugPort || process.env.GEMINI_DEBUG_PORT) {
@@ -251,7 +248,7 @@ function buildControllers() {
       htmlPath: path.join(__dirname, 'renderer/atmosphere.html'),
       enabled: !isHeadless || process.env.GEMINI_ATMOSPHERE_TEST === '1',
     }),
-    overlayUrl: path.join(__dirname, 'renderer/index.html'),
+    overlayUrl: path.join(__dirname, 'renderer/overlay.html'),
     normalizeUrl: (v) => appController?.extensions?.allows(v) ? v : normalizeNavigation(v, { searchEngine: store.getSettingsRaw()?.search?.defaultEngine || store.getSettingsRaw()?.search?.engine }),
     screenModule: screen,
     runtimeProvider: () => runtimeInfo(appController),
