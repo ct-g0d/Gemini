@@ -64,6 +64,14 @@ class OverlayController {
   }
   warmUp() { this.warmed = true; this.loadOnce(); return this.view; }
 
+  ensureOnTop() {
+    if (!this.open || !this.view || !this.container) return false;
+    const ch = this.container.children;
+    if (Array.isArray(ch) && ch.at(-1) === this.view) return true;
+    try { this.container.removeChildView?.(this.view); } catch {}
+    try { this.container.addChildView?.(this.view); return true; } catch { return false; }
+  }
+
   handleReady() {
     const first = !this.loaded;
     this.loaded = true; this.fallback = this.fallbackLoadRequested;
@@ -72,7 +80,7 @@ class OverlayController {
     this.view?.webContents?.send?.('overlay:ready');
     this.sendState();
     if (this.open) {
-      if (Array.isArray(this.container?.children) && this.container.children.at(-1) !== this.view) this.container?.addChildView?.(this.view);
+      this.ensureOnTop();
       this.view?.setVisible?.(true);
       if (this.state?.focus !== false) this.view?.webContents?.focus?.();
     }
@@ -104,8 +112,8 @@ class OverlayController {
     this.loadOnce();
     const reattach = !(this.open && this.state?.surfaceType === selected);
     if (reattach) { if (this.open) view.setVisible?.(false); else { this.onVisibilityChange(true); this.container.addChildView(view); } }
-    if (Array.isArray(this.container.children) && this.container.children.at(-1) !== view) this.container.addChildView(view);
     this.open = true; this.version += 1; this.nonce = crypto.randomUUID();
+    this.ensureOnTop();
     this.contextMenu = payload?.contextMenu === true; this.contextNonceUsed = false;
     this.contextNonceExpiresAt = this.contextMenu ? Number(this.now?.() || Date.now()) + this.contextNonceTtlMs : 0;
     const vp = this.getViewport?.() || { width: 1, height: 1 };
@@ -146,6 +154,7 @@ class OverlayController {
       this.state.bounds = placeOverlay({ anchor: this.state.anchorBounds || {}, size: { width: this.state.payload?.panelWidth || this.state.payload?.width || 320, height: this.state.payload?.panelHeight || this.state.payload?.height || 180 }, viewport: vp, safeInset: SAFE_INSET });
     }
     this.state.version = ++this.version;
+    this.ensureOnTop();
     this.applyViewBounds(this.view, this.viewBounds(vp)); this.sendState(); this.onState(this); return true;
   }
   updateAnchor(bounds = null) {

@@ -87,6 +87,7 @@ class TabController {
       onWindowShouldClose: opts.onWindowShouldClose || (() => {}),
       onFocusShell: opts.onFocusShell || (() => {}), onFocusRemote: opts.onFocusRemote || (() => {}),
       onFindShortcut: opts.onFindShortcut || (() => {}), onShortcut: opts.onShortcut || null,
+      onEnsureOverlayOnTop: opts.onEnsureOverlayOnTop || null,
       onVisit: opts.onVisit || (() => {}), onPopup: opts.onPopup || (() => {}), onWindowOpen: opts.onWindowOpen || null,
       isTabBusy: opts.isTabBusy || (() => false), onContextMenu: opts.onContextMenu || (() => {}),
       onTabStateSaved: opts.onTabStateSaved || (() => {}), idFactory: opts.idFactory || (() => crypto.randomUUID()),
@@ -214,6 +215,7 @@ class TabController {
     tab.viewState = 'live';
     this.setBackgroundThrottling(tab, false);
     if (!wasLive || forceInvalidate) { tab.lastViewBounds = null; safeCall(tab.view.webContents, 'invalidate'); }
+    this.onEnsureOverlayOnTop?.();
     return true;
   }
 
@@ -262,6 +264,7 @@ class TabController {
       this.applyBoundsToTab(t, (split && id === split.right.id) ? this.secondaryViewport : this.viewport);
       safeCall(t.view, 'setVisible', true);
     }
+    this.onEnsureOverlayOnTop?.();
   }
 
   hideAllViews() { for (const t of this.tabs.values()) if (t.viewAttached && t.viewState !== 'parked') this.parkTabView(t); }

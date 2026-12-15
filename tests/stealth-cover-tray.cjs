@@ -245,10 +245,10 @@ async function runUnitTests() {
   assert.equal(controller.stealthCoverView.visible, false, 'cover view parked hidden (still warm)');
   assert.equal(activeTab.view.visible, true, 'browser tab restored immediately');
   assert.deepEqual(win.titleBarOverlays.at(-1), {
-    color: '#eceef1',
+    color: '#00000000',
     symbolColor: '#181a1d',
     height: 34,
-  }, 'native Windows titleBarOverlay switches to 34px Helium topbar on unlock');
+  }, 'native Windows titleBarOverlay switches to 34px transparent Helium topbar on unlock');
   assert.equal(win.contentView.children.includes(controller.stealthCoverView), false, 'stealth cover detached on single unlock');
   assert.ok(activeTab.view.bounds.y >= 34, 'single unlock clips active view below top bar (never fullscreen y=0)');
   assert.equal(

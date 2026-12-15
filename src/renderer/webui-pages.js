@@ -1812,32 +1812,57 @@ window.HeliumWebUI = (function () {
               </div>
             </div>
             <div class="he-row" style="flex-direction:column;align-items:stretch;gap:10px;">
-              <div class="he-row-text">
-                <div class="he-row-label">Browser atmosphere</div>
-                <div class="he-row-sub">Apply everyday or seasonal themes to the browser frame without intruding on web pages</div>
-              </div>
-              <div class="he-atmo-groups">
-                <div class="he-atmo-picker" role="radiogroup" aria-label="Everyday atmosphere themes">
-                  ${ATMOSPHERE_THEMES.filter((t) => t.group === 'everyday').map((t) => {
-                    const active = (ap.atmosphereTheme || 'off') === t.id;
-                    return `<button type="button" class="he-atmo-pill ${active ? 'is-active' : ''}" role="radio" aria-checked="${active}" data-atmosphere-theme="${esc(t.id)}">
-                      <span class="he-atmo-swatch ${t.swatch ? '' : 'he-atmo-swatch--off'}" ${t.swatch ? `style="background:${t.swatch};"` : ''}></span>
-                      <span>${esc(t.label)}</span>
-                    </button>`;
-                  }).join('')}
-                </div>
-                <div class="he-atmo-picker" role="radiogroup" aria-label="Seasonal atmosphere themes">
-                  ${ATMOSPHERE_THEMES.filter((t) => t.group === 'seasonal').map((t) => {
-                    const active = (ap.atmosphereTheme || 'off') === t.id;
-                    return `<button type="button" class="he-atmo-pill ${active ? 'is-active' : ''}" role="radio" aria-checked="${active}" data-atmosphere-theme="${esc(t.id)}">
-                      <span class="he-atmo-swatch" style="background:${t.swatch};"></span>
-                      <span>${esc(t.label)}</span>
-                    </button>`;
-                  }).join('')}
-                </div>
-                <div class="he-atmo-desc">${esc((ATMOSPHERE_THEMES.find((t) => t.id === (ap.atmosphereTheme || 'off')) || ATMOSPHERE_THEMES[0]).desc)}</div>
-              </div>
+              ${(() => {
+                const season = window.__heliumSeason?.resolve?.(ap) || {
+                  baseTheme: ap.atmosphereTheme || 'off',
+                  autoHoliday: ap.autoHoliday !== false,
+                  effectiveTheme: ap.atmosphereTheme || 'off',
+                  activeWindows: [],
+                  primaryWindow: null,
+                  availableIds: ['off', 'desk', 'terminal'],
+                  isAutoOverride: false,
+                };
+                const effId = season.effectiveTheme || 'off';
+                const everydayThemes = ATMOSPHERE_THEMES.filter((t) => t.group === 'everyday');
+                const activeSeasonalThemes = season.activeWindows
+                  .map((w) => ({ win: w, meta: ATMOSPHERE_THEMES.find((t) => t.id === w.id) }))
+                  .filter((x) => Boolean(x.meta));
+                const activeMeta = ATMOSPHERE_THEMES.find((t) => t.id === effId) || ATMOSPHERE_THEMES[0];
+                const subText = season.primaryWindow
+                  ? `Seasonal themes activate automatically during holiday windows (${season.activeWindows.map((w) => `${(ATMOSPHERE_THEMES.find((t) => t.id === w.id) || {}).label || w.id}: ${w.rangeLabel}`).join(', ')}).`
+                  : 'Everyday themes stay available year-round; seasonal holiday themes appear automatically during their holiday window.';
+                return `
+                  <div class="he-row-text">
+                    <div class="he-row-label">Browser atmosphere</div>
+                    <div class="he-row-sub">${esc(subText)}</div>
+                  </div>
+                  <div class="he-atmo-groups">
+                    <div class="he-atmo-picker" role="radiogroup" aria-label="Available atmosphere themes">
+                      ${everydayThemes.map((t) => {
+                        const active = effId === t.id;
+                        return `<button type="button" class="he-atmo-pill ${active ? 'is-active' : ''}" role="radio" aria-checked="${active}" data-atmosphere-theme="${esc(t.id)}">
+                          <span class="he-atmo-swatch ${t.swatch ? '' : 'he-atmo-swatch--off'}" ${t.swatch ? `style="background:${t.swatch};"` : ''}></span>
+                          <span>${esc(t.label)}</span>
+                        </button>`;
+                      }).join('')}
+                      ${activeSeasonalThemes.map(({ win, meta }) => {
+                        const active = effId === meta.id;
+                        return `<button type="button" class="he-atmo-pill ${active ? 'is-active' : ''}" role="radio" aria-checked="${active}" data-atmosphere-theme="${esc(meta.id)}" data-holiday-key="${esc(win.key)}">
+                          <span class="he-atmo-swatch" style="background:${meta.swatch};"></span>
+                          <span>${esc(meta.label)}</span>
+                          <span style="opacity:.65;font-size:11px;margin-left:4px;">${esc(win.rangeLabel)}</span>
+                        </button>`;
+                      }).join('')}
+                    </div>
+                    <div class="he-atmo-desc">${esc(activeMeta.desc)}${season.isAutoOverride ? ' (Active automatically for the current holiday window.)' : ''}</div>
+                  </div>`;
+              })()}
             </div>
+            ${toggleHtml({
+              sec: 'appearance', key: 'autoHoliday', checked: ap.autoHoliday !== false,
+              label: 'Auto-enable seasonal holiday themes',
+              sub: 'Automatically switch to time-limited holiday themes (Christmas, New Year, Lunar New Year, etc.) during their dates and revert afterward',
+            })}
             ${toggleHtml({
               sec: 'appearance', key: 'ambientPageGlow', checked: ap.ambientPageGlow !== false,
               label: 'Ambient page glow',
@@ -2800,6 +2825,9 @@ window.HeliumWebUI = (function () {
           ap.accent = 'grayscale';
           ap.customHue = null;
           ap.atmosphereTheme = 'off';
+          ap.autoHoliday = true;
+          ap.holidayOverrideKey = '';
+          ap.holidayOverrideTheme = '';
           ap.ambientPageGlow = true;
           if (!appState.incognito) ap.theme = 'light';
           renderSettingsMainContent(scope);
@@ -2810,11 +2838,32 @@ window.HeliumWebUI = (function () {
       scope.querySelectorAll('[data-atmosphere-theme]').forEach((btn) => {
         btn.addEventListener('click', () => {
           const nextAtmo = btn.dataset.atmosphereTheme || 'off';
-          ap.atmosphereTheme = nextAtmo;
-          if (nextAtmo !== 'off') ap.customHue = null;
-          renderSettingsMainContent(scope);
-          if (nextAtmo !== 'off') api.updateSetting('appearance', 'customHue', null);
-          api.updateSetting('appearance', 'atmosphereTheme', nextAtmo);
+          const holidayKey = btn.dataset.holidayKey || '';
+          const season = window.__heliumSeason?.resolve?.(ap);
+          if (holidayKey) {
+            ap.holidayOverrideKey = holidayKey;
+            ap.holidayOverrideTheme = nextAtmo;
+            ap.customHue = null;
+            renderSettingsMainContent(scope);
+            api.updateSetting('appearance', 'customHue', null);
+            api.updateSetting('appearance', 'holidayOverrideKey', holidayKey);
+            api.updateSetting('appearance', 'holidayOverrideTheme', nextAtmo);
+          } else {
+            ap.atmosphereTheme = nextAtmo;
+            if (season?.primaryWindow) {
+              ap.holidayOverrideKey = season.primaryWindow.key;
+              ap.holidayOverrideTheme = 'base';
+            } else {
+              ap.holidayOverrideKey = '';
+              ap.holidayOverrideTheme = '';
+            }
+            if (nextAtmo !== 'off') ap.customHue = null;
+            renderSettingsMainContent(scope);
+            if (nextAtmo !== 'off') api.updateSetting('appearance', 'customHue', null);
+            api.updateSetting('appearance', 'atmosphereTheme', nextAtmo);
+            api.updateSetting('appearance', 'holidayOverrideKey', ap.holidayOverrideKey);
+            api.updateSetting('appearance', 'holidayOverrideTheme', ap.holidayOverrideTheme);
+          }
         });
       });
       const resetToolbarBtn = scope.querySelector('#he-reset-toolbar-btn');
