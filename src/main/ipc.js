@@ -204,12 +204,14 @@ function registerIpc({ ipcMain, appController, dialogModule = null, shellModule 
     store.updateSetting(p.section, p.key, p.value, { privateMode: o.privateMode });
     if ((p.section === 'privacy' || p.section === 'system') && ['proxyMode', 'proxyRules', 'proxyBypass'].includes(p.key)) await appController.sessionManager?.applyProxy?.();
     const latest = store.getSettings();
+    if (p.section === 'appearance' && p.key === 'theme') appController.syncNativeTheme?.(latest?.appearance?.theme);
     for (const c of appController.windows?.values?.() || []) if (!c.closed) { c.applySettings?.(latest); c.shellWebContents?.send?.('settings:changed', { settings: latest }); appController.emitState?.(c); }
     return { settings: latest };
   });
   h('settings:reset-section', async (o, p) => {
     const next = store.resetSettingsSection(typeof p === 'string' ? p : (p?.section || 'all'), { privateMode: o.privateMode });
     await appController.sessionManager?.applyProxy?.();
+    appController.syncNativeTheme?.(next?.appearance?.theme);
     for (const c of appController.windows?.values?.() || []) if (!c.closed) { c.applySettings?.(next); appController.emitState?.(c); }
     return next;
   });
@@ -365,8 +367,14 @@ function registerIpc({ ipcMain, appController, dialogModule = null, shellModule 
   ipcMain.on('window:minimize', (e) => { try { ownerFor(e).minimize(); } catch {} });
   ipcMain.on('window:maximize', (e) => { try { ownerFor(e).toggleMaximize(); } catch {} });
   ipcMain.on('window:close', (e) => { try { ownerFor(e).close(); } catch {} });
-  ipcMain.on('stealth:theme', (e, dark) => {
-    try { if (typeof dark !== 'boolean') return; const o = appController.resolveWebContents?.(e.sender); if (o && !o.closed && o.stealthCoverView?.webContents === e.sender) o.setStealthDark?.(dark); } catch {}
+  ipcMain.on('stealth:theme', (e, payload) => {
+    try {
+      const dark = typeof payload === 'boolean' ? payload : (payload && typeof payload.dark === 'boolean' ? payload.dark : null);
+      if (typeof dark !== 'boolean') return;
+      const bg = (payload && typeof payload.bg === 'string' && /^#[0-9a-f]{6}$/i.test(payload.bg)) ? payload.bg : null;
+      const o = appController.resolveWebContents?.(e.sender);
+      if (o && !o.closed && o.stealthCoverView?.webContents === e.sender) o.setStealthDark?.(dark, bg);
+    } catch {}
   });
 }
 

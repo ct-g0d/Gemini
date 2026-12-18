@@ -143,6 +143,20 @@ async function runUnitTests() {
   assert.equal(isStealthUnlockInput({ type: 'keyDown', control: true, key: 'Alt', isAutoRepeat: true }), false);
   assert.equal(isStealthUnlockInput({ type: 'keyUp', control: true, key: 'Alt' }), false);
   assert.equal(isStealthUnlockInput({ type: 'keyDown', control: true, key: 'c' }), false);
+
+  // 1b. Stealth titleBarOverlayOptions respects exact stealthBg when supplied and falls back to #212121 / #ffffff
+  assert.deepEqual(
+    titleBarOverlayOptions({ stealthCover: true, dark: true, stealthBg: '#000000' }),
+    { color: '#000000', symbolColor: '#ececec', height: STEALTH_BAR_HEIGHT },
+  );
+  assert.deepEqual(
+    titleBarOverlayOptions({ stealthCover: true, dark: true, stealthBg: null }),
+    { color: '#212121', symbolColor: '#ececec', height: STEALTH_BAR_HEIGHT },
+  );
+  assert.deepEqual(
+    titleBarOverlayOptions({ stealthCover: true, dark: false, stealthBg: null }),
+    { color: '#ffffff', symbolColor: '#1f1f1f', height: STEALTH_BAR_HEIGHT },
+  );
   assert.equal(isStealthUnlockInput({ type: 'keyDown', alt: true, key: 'Tab' }), false);
 
   // 2. Fresh startup with startInStealthCover=true starts directly in ChatGPT cover
@@ -561,6 +575,22 @@ app.whenReady().then(async () => {
   assert.equal(winCtrl.stealthDark, true, 'stealth cover dark class synced to WindowController');
   const darkBarBg = await winCtrl.browserWindow.webContents.executeJavaScript(\`getComputedStyle(document.querySelector('#stealth-bar')).backgroundColor\`);
   assert.equal(darkBarBg, 'rgb(33, 33, 33)', 'stealth top bar matches dark ChatGPT background (#212121)');
+
+  // Verify body-only StyleX-style pure-black background (no html.dark class) syncs exact color to stealth top bar
+  await winCtrl.stealthCoverView.webContents.executeJavaScript(\`(() => { document.documentElement.classList.remove('dark'); document.body.style.backgroundColor = 'rgb(0, 0, 0)'; })()\`);
+  await new Promise((r) => setTimeout(r, 150));
+  assert.equal(winCtrl.stealthDark, true, 'body dark background synced to WindowController without html.dark');
+  assert.equal(winCtrl.stealthBg, '#000000', 'exact black stealth background synced');
+  const blackBarBg = await winCtrl.browserWindow.webContents.executeJavaScript(\`getComputedStyle(document.querySelector('#stealth-bar')).backgroundColor\`);
+  assert.equal(blackBarBg, 'rgb(0, 0, 0)', 'stealth top bar matches pure black ChatGPT background (#000000)');
+
+  // Verify switching body back to light white updates stealth top bar back to light
+  await winCtrl.stealthCoverView.webContents.executeJavaScript(\`document.body.style.backgroundColor = 'rgb(255, 255, 255)'\`);
+  await new Promise((r) => setTimeout(r, 150));
+  assert.equal(winCtrl.stealthDark, false, 'body light background synced back to light');
+  assert.equal(winCtrl.stealthBg, '#ffffff', 'exact white stealth background synced');
+  const lightBarBg = await winCtrl.browserWindow.webContents.executeJavaScript(\`getComputedStyle(document.querySelector('#stealth-bar')).backgroundColor\`);
+  assert.equal(lightBarBg, 'rgb(255, 255, 255)', 'stealth top bar returns to white (#ffffff)');
 
   // Unlock with Ctrl+Alt to inspect normal browser UI + Windows native caption overlay reservation
   winCtrl.exitStealthCover('shortcut');

@@ -11,8 +11,13 @@ const STEALTH_FOCUS_GUARD_MS = 500;
 const STEALTH_PREWARM_DELAY_MS = 1200;
 const STEALTH_MASK_OPACITY = 0.005;
 
-function titleBarOverlayOptions({ stealthCover = false, dark = false, active = true } = {}) {
-  if (stealthCover) return { color: dark ? '#212121' : '#ffffff', symbolColor: dark ? '#ececec' : '#1f1f1f', height: STEALTH_BAR_HEIGHT };
+function titleBarOverlayOptions({ stealthCover = false, dark = false, active = true, stealthBg = null } = {}) {
+  if (stealthCover) {
+    const color = (typeof stealthBg === 'string' && /^#[0-9a-f]{6}$/i.test(stealthBg))
+      ? stealthBg
+      : (dark ? '#212121' : '#ffffff');
+    return { color, symbolColor: dark ? '#ececec' : '#1f1f1f', height: STEALTH_BAR_HEIGHT };
+  }
   if (dark) return { color: '#00000000', symbolColor: active ? '#efeff0' : '#8e929b', height: BROWSER_TITLEBAR_HEIGHT };
   return { color: '#00000000', symbolColor: active ? '#181a1d' : '#71757d', height: BROWSER_TITLEBAR_HEIGHT };
 }
@@ -42,7 +47,7 @@ class WindowController {
       stealthEnabled: Boolean(opts.stealthEnabled), stealthCoverUrl: opts.stealthCoverUrl?.trim?.() || STEALTH_COVER_URL,
       onHideToTray: typeof opts.onHideToTray === 'function' ? opts.onHideToTray : null, isQuitting: typeof opts.isQuitting === 'function' ? opts.isQuitting : () => false,
       onStealthWindowOpen: typeof opts.onStealthWindowOpen === 'function' ? opts.onStealthWindowOpen : null, isDarkTheme: typeof opts.isDarkTheme === 'function' ? opts.isDarkTheme : () => false,
-      viewFactory: opts.viewFactory, stealthCover: false, stealthDark: null, lastTitleBarOverlayKey: '', stealthCoverView: null, stealthCoverAttached: false,
+      viewFactory: opts.viewFactory, stealthCover: false, stealthDark: null, stealthBg: null, lastTitleBarOverlayKey: '', stealthCoverView: null, stealthCoverAttached: false,
       stealthFocusGuardTimer: null, stealthPrewarmTimer: null, stealthSettleTimer: null, hasBeenFocused: Boolean(opts.browserWindow.isFocused?.()),
       hiddenToTray: false, revealGeneration: 0, revealTimer: null, revealInFlight: false, closed: false, closeRequested: false, closeSnapshot: null,
       normalClosePending: false, active: true, htmlFullscreen: false, maximized: Boolean(opts.browserWindow.isMaximized?.()),
@@ -196,7 +201,7 @@ class WindowController {
     return {
       ...extra, ...t, windowId: this.id, mode: this.mode, privateMode: this.privateMode, incognito: this.privateMode,
       windowName: this.windowName, maximized: this.maximized, fullscreen: this.fullscreen, htmlFullscreen: this.htmlFullscreen, active: this.active,
-      stealthEnabled: this.stealthEnabled, stealthCover: this.stealthCover, stealthDark: this.stealthDark,
+      stealthEnabled: this.stealthEnabled, stealthCover: this.stealthCover, stealthDark: this.effectiveStealthDark(), stealthBg: this.stealthBg,
       sidePanelOpen: this.sidePanelOpen, sidePanelView: this.sidePanelView, closedTabs: t.recentlyClosed || [],
       overlay: this.overlayController?.getState?.() || null,
     };
@@ -241,15 +246,29 @@ class WindowController {
     try { this.browserWindow.contentView?.removeChildView?.(v); v.setVisible?.(false); if (!v.webContents?.isDestroyed?.()) { v.webContents?.close?.(); v.webContents?.destroy?.(); } } catch {}
   }
   stealthCoverBounds() { this.shellViewport = this.measureShellViewport(); const top = Math.min(STEALTH_BAR_HEIGHT, Math.max(0, this.shellViewport.height - 1)); return { x: 0, y: top, width: Math.max(1, this.shellViewport.width), height: Math.max(1, this.shellViewport.height - top) }; }
+  effectiveStealthDark() {
+    return typeof this.stealthDark === 'boolean' ? this.stealthDark : (this.privateMode || Boolean(this.isDarkTheme()));
+  }
   syncTitleBarOverlay() {
     if (this.closed || this.browserWindow?.isDestroyed?.() || typeof this.browserWindow?.setTitleBarOverlay !== 'function') return false;
-    const dark = this.stealthCover ? (typeof this.stealthDark === 'boolean' ? this.stealthDark : (this.privateMode || Boolean(this.isDarkTheme()))) : (this.privateMode || Boolean(this.isDarkTheme()));
-    const opts = titleBarOverlayOptions({ stealthCover: this.stealthCover, dark, active: this.active });
+    const dark = this.stealthCover ? this.effectiveStealthDark() : (this.privateMode || Boolean(this.isDarkTheme()));
+    const opts = titleBarOverlayOptions({ stealthCover: this.stealthCover, dark, active: this.active, stealthBg: this.stealthCover ? this.stealthBg : null });
     const key = `${opts.color}|${opts.symbolColor}|${opts.height}`;
     if (key === this.lastTitleBarOverlayKey) return true;
     try { this.browserWindow.setTitleBarOverlay(opts); this.lastTitleBarOverlayKey = key; return true; } catch { return false; }
   }
-  setStealthDark(dark) { const n = typeof dark === 'boolean' ? dark : null; if (n === this.stealthDark) return false; this.stealthDark = n; this.syncTitleBarOverlay(); this.emitState({ immediate: true }); return true; }
+  setStealthDark(dark, bg = null) {
+    const rawDark = (dark && typeof dark === 'object') ? dark.dark : dark;
+    const rawBg = (dark && typeof dark === 'object') ? dark.bg : bg;
+    const n = typeof rawDark === 'boolean' ? rawDark : null;
+    const nextBg = (typeof rawBg === 'string' && /^#[0-9a-f]{6}$/i.test(rawBg)) ? rawBg.toLowerCase() : null;
+    if (n === this.stealthDark && nextBg === this.stealthBg) return false;
+    this.stealthDark = n;
+    this.stealthBg = nextBg;
+    this.syncTitleBarOverlay();
+    this.emitState({ immediate: true });
+    return true;
+  }
   updateStealthCoverBounds() { if (!this.stealthCoverView || this.closed) return null; const b = this.stealthCoverBounds(); try { this.stealthCoverView.setBounds?.(b); } catch {} return b; }
   mountStealthCoverTopmost() {
     const v = this.ensureStealthCoverView(); if (!v) return null;

@@ -181,6 +181,12 @@ function buildControllers() {
   prepareDataRoot();
   const store = new Store({ filePath: path.join(dataRoot, 'data.json') });
   const loadResult = store.load();
+  const syncNativeTheme = (theme) => {
+    if (!nativeTheme) return;
+    const next = theme === 'dark' || theme === 'light' ? theme : 'system';
+    if (nativeTheme.themeSource !== next) nativeTheme.themeSource = next;
+  };
+  syncNativeTheme(store.getSettingsRaw()?.appearance?.theme);
   preferDarkSurface = () => {
     try {
       const theme = store.getSettingsRaw()?.appearance?.theme || 'system';
@@ -256,6 +262,7 @@ function buildControllers() {
     stealthEnabled, stealthCoverUrl, trayEnabled,
     onTrayHide: () => ensureAppTray(),
     isDarkTheme: () => preferDarkSurface(),
+    syncNativeTheme,
   });
   appController.storeNotice = loadResult.notice || null;
   appController.setPopupManager(new PopupManager({
