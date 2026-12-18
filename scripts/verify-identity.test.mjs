@@ -36,4 +36,5 @@ test('src/main.js preserves ChatGPT runtime lock and AppData persistence contrac
 
 test('ChatGPT icon asset exists', () => {
   assert.equal(fs.existsSync(path.join(ROOT, 'src', 'assets', 'chatgpt.ico')), true);
+  assert.equal(fs.existsSync(path.join(ROOT, 'src', 'assets', 'chatgpt-dark.ico')), true);
 });
