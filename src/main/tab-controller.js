@@ -434,7 +434,7 @@ class TabController {
       }
       if (this._activeTabId === tab.id && tab.viewState === 'live' && isHttpUrl(tab.url)) {
         if (tab._thumbTimer) clearTimeout(tab._thumbTimer);
-        tab._thumbTimer = setTimeout(() => { tab._thumbTimer = null; this.captureTabThumbnail(tab).catch(() => {}); }, 350);
+        tab._thumbTimer = setTimeout(() => { tab._thumbTimer = null; this.captureTabThumbnail(tab).catch(() => {}); }, 1500);
         tab._thumbTimer.unref?.();
       }
     });
@@ -982,8 +982,8 @@ class TabController {
           new Promise((r) => { const t = setTimeout(() => r(null), 650); t.unref?.(); }),
         ]);
         if (!img || img.isEmpty?.() || tab.destroyed) return tab.thumbnail || null;
-        const resized = typeof img.resize === 'function' ? img.resize({ width: 256, quality: 'good' }) : img;
-        const buf = typeof resized.toJPEG === 'function' ? resized.toJPEG(78) : null;
+        const resized = typeof img.resize === 'function' ? img.resize({ width: 240, quality: 'good' }) : img;
+        const buf = typeof resized.toJPEG === 'function' ? resized.toJPEG(70) : null;
         if (buf && buf.length > 0) {
           tab.thumbnail = `data:image/jpeg;base64,${buf.toString('base64')}`;
           tab.thumbnailUrl = tab.url;

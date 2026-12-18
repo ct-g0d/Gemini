@@ -166,7 +166,7 @@ class AppController {
     if (params.linkURL && isHttpUrl(params.linkURL)) items.push({ label: 'Open link in new tab', action: 'open-link-tab', payload: { url: params.linkURL } }, { label: 'Copy link address', action: 'copy-text', payload: { text: params.linkURL } }, { type: 'separator' });
     if (params.selectionText) items.push({ label: 'Copy', action: 'copy-text', payload: { text: params.selectionText } }, { type: 'separator' });
     items.push({ label: 'Back', action: 'back', enabled: Boolean(tab?.canGoBack) }, { label: 'Forward', action: 'forward', enabled: Boolean(tab?.canGoForward) }, { label: 'Reload', action: 'reload' }, { type: 'separator' }, { label: 'Save as…', action: 'save-page' }, { label: 'Print…', action: 'print' }, { type: 'separator' }, { label: 'Inspect', action: 'devtools' });
-    const vp = o.viewport || { x: 0, y: 0 }, anchor = { x: Math.round((params.x || 0) + vp.x), y: Math.round((params.y || 0) + vp.y), width: 1, height: 1 };
+    const vp = tab?.lastViewBounds || o.viewport || { x: 0, y: 0 }, anchor = { x: Math.round((params.x || 0) + vp.x), y: Math.round((params.y || 0) + vp.y), width: 1, height: 1 };
     o.overlay?.show?.({ surfaceType: 'menu', payload: { contextMenu: true, items, anchor, settings: this.store.getSettingsRaw?.() }, bounds: anchor, invokingWebContents: wc });
   }
 

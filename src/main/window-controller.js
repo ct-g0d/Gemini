@@ -7,7 +7,7 @@ const STEALTH_BAR_HEIGHT = 32;
 const BROWSER_TITLEBAR_HEIGHT = 34;
 const REMOTE_VIEWPORT_MIN_Y = 34;
 const STEALTH_COVER_URL = 'https://chatgpt.com/';
-const STEALTH_FOCUS_GUARD_MS = 500;
+const STEALTH_FOCUS_GUARD_MS = 2000;
 const STEALTH_PREWARM_DELAY_MS = 1200;
 const STEALTH_MASK_OPACITY = 0.005;
 
@@ -186,7 +186,7 @@ class WindowController {
     this.tabs.setTabSettings({
       closeWindowWithLastTab: s.tabs?.closeWindowWithLastTab, restoreRecentlyClosedLimit: s.tabs?.restoreRecentlyClosedLimit,
       newTabNextToActive: s.behavior?.newTabNextToActive,
-      sleepIdleMs: s.performance?.memorySaver === false ? 0 : (mode === 'maximum' ? 300000 : mode === 'moderate' ? 1800000 : 600000),
+      sleepIdleMs: s.performance?.memorySaver === false ? 0 : (mode === 'maximum' ? 90000 : mode === 'moderate' ? 900000 : 180000),
     });
     this.syncTitleBarOverlay();
   }

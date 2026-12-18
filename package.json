@@ -8,7 +8,7 @@
   "private": true,
   "scripts": {
     "start": "electron .",
-    "test": "node --test scripts/verify-identity.test.mjs",
+    "test": "node --test scripts/verify-identity.test.mjs scripts/verify-overlay-and-perf.test.mjs",
     "dist": "node scripts/build-dist.mjs"
   },
   "build": {

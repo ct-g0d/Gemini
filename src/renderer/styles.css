@@ -745,3 +745,10 @@ html.overlay-document #browser-view, html.overlay-document #stealth-bar { displa
 .h-overlay-root .h-overlay-stage { position: fixed; inset: 0; pointer-events: none; }
 .h-overlay-root .h-overlay-stage > * { pointer-events: auto; }
 .h-overlay-root .h-omnibox-popup { position: fixed !important; margin: 0 !important; }
+html.has-remote-view:not(.overlay-document) .h-tab-hover-card,
+html.has-remote-view:not(.overlay-document) .h-menu,
+html.has-remote-view:not(.overlay-document) .h-bubble,
+html.has-remote-view:not(.overlay-document) .h-omnibox-popup,
+html.has-remote-view:not(.overlay-document) .h-find-bar,
+html.has-remote-view:not(.overlay-document) .h-toast,
+html.has-remote-view:not(.overlay-document) .h-modal-backdrop { opacity: 0 !important; pointer-events: none !important; }
