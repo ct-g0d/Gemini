@@ -344,6 +344,7 @@ function registerIpc({ ipcMain, appController, dialogModule = null, shellModule 
   h('overlay:action', (o, p = {}) => o.overlay?.handleAction?.(p));
   h('overlay:dismiss', (o) => o.overlay?.dismiss?.() || false);
   h('overlay:ready', (o) => o.overlay?.handleReady?.() || true);
+  ipcMain.on('overlay:painted', (e, v) => { try { ownerFor(e).overlay?.handlePainted?.(v); } catch {} });
   h('context-menu', (o, p = {}) => o.overlay?.show?.({ surfaceType: 'menu', payload: { contextMenu: true, ...p }, bounds: p.anchor }));
 
   ipcMain.on('shell:viewport', (e, b) => { try { ownerFor(e).setViewport(validateViewport(b)); } catch {} });

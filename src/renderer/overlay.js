@@ -31,15 +31,29 @@
     }, ms);
   };
 
-  const renderNative = ({ surfaceType, payload = {}, bounds = {} }) => {
+  const renderNative = ({ surfaceType, payload = {}, bounds = {}, viewport = null }) => {
+    const vpW = (viewport?.width > 0 ? viewport.width : window.innerWidth) || 1280;
+    const vpH = (viewport?.height > 0 ? viewport.height : window.innerHeight) || 800;
     if (surfaceType === 'menu') {
       const items = Array.isArray(payload.items) ? payload.items : [];
-      const x = Math.max(8, Math.min(window.innerWidth - 228, Math.round(bounds.x || 12)));
-      const y = Math.max(8, Math.min(window.innerHeight - Math.max(120, items.length * 32) - 8, Math.round(bounds.y || 12)));
-      ovRoot.innerHTML = `<div class="h-menu h-menu--compact" style="left:${x}px;top:${y}px;display:block;">${items.map((it, i) => it.type === 'separator'
+      const ax = Math.round(Number.isFinite(Number(payload.anchor?.x)) ? Number(payload.anchor.x) : (bounds.x || 12));
+      const ay = Math.round(Number.isFinite(Number(payload.anchor?.y)) ? Number(payload.anchor.y) : (bounds.y || 12));
+      ovRoot.innerHTML = `<div class="h-menu h-menu--compact" style="left:0px;top:0px;visibility:hidden;display:block;">${items.map((it, i) => it.type === 'separator'
         ? '<div class="h-menu-sep"></div>'
         : `<button type="button" class="h-menu-item" data-ov-idx="${i}" ${it.enabled === false ? 'disabled' : ''}><span class="h-menu-text">${esc(it.label)}</span></button>`
       ).join('')}</div>`;
+      const menuEl = ovRoot.firstElementChild;
+      if (menuEl) {
+        const mw = menuEl.offsetWidth || 220;
+        const mh = menuEl.offsetHeight || Math.max(120, items.length * 32);
+        let x = ax + mw <= vpW - 8 ? ax : ax - mw;
+        let y = ay + mh <= vpH - 8 ? ay : ay - mh;
+        x = Math.max(8, Math.min(Math.max(8, vpW - mw - 8), x));
+        y = Math.max(8, Math.min(Math.max(8, vpH - mh - 8), y));
+        menuEl.style.left = `${x}px`;
+        menuEl.style.top = `${y}px`;
+        menuEl.style.visibility = '';
+      }
       ovRoot.querySelectorAll('[data-ov-idx]').forEach((btn) => btn.addEventListener('click', (e) => {
         e.stopPropagation();
         const it = items[Number(btn.dataset.ovIdx)];
@@ -88,9 +102,11 @@
         const el = ovRoot.querySelector(`[data-ov-id="${CSS.escape(focusId)}"]`);
         if (el) { el.focus(); if (s0 !== null && typeof el.setSelectionRange === 'function') try { el.setSelectionRange(s0, s1 ?? s0); } catch {} }
       }
+      requestAnimationFrame(() => api.overlayPainted?.(msg.version));
       return;
     }
     renderNative(msg);
+    requestAnimationFrame(() => api.overlayPainted?.(msg.version));
   });
 
   const relay = (type, e) => {

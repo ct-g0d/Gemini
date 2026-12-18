@@ -33,7 +33,7 @@ let preferDarkSurface = () => Boolean(nativeTheme?.shouldUseDarkColors);
 // & CalculateNativeWinOcclusion (prevents Windows Chromium from throttling/freezing the shell renderer when stealthCoverView covers it)
 app.commandLine.appendSwitch(
   'disable-features',
-  'MediaRouter,DialMediaRouteProvider,CastMediaRouteProvider,GlobalMediaControlsCastStartStop,WebRtcHideLocalIpsWithMdns,CalculateNativeWinOcclusion,SpareRendererForSitePerProcess',
+  'MediaRouter,DialMediaRouteProvider,CastMediaRouteProvider,GlobalMediaControlsCastStartStop,WebRtcHideLocalIpsWithMdns,CalculateNativeWinOcclusion,SpareRendererForSitePerProcess,AutofillServerCommunication,OptimizationHints,Translate',
 );
 app.commandLine.appendSwitch('force-webrtc-ip-handling-policy', 'disable_non_proxied_udp');
 app.commandLine.appendSwitch('disable-background-networking');
@@ -199,7 +199,7 @@ function createBrowserWindow({ privateMode = false, deferShow = false } = {}) {
     backgroundColor: surfaceBg({ privateMode }),
     title: 'ChatGPT',
     icon: appIconPath(),
-    webPreferences: { ...SECURE_PREFS, preload: path.join(__dirname, 'preload.js'), ...(additionalArguments.length ? { additionalArguments } : {}) },
+    webPreferences: { ...SECURE_PREFS, spellcheck: false, preload: path.join(__dirname, 'preload.js'), ...(additionalArguments.length ? { additionalArguments } : {}) },
   });
   if (!isHeadless && !deferShow) {
     window.once('ready-to-show', () => { if (!window.isDestroyed()) window.show(); });
@@ -234,7 +234,7 @@ function createRemoteView({ sessionPartition, privateMode = false, stealthCover 
 
 function createOverlayView() {
   const view = new WebContentsView({
-    webPreferences: { ...SECURE_PREFS, preload: path.join(__dirname, 'preload.js'), additionalArguments: ['--gemini-overlay'] },
+    webPreferences: { ...SECURE_PREFS, spellcheck: false, backgroundThrottling: true, preload: path.join(__dirname, 'preload.js'), additionalArguments: ['--gemini-overlay'] },
   });
   view.setBackgroundColor?.('#00000000');
   return view;

@@ -420,6 +420,10 @@ if (document.body.classList.contains('stealth-cover')) return false; const activ
 if (split && Array.isArray(appState?.tabs)) {
 const lt = appState.tabs.find((t) => t.id === split.leftTabId); const rt = appState.tabs.find((t) => t.id === split.rightTabId); if ((lt && isRemoteUrl(lt.url)) || (rt && isRemoteUrl(rt.url))) return true; }
 return false; }
+function syncRemoteViewClass() {
+const live = hasLiveRemoteView();
+if (root.classList.contains('has-remote-view') !== live) root.classList.toggle('has-remote-view', live);
+return live; }
 let lastOverlayPayloadKey = '';
 function dismissOverlayMirror() {
 overlaySyncRaf = 0; lastOverlayPayloadKey = ''; if (!overlayMirrorActive) return;
@@ -428,7 +432,7 @@ function syncOverlayMirrorNow() {
 overlaySyncRaf = 0; if (api.isMock || typeof api.showOverlay !== 'function') return; const openMenus = [...ALL_POPUPS, 'modal-backdrop'].map((id) => $(id)).filter((el) => el && !el.hidden);
 const omni = $('omnibox-popup'); const omniOpen = Boolean(omni && !omni.hidden); const findBar = $('find-bar'); const findOpen = Boolean(findBar && !findBar.hidden);
 const hoverCard = $('tab-hover-card'); const hoverOpen = Boolean(hoverCard && !hoverCard.hidden); const toastEl = $('status-toast'); const toastOpen = Boolean(toastEl && !toastEl.hidden);
-if (!hasLiveRemoteView() || (!openMenus.length && !omniOpen && !findOpen && !hoverOpen && !toastOpen)) { dismissOverlayMirror(); return; }
+if (!syncRemoteViewClass() || (!openMenus.length && !omniOpen && !findOpen && !hoverOpen && !toastOpen)) { dismissOverlayMirror(); return; }
 const targets = []; if (openMenus.length) targets.push(...openMenus); if (omniOpen) targets.push(omni); if (findOpen) targets.push(findBar);
 if (hoverOpen) targets.push(hoverCard); if (toastOpen) targets.push(toastEl);
 const onlyPanelEl = targets.length === 1 && (targets[0] === omni || targets[0] === findBar || targets[0] === hoverCard || targets[0] === toastEl)
@@ -444,8 +448,11 @@ bounds = { x: bx, y: by, width: Math.max(1, br - bx), height: Math.max(1, bb - b
 let seq = 0; let html = '';
 const INTERACTIVE_SEL = 'button, a, input, select, textarea, label, [role="menuitem"], [role="option"], [role="radio"], [role="switch"], [data-sub], [data-has-sub], [data-cmd], [data-wm-cmd], [data-route], [data-nav], [data-action], [data-tab-id], [data-dl-id], [data-ext-toggle], [data-color], [data-bm-id], [data-prof-switch], [data-perm], [data-site-perm], [data-group-id], [data-split], [data-container], [data-close], .h-omni-row, .h-menu-zoom-row';
 for (const el of targets) {
-el.querySelectorAll(INTERACTIVE_SEL).forEach((n) => { n.dataset.ovId = 'ov-' + (seq++); });
-const clone = el.cloneNode(true); clone.removeAttribute('hidden'); const origInputs = el.querySelectorAll('input, select, textarea'); const cloneInputs = clone.querySelectorAll('input, select, textarea');
+const isPassive = el === hoverCard || el === toastEl;
+if (!isPassive) el.querySelectorAll(INTERACTIVE_SEL).forEach((n) => { n.dataset.ovId = 'ov-' + (seq++); });
+const clone = el.cloneNode(true); clone.removeAttribute('hidden');
+if (!isPassive) {
+const origInputs = el.querySelectorAll('input, select, textarea'); const cloneInputs = clone.querySelectorAll('input, select, textarea');
 origInputs.forEach((src, i) => {
 const dst = cloneInputs[i]; if (!dst) return;
 if (src.tagName === 'SELECT') {
@@ -454,6 +461,7 @@ if (src.tagName === 'SELECT') {
 if (src.checked) dst.setAttribute('checked', ''); else dst.removeAttribute('checked');
 } else if (src.tagName === 'TEXTAREA') {
 dst.textContent = src.value || ''; } else { dst.setAttribute('value', src.value || ''); } });
+}
 if (onlyPanelEl && el === onlyPanelEl && bounds) {
 const r = el.getBoundingClientRect(); clone.style.position = 'fixed'; clone.style.left = Math.round(r.left - bounds.x) + 'px'; clone.style.top = Math.round(r.top - bounds.y) + 'px';
 clone.style.width = Math.round(r.width) + 'px'; clone.style.right = 'auto'; clone.style.bottom = 'auto'; clone.style.transform = 'none';
@@ -518,6 +526,7 @@ const tab = (appState?.tabs || []).find((x) => x.id === tabId) || (typeof tabOrI
 if (!card || !tab || !anchorEl || !anchorEl.isConnected) return; hoverCardTabId = tab.id; const seq = ++hoverPreviewSeq; const cached = hoverPreviewCache.get(tab.id);
 const revealWith = (preview) => {
 if (seq !== hoverPreviewSeq || hoverCardTabId !== tab.id || !anchorEl.isConnected) return;
+syncRemoteViewClass();
 const latestTab = (appState?.tabs || []).find((x) => x.id === tab.id) || tab; renderHoverCardContent(card, latestTab, preview); card.hidden = false; positionTabHoverCard(card, anchorEl);
 scheduleOverlayMirror(); };
 if (cached) {
@@ -1845,7 +1854,7 @@ const nextTabId = curTab ? curTab.id : null; const nextUrl = curTab ? curTab.url
 if (nextTabId !== lastActiveTabId || nextUrl !== lastActiveUrl) {
 lastActiveTabId = nextTabId; lastActiveUrl = nextUrl; $('location-bar').classList.remove('is-focused', 'has-input'); $('omnibox-input').value = '';
 closeOmnibox(); hideStatusBubble(); }
-applyStateToDom(); renderVerticalStrip(); const nextMax = Boolean(state && state.maximized); const nextFs = Boolean(state && (state.fullscreen || state.htmlFullscreen));
+applyStateToDom(); syncRemoteViewClass(); renderVerticalStrip(); const nextMax = Boolean(state && state.maximized); const nextFs = Boolean(state && (state.fullscreen || state.htmlFullscreen));
 const windowGeometryChanged = (lastWindowMaximized !== null && nextMax !== lastWindowMaximized) || (lastWindowFullscreen !== null && nextFs !== lastWindowFullscreen); lastWindowMaximized = nextMax;
 lastWindowFullscreen = nextFs; if (windowGeometryChanged) lastViewportKey = ''; renderLocationBar(); syncDownloadIndicator();
 renderBookmarksBar(); renderContentsArea(); syncAtmosphereExperience(); updateAmbientPageGlow();

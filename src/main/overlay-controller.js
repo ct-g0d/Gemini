@@ -35,6 +35,7 @@ class OverlayController {
       view: null, loaded: false, open: false, appliedViewBounds: null, nonce: null, contextMenu: false,
       contextNonceUsed: false, contextNonceExpiresAt: 0, state: null, version: 0, loadRequested: false,
       warmed: false, fallback: false, fallbackLoadRequested: false, idleTimer: null,
+      revealFallbackTimer: null, pendingRevealVersion: 0, pendingRevealFocus: false,
     });
   }
 
@@ -56,13 +57,46 @@ class OverlayController {
     if (this.view || typeof this.createView !== 'function') return this.view;
     this.view = this.createView({ ownerId: this.ownerId });
     this.view.setVisible?.(false);
-    this.view.webContents?.on?.('dom-ready', () => this.handleReady());
+    try { this.view.webContents?.setBackgroundThrottling?.(true); } catch {}
     this.view.webContents?.on?.('did-finish-load', () => this.handleReady());
     this.view.webContents?.on?.('did-fail-load', (...a) => this.handleLoadFailure(...a));
     this.view.webContents?.on?.('render-process-gone', () => { this.loaded = false; this.loadRequested = false; this.loadOnce(); });
     return this.view;
   }
   warmUp() { this.warmed = true; this.loadOnce(); return this.view; }
+
+  clearRevealTimer() {
+    if (this.revealFallbackTimer) { clearTimeout(this.revealFallbackTimer); this.revealFallbackTimer = null; }
+  }
+
+  revealNow(shouldFocus = false) {
+    this.clearRevealTimer();
+    this.pendingRevealVersion = 0;
+    this.pendingRevealFocus = false;
+    if (!this.open || !this.view) return false;
+    this.ensureOnTop();
+    this.view.setVisible?.(true);
+    if (shouldFocus && this.state?.focus !== false) this.view.webContents?.focus?.();
+    return true;
+  }
+
+  schedulePaintReveal(version, shouldFocus = false) {
+    this.clearRevealTimer();
+    this.pendingRevealVersion = version;
+    this.pendingRevealFocus = Boolean(shouldFocus);
+    this.revealFallbackTimer = setTimeout(() => {
+      this.revealFallbackTimer = null;
+      if (this.open && this.pendingRevealVersion === version) this.revealNow(this.pendingRevealFocus);
+    }, 64);
+    this.revealFallbackTimer.unref?.();
+  }
+
+  handlePainted(version) {
+    if (!this.open || !this.view) return false;
+    if (Number.isInteger(version) && this.state?.version && version < this.state.version) return false;
+    if (this.pendingRevealVersion) return this.revealNow(this.pendingRevealFocus);
+    return true;
+  }
 
   ensureOnTop() {
     if (!this.open || !this.view || !this.container) return false;
@@ -81,8 +115,8 @@ class OverlayController {
     this.sendState();
     if (this.open) {
       this.ensureOnTop();
-      this.view?.setVisible?.(true);
-      if (this.state?.focus !== false) this.view?.webContents?.focus?.();
+      if (this.fallback) this.revealNow(this.state?.focus !== false);
+      else this.schedulePaintReveal(this.state?.version || this.version, this.state?.focus !== false);
     }
     this.onState(this); return true;
   }
@@ -111,24 +145,37 @@ class OverlayController {
     if (!view || !this.container) return null;
     const selected = SURFACE_TYPES.has(surfaceType) ? surfaceType : 'menu';
     this.loadOnce();
-    const reattach = !(this.open && this.state?.surfaceType === selected);
-    if (reattach) { if (this.open) view.setVisible?.(false); else { this.onVisibilityChange(true); this.container.addChildView(view); } }
+    const wasOpen = this.open;
+    const prevBoundsMode = this.state?.boundsMode || null;
+    const boundsMode = (selected === 'drag-preview' || selected === 'omnibox' || payload?.boundsMode === 'panel') ? 'panel' : 'viewport';
+    const reattach = !(wasOpen && this.state?.surfaceType === selected && prevBoundsMode === boundsMode);
+    if (reattach) {
+      view.setVisible?.(false);
+      if (!wasOpen) { this.onVisibilityChange(true); this.container.addChildView(view); }
+    }
+    try { view.webContents?.setBackgroundThrottling?.(false); } catch {}
     this.open = true; this.version += 1; this.nonce = crypto.randomUUID();
     this.ensureOnTop();
     this.contextMenu = payload?.contextMenu === true; this.contextNonceUsed = false;
     this.contextNonceExpiresAt = this.contextMenu ? Number(this.now?.() || Date.now()) + this.contextNonceTtlMs : 0;
     const vp = this.getViewport?.() || { width: 1, height: 1 };
     const panelSize = { width: payload?.panelWidth || payload?.width || 320, height: payload?.panelHeight || payload?.height || 180 };
-    const boundsMode = (selected === 'drag-preview' || selected === 'omnibox' || payload?.boundsMode === 'panel') ? 'panel' : 'viewport';
-    const panelBounds = boundsMode === 'panel' && bounds ? rectOf(bounds) : placeOverlay({ anchor: bounds || {}, size: panelSize, viewport: vp, safeInset: SAFE_INSET });
+    const panelBounds = boundsMode === 'panel' && bounds
+      ? rectOf(bounds)
+      : (selected === 'menu' && this.contextMenu && bounds)
+        ? rectOf(bounds)
+        : placeOverlay({ anchor: bounds || {}, size: panelSize, viewport: vp, safeInset: SAFE_INSET });
     this.state = {
       surfaceType: selected, payload: this.fallback ? { ...(payload || {}), fallbackMessage: FALLBACK_MESSAGE } : payload,
-      bounds: panelBounds, boundsMode, localOffset: { x: 0, y: 0 }, anchorBounds: bounds, invokingWebContents,
+      bounds: panelBounds, boundsMode, viewport: vp, localOffset: { x: 0, y: 0 }, anchorBounds: bounds, invokingWebContents,
       focus: focus !== false, version: this.version,
     };
     this.applyViewBounds(view, this.viewBounds(vp));
     this.sendState();
-    if (this.loaded) { view.setVisible?.(true); if (this.state.focus && reattach) view.webContents?.focus?.(); }
+    if (this.loaded) {
+      if (reattach) this.schedulePaintReveal(this.version, this.state.focus);
+      else view.setVisible?.(true);
+    }
     this.onState(this);
     return { nonce: this.nonce, state: this.getState() };
   }
@@ -137,11 +184,13 @@ class OverlayController {
     if (!this.open || !this.state || !this.loaded) return false;
     const msg = {
       open: this.open, visible: this.open, surfaceType: this.state.surfaceType, payload: this.state.payload,
-      nonce: this.nonce, bounds: this.state.bounds, boundsMode: this.state.boundsMode, localOffset: this.state.localOffset || { x: 0, y: 0 },
+      nonce: this.nonce, bounds: this.state.bounds, boundsMode: this.state.boundsMode,
+      viewport: this.state.viewport || this.getViewport?.() || { width: 1, height: 1 },
+      version: this.state.version, localOffset: this.state.localOffset || { x: 0, y: 0 },
     };
     const locale = this.getLocale?.();
     if (locale && locale !== 'system') msg.language = locale;
-    if (this.warmed) { msg.version = this.state.version; msg.fallback = this.fallback; }
+    if (this.warmed) { msg.fallback = this.fallback; }
     const s = this.surfaceState();
     if (s) Object.assign(msg, { surface: s, theme: s.theme, accessibility: s.accessibility, revision: s.revision });
     this.view?.webContents?.send?.('overlay:state', msg);
@@ -151,7 +200,8 @@ class OverlayController {
   updateViewport() {
     if (!this.open || !this.state || !this.view) return false;
     const vp = this.getViewport?.() || { width: 1, height: 1 };
-    if (this.state.boundsMode !== 'panel') {
+    this.state.viewport = vp;
+    if (this.state.boundsMode !== 'panel' && !(this.state.surfaceType === 'menu' && this.contextMenu)) {
       this.state.bounds = placeOverlay({ anchor: this.state.anchorBounds || {}, size: { width: this.state.payload?.panelWidth || this.state.payload?.width || 320, height: this.state.payload?.panelHeight || this.state.payload?.height || 180 }, viewport: vp, safeInset: SAFE_INSET });
     }
     this.state.version = ++this.version;
@@ -176,15 +226,19 @@ class OverlayController {
   }
 
   dismiss() {
+    this.clearRevealTimer();
+    this.pendingRevealVersion = 0;
+    this.pendingRevealFocus = false;
     if (!this.open) return false;
     const prev = this.state;
     this.onDismiss(prev); this.view?.setVisible?.(false); this.container?.removeChildView?.(this.view);
+    try { this.view?.webContents?.setBackgroundThrottling?.(true); } catch {}
     this.view?.webContents?.send?.('overlay:state', { open: false, visible: false });
     Object.assign(this, { open: false, nonce: null, contextMenu: false, contextNonceUsed: false, contextNonceExpiresAt: 0, state: null, appliedViewBounds: null });
     this.version += 1; this.onVisibilityChange(false);
     try { prev?.invokingWebContents?.focus?.(); } catch {}
     if (this.idleTimer) clearTimeout(this.idleTimer);
-    this.idleTimer = setTimeout(() => { this.idleTimer = null; if (!this.open && this.view) this.destroy(); }, 90_000);
+    this.idleTimer = setTimeout(() => { this.idleTimer = null; if (!this.open && this.view) this.destroy(); }, 300_000);
     this.idleTimer.unref?.();
     this.onState(this); return true;
   }
