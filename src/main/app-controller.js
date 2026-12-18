@@ -18,6 +18,7 @@ class AppController {
       stateNotificationHandle: null, recentlyClosedWindows: [], quitting: false, sessionSavedForQuit: false, sessionSaveTimer: null,
       stealthEnabled: Boolean(opts.stealthEnabled), stealthCoverUrl: opts.stealthCoverUrl, trayEnabled: Boolean(opts.trayEnabled),
       onTrayHide: typeof opts.onTrayHide === 'function' ? opts.onTrayHide : null, isDarkTheme: typeof opts.isDarkTheme === 'function' ? opts.isDarkTheme : () => false,
+      syncNativeTheme: typeof opts.syncNativeTheme === 'function' ? opts.syncNativeTheme : null,
     });
     this.historyMaintenanceTimer = setInterval(() => { if (this.store.pruneHistory?.()) this.emitModeState('normal'); }, 3600_000);
     this.historyMaintenanceTimer.unref?.();
@@ -232,7 +233,7 @@ class AppController {
     const ntpSig = (sent && full.ntpTiles === sent.ntpRef)
       ? sent.n
       : (Array.isArray(full.ntpTiles) ? full.ntpTiles.map((t) => `${t.url}:${t.title}`).join('|') : '');
-    let tabSig = `${full.activeTabId || ''}|${full.visiblePage || ''}|${full.overlayVisible ? 1 : 0}|${full.maximized ? 1 : 0}${full.fullscreen ? 1 : 0}${full.htmlFullscreen ? 1 : 0}${full.active ? 1 : 0}${full.stealthCover ? 1 : 0}${full.stealthDark ? 1 : 0}${full.sidePanelOpen ? 1 : 0}|${full.sidePanelView || ''}|${full.splitView ? `${full.splitView.leftTabId}:${full.splitView.rightTabId}:${full.splitView.ratio}:${full.splitView.vertical ? 1 : 0}` : ''}|${full.find?.text || ''}:${full.find?.activeMatchOrdinal || 0}:${full.find?.matches || 0}|${full.ublockBlockedPage || 0}|${full.overlay?.open ? full.overlay.version : 0}|${full.recentlyClosed?.length || 0}|`;
+    let tabSig = `${full.activeTabId || ''}|${full.visiblePage || ''}|${full.overlayVisible ? 1 : 0}|${full.maximized ? 1 : 0}${full.fullscreen ? 1 : 0}${full.htmlFullscreen ? 1 : 0}${full.active ? 1 : 0}${full.stealthCover ? 1 : 0}${full.stealthDark ? 1 : 0}:${full.stealthBg || ''}|${full.sidePanelOpen ? 1 : 0}|${full.sidePanelView || ''}|${full.splitView ? `${full.splitView.leftTabId}:${full.splitView.rightTabId}:${full.splitView.ratio}:${full.splitView.vertical ? 1 : 0}` : ''}|${full.find?.text || ''}:${full.find?.activeMatchOrdinal || 0}:${full.find?.matches || 0}|${full.ublockBlockedPage || 0}|${full.overlay?.open ? full.overlay.version : 0}|${full.recentlyClosed?.length || 0}|`;
     for (let i = 0; i < (full.tabs?.length || 0); i++) {
       const t = full.tabs[i];
       tabSig += `${t.id}\x1f${t.url}\x1f${t.title}\x1f${t.favicon}\x1f${t.pinned ? 1 : 0}${t.muted ? 1 : 0}${t.audible ? 1 : 0}${t.loading ? 1 : 0}${t.sleeping ? 1 : 0}${t.crashed ? 1 : 0}${t.canGoBack ? 1 : 0}${t.canGoForward ? 1 : 0}\x1f${t.loadProgress}\x1f${t.zoom}\x1f${t.groupId || ''}\x1f${t.containerId || ''}\x1e`;
@@ -336,7 +337,7 @@ class AppController {
 
   hideWindowToTray(c, r = 'minimize') { if (!c || c.closed) return false; try { c.browserWindow.hide?.(); } catch {} try { this.onTrayHide?.(c, r); } catch {} return true; }
   enterStealthCoverAll(r = 'lock-screen') { let n = 0; for (const c of this.windows.values()) if (!c.closed && c.stealthEnabled && c.enterStealthCover?.(r)) n++; return n; }
-  syncTitleBarOverlays() { for (const c of this.windows.values()) if (!c.closed) c.syncTitleBarOverlay?.(); }
+  syncTitleBarOverlays() { for (const c of this.windows.values()) if (!c.closed) { c.syncTitleBarOverlay?.(); if (c.stealthCover) this.emitState(c, { immediate: true }); } }
   revealWindow(t, fromTray = false) {
     const mask = fromTray || Boolean(t.stealthEnabled && (t.hiddenToTray || t.browserWindow.isMinimized?.() || !t.browserWindow.isVisible?.()));
     t.hiddenToTray = false; if (mask) t.prepareForTrayReveal?.();

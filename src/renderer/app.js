@@ -10,7 +10,7 @@ const $ = (id) => document.getElementById(id); const root = document.documentEle
 document.addEventListener('error', (e) => {
 const img = e.target; if (!img || img.tagName !== 'IMG' || !img.classList.contains('h-fav-img')) return; const src = img.getAttribute('src') || ''; if (src) failedFavicons.add(src);
 img.closest('.h-fav-wrap')?.classList.add('is-fallback'); }, true); if (api.isOverlay) return; if (api.nativeTitleBar) document.body.classList.add('native-titlebar');
-if (api.startsInStealth) { document.body.classList.add('stealth-cover'); const sb = $('stealth-bar'); if (sb) sb.hidden = false; }
+if (api.startsInStealth) { document.body.classList.add('stealth-cover'); if (window.matchMedia?.('(prefers-color-scheme: dark)').matches) document.body.classList.add('stealth-dark'); const sb = $('stealth-bar'); if (sb) sb.hidden = false; }
 const VEC = {
 tab: [24, '<path d="M4 18h16v-8h-6a0.96 0.96 0 0 1 -0.71 -0.29A0.96 0.96 0 0 1 13 9V6H4Zm0 2c-0.55 0 -1.02 -0.19 -1.41 -0.59A1.94 1.94 0 0 1 2 18V6c0 -0.55 0.2 -1.02 0.59 -1.41C2.98 4.2 3.45 4 4 4h16c0.55 0 1.02 0.2 1.41 0.59c0.39 0.39 0.59 0.86 0.59 1.41v12c0 0.55 -0.19 1.02 -0.59 1.41c-0.39 0.39 -0.86 0.59 -1.41 0.59Zm0 -2V6Z" fill="currentColor"/>'],
 newWindow: [16, '<path d="M3.65 13.73c-0.38 0 -0.71 -0.13 -0.98 -0.4a1.34 1.34 0 0 1 -0.4 -0.98V3.65c0 -0.38 0.13 -0.71 0.4 -0.98c0.27 -0.27 0.6 -0.4 0.98 -0.4h3.29c0.19 0 0.36 0.07 0.49 0.2a0.66 0.66 0 0 1 0.2 0.49a0.67 0.67 0 0 1 -0.2 0.49a0.66 0.66 0 0 1 -0.49 0.2H3.65v8.7h8.7V9.06c0 -0.19 0.07 -0.36 0.2 -0.49a0.66 0.66 0 0 1 0.49 -0.2c0.2 0 0.36 0.07 0.49 0.2a0.66 0.66 0 0 1 0.2 0.49v3.29c0 0.38 -0.13 0.71 -0.4 0.98c-0.27 0.27 -0.6 0.4 -0.98 0.4Zm6.99 -8.37H9.48a0.64 0.64 0 0 1 -0.65 -0.65a0.63 0.63 0 0 1 0.19 -0.46a0.63 0.63 0 0 1 0.46 -0.19h1.15v-1.14c0 -0.18 0.06 -0.34 0.19 -0.46a0.61 0.61 0 0 1 0.46 -0.19a0.63 0.63 0 0 1 0.46 0.19a0.63 0.63 0 0 1 0.19 0.47V4.07h1.15c0.18 0 0.34 0.06 0.47 0.19a0.63 0.63 0 0 1 0.19 0.46a0.64 0.64 0 0 1 -0.65 0.65h-1.15v1.14c0 0.18 -0.06 0.34 -0.19 0.47a0.61 0.61 0 0 1 -0.46 0.19a0.64 0.64 0 0 1 -0.65 -0.65Z" fill="currentColor"/>'],
@@ -1830,7 +1830,10 @@ const shouldSuppressRevealAnim = !isStealth && (!initialRevealDone || wasStealth
 if (shouldSuppressRevealAnim) {
 root.classList.add('is-instant-reveal');
 if (instantRevealTimer) { clearTimeout(instantRevealTimer); instantRevealTimer = 0; } }
-document.body.classList.toggle('stealth-cover', isStealth); document.body.classList.toggle('stealth-dark', Boolean(state && state.stealthDark));
+const stealthDark = typeof state?.stealthDark === 'boolean' ? state.stealthDark : (root.dataset.theme === 'dark' || Boolean(darkMedia?.matches));
+document.body.classList.toggle('stealth-cover', isStealth); document.body.classList.toggle('stealth-dark', stealthDark);
+const stealthBg = (typeof state?.stealthBg === 'string' && /^#[0-9a-f]{6}$/i.test(state.stealthBg)) ? state.stealthBg : '';
+if (stealthBg) document.body.style.setProperty('--stealth-bg', stealthBg); else document.body.style.removeProperty('--stealth-bg');
 const sBar = $('stealth-bar'); if (sBar) sBar.hidden = !isStealth;
 if (isStealth) { closePopups(); closeOmnibox(); closeModal(); dismissOverlayMirror(); applyStateToDom(); syncAtmosphereExperience(); return; }
 if (wasStealth && !isStealth) { lastViewportKey = ''; }
