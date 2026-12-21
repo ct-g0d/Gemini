@@ -38,3 +38,11 @@ test('ChatGPT icon asset exists', () => {
   assert.equal(fs.existsSync(path.join(ROOT, 'src', 'assets', 'chatgpt.ico')), true);
   assert.equal(fs.existsSync(path.join(ROOT, 'src', 'assets', 'chatgpt-dark.ico')), true);
 });
+
+test('taskbar and AppUserModel icons follow the taskbar theme via on-disk shell icon paths', () => {
+  const main = read('src/main.js');
+  assert.match(main, /function shellIconPath\(/);
+  assert.match(main, /appIconPath:\s*shellIconPath\(/);
+  assert.match(main, /const iconUri = `\$\{shellIconPath\(dark\)\},0`/);
+  assert.doesNotMatch(main, /appIconPath:\s*app\.isPackaged\s*\?\s*relaunchExe/);
+});
