@@ -4,6 +4,11 @@ const crypto = require('node:crypto');
 function registerPasswordIpc({ ipcMain, appController, safeStorage, filePath }) {
   let loaded, writing = Promise.resolve();
   const pending = new Map(), observed = new WeakSet();
+  if (appController) {
+    appController.pendingPasswordDismiss = (token) => {
+      for (const [id, entry] of pending) if (entry.token === token) { pending.delete(id); break; }
+    };
+  }
   const read = () => loaded ||= fs.readFile(filePath).then(async bytes => JSON.parse((await safeStorage.decryptStringAsync(bytes)).result)).catch(err => {
     loaded = null;
     if (err.code === 'ENOENT') return [];
@@ -89,7 +94,11 @@ function registerPasswordIpc({ ipcMain, appController, safeStorage, filePath }) 
   });
   ipcMain.handle('passwords:export', async event => {
     const owner = ownerFor(event), records = await read(), { dialog } = require('electron');
-    const { canceled, filePath: outPath } = await dialog.showSaveDialog(owner.browserWindow, { title: '导出密码', defaultPath: 'chatgpt-passwords.csv', filters: [{ name: 'CSV 文件', extensions: ['csv'] }] });
+    owner.beginNativeDialog?.();
+    let res;
+    try { res = await dialog.showSaveDialog(owner.browserWindow, { title: '导出密码', defaultPath: 'chatgpt-passwords.csv', filters: [{ name: 'CSV 文件', extensions: ['csv'] }] }); }
+    finally { owner.endNativeDialog?.(); }
+    const { canceled, filePath: outPath } = res;
     if (canceled || !outPath) return false;
     const q = v => `"${String(v ?? '').replace(/"/g, '""')}"`;
     await fs.writeFile(outPath, '\uFEFF' + ['origin,username,password', ...records.map(r => [r.origin, r.username, r.password].map(q).join(','))].join('\r\n'), 'utf8');
@@ -97,7 +106,11 @@ function registerPasswordIpc({ ipcMain, appController, safeStorage, filePath }) 
   });
   ipcMain.handle('passwords:import', async event => {
     const owner = ownerFor(event), { dialog } = require('electron');
-    const { canceled, filePaths } = await dialog.showOpenDialog(owner.browserWindow, { title: '导入密码', filters: [{ name: 'CSV 文件', extensions: ['csv'] }, { name: '所有文件', extensions: ['*'] }], properties: ['openFile'] });
+    owner.beginNativeDialog?.();
+    let res;
+    try { res = await dialog.showOpenDialog(owner.browserWindow, { title: '导入密码', filters: [{ name: 'CSV 文件', extensions: ['csv'] }, { name: '所有文件', extensions: ['*'] }], properties: ['openFile'] }); }
+    finally { owner.endNativeDialog?.(); }
+    const { canceled, filePaths } = res;
     if (canceled || !filePaths?.length) return { imported: false, count: 0 };
     const lines = (await fs.readFile(filePaths[0], 'utf8')).replace(/^\uFEFF/, '').split(/\r?\n/).filter(l => l.trim());
     if (!lines.length) return { imported: true, count: 0 };

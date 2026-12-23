@@ -201,7 +201,7 @@ class PermissionManager {
       ...(!this.privateMode && request.capabilities.every(canPersist) ? [{ label: 'Always Allow', action: 'permission-response', payload: { id: request.id, decision: 'allow-always' } }] : []),
       { label: 'Block', action: 'permission-response', payload: { id: request.id, decision: 'block' } },
     ];
-    return overlay.show({ surfaceType: 'permission', payload: { label: 'Permission request', title: `${names} requested`, message: `${request.requestingOrigin} is requesting access to ${names.toLocaleLowerCase()}.`, origin: request.requestingOrigin, capabilities: request.capabilities, options } }) ? undefined : 'block';
+    return overlay.show({ surfaceType: 'permission', payload: { id: request.id, label: 'Permission request', title: `${names} requested`, message: `${request.requestingOrigin} is requesting access to ${names.toLocaleLowerCase()}.`, origin: request.requestingOrigin, capabilities: request.capabilities, options } }) ? undefined : 'block';
   }
 
   canSet(c, d) { return typeof c === 'string' && KNOWN_CAPABILITIES.has(c) && VALID_SETTINGS.has(d) && (d !== 'allow-always' || (canPersist(c) && !this.privateMode)); }

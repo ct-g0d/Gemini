@@ -17,8 +17,11 @@ class AppController {
       idFactory: opts.idFactory || (() => crypto.randomUUID()), windows: new Map(), pendingStateControllers: new Set(),
       stateNotificationHandle: null, recentlyClosedWindows: [], quitting: false, sessionSavedForQuit: false, sessionSaveTimer: null,
       stealthEnabled: Boolean(opts.stealthEnabled), stealthCoverUrl: opts.stealthCoverUrl, trayEnabled: Boolean(opts.trayEnabled),
-      onTrayHide: typeof opts.onTrayHide === 'function' ? opts.onTrayHide : null, isDarkTheme: typeof opts.isDarkTheme === 'function' ? opts.isDarkTheme : () => false,
+      onTrayHide: typeof opts.onTrayHide === 'function' ? opts.onTrayHide : null,
+      onExternalProtocol: typeof opts.onExternalProtocol === 'function' ? opts.onExternalProtocol : null,
+      isDarkTheme: typeof opts.isDarkTheme === 'function' ? opts.isDarkTheme : () => false,
       syncNativeTheme: typeof opts.syncNativeTheme === 'function' ? opts.syncNativeTheme : null,
+      pendingAuth: new Map(), pendingPasswordDismiss: null,
     });
     this.historyMaintenanceTimer = setInterval(() => { if (this.store.pruneHistory?.()) this.emitModeState('normal'); }, 3600_000);
     this.historyMaintenanceTimer.unref?.();
@@ -67,7 +70,12 @@ class AppController {
       onAction: (req) => this.handleOverlayAction(controller, req),
       onDismiss: (st) => {
         if (st?.surfaceType === 'html-mirror') controller?.shellWebContents?.send?.('overlay:mirror-dismiss');
-        if (st?.surfaceType === 'permission') controller?.permissionManager?.respond?.(st.payload?.id, 'block', controller.id);
+        if (st?.surfaceType === 'permission') {
+          const permId = st.payload?.id || st.payload?.options?.[0]?.payload?.id;
+          if (permId) controller?.permissionManager?.respond?.(permId, 'block', controller.id);
+          if (st.payload?.passwordOffer?.token) this.pendingPasswordDismiss?.(st.payload.passwordOffer.token);
+        }
+        if (st?.surfaceType === 'auth' && st.payload?.id) this.settleHttpAuth(st.payload.id, null);
         if (st?.surfaceType === 'sheet') { const d = (st.payload?.options || []).find((o) => o?.action === 'cert-deny'); if (d?.payload?.id) this.certificateManager?.deny?.(d.payload.id); }
       },
       getLocale: () => (this.store.getSettingsRaw?.() || {})?.general?.language || 'system',
@@ -84,6 +92,8 @@ class AppController {
       normalizeUrl: this.normalizeUrl, newTabUrl: () => (privateMode ? '' : this.extensions?.newTabUrl() || ''),
       onPopup: ({ url }) => { if (isHttpUrl(url)) controller.createTab(url, true); },
       onWindowOpen: (req) => this.handleWindowOpen(controller, req),
+      onExternalProtocol: (url) => this.onExternalProtocol?.(url),
+      isOwnedFocusActive: (owner) => this.isOwnedFocusActive(owner),
       isTabBusy: (tab, dlSet = null, opts = null) => {
         const sid = tab?.view?.webContents?.id; if (sid === undefined) return false;
         const hasDl = dlSet instanceof Set ? dlSet.has(String(sid)) : Boolean(controller?.downloads?.getActiveRecords?.(privateMode)?.some((r) => r.sourceTabId === String(sid)));
@@ -168,7 +178,25 @@ class AppController {
     if (!o || o.closed) return;
     const items = [];
     if (params.linkURL && isHttpUrl(params.linkURL)) items.push({ label: 'Open link in new tab', action: 'open-link-tab', payload: { url: params.linkURL } }, { label: 'Copy link address', action: 'copy-text', payload: { text: params.linkURL } }, { type: 'separator' });
-    if (params.selectionText) items.push({ label: 'Copy', action: 'copy-text', payload: { text: params.selectionText } }, { type: 'separator' });
+    if (params.mediaType === 'image' && params.srcURL && isHttpUrl(params.srcURL)) {
+      items.push(
+        { label: 'Open image in new tab', action: 'open-link-tab', payload: { url: params.srcURL } },
+        { label: 'Save image as…', action: 'save-image', payload: { url: params.srcURL } },
+        { label: 'Copy image address', action: 'copy-text', payload: { text: params.srcURL } },
+        { type: 'separator' },
+      );
+    }
+    if (params.isEditable) {
+      items.push(
+        { label: 'Cut', action: 'cut', enabled: Boolean(params.editFlags?.canCut ?? params.selectionText) },
+        { label: 'Copy', action: 'copy', enabled: Boolean(params.editFlags?.canCopy ?? params.selectionText) },
+        { label: 'Paste', action: 'paste', enabled: Boolean(params.editFlags?.canPaste ?? true) },
+        { label: 'Select All', action: 'select-all', enabled: Boolean(params.editFlags?.canSelectAll ?? true) },
+        { type: 'separator' },
+      );
+    } else if (params.selectionText) {
+      items.push({ label: 'Copy', action: 'copy-text', payload: { text: params.selectionText } }, { type: 'separator' });
+    }
     items.push({ label: 'Back', action: 'back', enabled: Boolean(tab?.canGoBack) }, { label: 'Forward', action: 'forward', enabled: Boolean(tab?.canGoForward) }, { label: 'Reload', action: 'reload' }, { type: 'separator' }, { label: 'Save as…', action: 'save-page' }, { label: 'Print…', action: 'print' }, { type: 'separator' }, { label: 'Inspect', action: 'devtools' });
     const vp = tab?.lastViewBounds || o.viewport || { x: 0, y: 0 }, anchor = { x: Math.round((params.x || 0) + vp.x), y: Math.round((params.y || 0) + vp.y), width: 1, height: 1 };
     o.overlay?.show?.({ surfaceType: 'menu', payload: { contextMenu: true, items, anchor, settings: this.store.getSettingsRaw?.() }, bounds: anchor, invokingWebContents: wc });
@@ -181,7 +209,7 @@ class AppController {
       'new-tab': () => o.createTab('', true), 'close-tab': () => tab && o.closeTab(tab.id), 'restore-tab': () => o.restoreRecentlyClosed(),
       'new-window': () => this.createWindow({ mode: 'normal' }), 'new-private-window': () => this.createWindow({ mode: 'private' }),
       'close-window': () => o.close(), 'focus-address': () => o.focusAddress(), reload: () => t.reload(false), 'hard-reload': () => t.reload(true),
-      back: () => t.goBack(), forward: () => t.goForward(), print: () => t.print(), devtools: () => t.openDevTools(), fullscreen: () => o.toggleFullscreen(),
+      back: () => t.goBack(), forward: () => t.goForward(), print: () => t.print(), devtools: () => { o.noteOwnedFocusHandoff?.(400); return t.openDevTools(); }, fullscreen: () => o.toggleFullscreen(),
       bookmark: () => o.shellWebContents?.send?.('tabs:bookmark-shortcut'), 'bookmark-bar': () => o.shellWebContents?.send?.('tabs:bookmark-bar-shortcut'),
       history: () => this.openInternalTab(o, 'history'), downloads: () => this.openInternalTab(o, 'downloads'),
       bookmarks: () => this.openInternalTab(o, 'favorites'), settings: () => this.openInternalTab(o, 'settings'),
@@ -204,14 +232,26 @@ class AppController {
   }
   stepTab(o, d) { const ids = [...o.tabs.tabs.keys()]; if (ids.length > 1) o.activateTab(ids[(ids.indexOf(o.tabs.activeTabId) + d + ids.length) % ids.length]); }
 
-  handleOverlayAction(c, { action, payload = {} } = {}) {
+  handleOverlayAction(c, { action, payload = {}, state = null } = {}) {
     if (!c || c.closed) return false;
+    const targetWc = () => {
+      const cand = state?.invokingWebContents || c.tabs.getActive()?.view?.webContents || null;
+      return (cand && !cand.isDestroyed?.()) ? cand : null;
+    };
     const map = {
       dismiss: () => c.overlay?.dismiss?.(),
       'mirror-event': () => { c.shellWebContents?.send?.('overlay:mirror-event', payload); return true; },
       'open-link-tab': () => isHttpUrl(payload.url) && c.createTab(payload.url, true),
+      'save-image': () => { const wc = targetWc(); if (wc && isHttpUrl(payload.url)) wc.downloadURL?.(payload.url); return true; },
       'copy-text': () => { try { require('electron').clipboard.writeText(String(payload.text || '')); } catch {} return true; },
-      back: () => c.tabs.goBack(), forward: () => c.tabs.goForward(), reload: () => c.tabs.reload(), print: () => c.tabs.print(), devtools: () => c.tabs.openDevTools(),
+      cut: () => { targetWc()?.cut?.(); return true; },
+      copy: () => { targetWc()?.copy?.(); return true; },
+      paste: () => { targetWc()?.paste?.(); return true; },
+      'select-all': () => { targetWc()?.selectAll?.(); return true; },
+      'auth-submit': () => this.settleHttpAuth(payload.id, { username: String(payload.username || ''), password: String(payload.password || '') }),
+      'auth-cancel': () => this.settleHttpAuth(payload.id, null),
+      back: () => c.tabs.goBack(), forward: () => c.tabs.goForward(), reload: () => c.tabs.reload(), print: () => c.tabs.print(),
+      devtools: () => { c.noteOwnedFocusHandoff?.(400); return c.tabs.openDevTools(); },
       'save-page': () => c.shellWebContents?.send?.('files:shortcut', 'save-page'),
       'cert-allow': () => this.certificateManager?.allow?.(payload.id), 'cert-deny': () => this.certificateManager?.deny?.(payload.id),
       'normal-close-keep': () => { c.normalClosePending = false; c.overlay?.dismiss?.(); return true; },
@@ -297,9 +337,57 @@ class AppController {
 
   removeWindow(c) {
     if (!this.windows.has(c.id)) return false;
+    for (const [id, entry] of [...this.pendingAuth.entries()]) if (entry.owner === c) this.settleHttpAuth(id, null);
     c.permissionManager?.clearOwner?.(c.id); this.windows.delete(c.id);
     if (!c.privateMode && c.closeSnapshot?.tabs?.length) { this.recentlyClosedWindows.unshift({ id: c.id, windowId: c.id, ...c.closeSnapshot }); if (this.recentlyClosedWindows.length > 10) this.recentlyClosedWindows.length = 10; }
     if (c.privateMode) { c.privateClosePending = false; this.sessionManager.releasePrivateSession().catch(() => {}); }
+    return true;
+  }
+
+  isOwnedFocusActive(owner) {
+    if (!owner || owner.closed) return false;
+    if (this.popupManager?.hasFocusedPopupOwnedBy?.(owner)) return true;
+    for (const [win, ctx] of this.extensions?.popups || []) {
+      if (ctx?.owner === owner && !win.isDestroyed?.() && win.isFocused?.()) return true;
+    }
+    try {
+      const checkWc = (wc) => Boolean(wc && !wc.isDestroyed?.() && wc.isDevToolsOpened?.() && wc.isDevToolsFocused?.());
+      if (checkWc(owner.shellWebContents)) return true;
+      for (const tab of owner.tabs?.tabs?.values?.() || []) if (checkWc(tab.view?.webContents)) return true;
+    } catch {}
+    return false;
+  }
+
+  promptHttpAuth(owner, { webContents = null, url = '', authInfo = {}, callback = null } = {}) {
+    if (typeof callback !== 'function') return false;
+    if (!owner || owner.closed || !owner.overlay?.show) { try { callback(); } catch {} return false; }
+    const id = `auth-${this.idFactory()}`;
+    const target = authInfo?.isProxy
+      ? `Proxy ${authInfo.host || ''}${authInfo.port ? `:${authInfo.port}` : ''}`
+      : (authInfo?.host || url || 'Website');
+    const realm = authInfo?.realm ? ` (${authInfo.realm})` : '';
+    const onDestroy = () => this.settleHttpAuth(id, null);
+    const entry = { owner, callback, webContents, onDestroy };
+    this.pendingAuth.set(id, entry);
+    try { webContents?.once?.('destroyed', onDestroy); } catch {}
+    const shown = owner.overlay.show({
+      surfaceType: 'auth',
+      invokingWebContents: webContents,
+      payload: { id, title: authInfo?.isProxy ? 'Proxy authentication' : 'Sign in', message: `${target}${realm} requires a username and password.` },
+    });
+    if (!shown) { this.settleHttpAuth(id, null); return false; }
+    return true;
+  }
+
+  settleHttpAuth(id, creds = null) {
+    const entry = id ? this.pendingAuth.get(id) : null;
+    if (!entry) return false;
+    this.pendingAuth.delete(id);
+    try { entry.webContents?.removeListener?.('destroyed', entry.onDestroy); } catch {}
+    try {
+      if (creds && typeof creds.username === 'string') entry.callback(creds.username, String(creds.password || ''));
+      else entry.callback();
+    } catch {}
     return true;
   }
 

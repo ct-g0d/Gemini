@@ -50,6 +50,8 @@ class WindowController {
       isProxyReady: typeof opts.isProxyReady === 'function' ? opts.isProxyReady : () => true,
       whenProxyReady: typeof opts.whenProxyReady === 'function' ? opts.whenProxyReady : () => Promise.resolve(true),
       preconnect: typeof opts.preconnect === 'function' ? opts.preconnect : null,
+      _isOwnedFocusActive: typeof opts.isOwnedFocusActive === 'function' ? opts.isOwnedFocusActive : null,
+      nativeDialogDepth: 0, ownedFocusGraceUntil: 0,
       viewFactory: opts.viewFactory, stealthCover: false, stealthDark: null, stealthBg: null, lastTitleBarOverlayKey: '', stealthCoverView: null, stealthCoverAttached: false,
       stealthFocusGuardTimer: null, stealthPrewarmTimer: null, stealthSettleTimer: null, hasBeenFocused: Boolean(opts.browserWindow.isFocused?.()),
       hiddenToTray: false, revealGeneration: 0, revealTimer: null, revealInFlight: false, closed: false, closeRequested: false, closeSnapshot: null,
@@ -71,7 +73,7 @@ class WindowController {
       onEnsureOverlayOnTop: () => this.overlayController?.ensureOnTop?.(),
       onShortcut: opts.onShortcut ? (t, c) => opts.onShortcut(this, t, c) : null,
       closeWindowWithLastTab: true, recentlyClosedLimit: 25, onVisit: opts.onVisit || (() => {}), onVisitTitle: opts.onVisitTitle || null, onPopup: opts.onPopup || (() => {}),
-      onWindowOpen: opts.onWindowOpen || null, isTabBusy: opts.isTabBusy || (() => false),
+      onWindowOpen: opts.onWindowOpen || null, onExternalProtocol: opts.onExternalProtocol || null, isTabBusy: opts.isTabBusy || (() => false),
       onContextMenu: ({ tab, params, webContents }) => opts.onContextMenu?.(this, tab, params, webContents),
       keepOneTab: Boolean(opts.keepOneTab), deferLocalViews: Boolean(opts.deferLocalViews), onTabStateSaved: (t, s) => this.onTabStateSaved?.(t, s),
       isFullscreen: () => this.isAnyFullscreen(),
@@ -115,7 +117,13 @@ class WindowController {
     });
     bw.on?.('app-command', (e, c) => { if (!this.stealthCover) { if (c === 'browser-backward') { e.preventDefault?.(); this.tabs.goBack(); } else if (c === 'browser-forward') { e.preventDefault?.(); this.tabs.goForward(); } } });
     bw.on?.('focus', () => { this.active = true; this.hasBeenFocused = true; this.hiddenToTray = false; this.syncStealthFocusGuard(); this.syncTitleBarOverlay(); if (this.stealthCover && this.stealthCoverView && !this.stealthCoverView.webContents?.isDestroyed?.()) { try { this.stealthCoverView.webContents.focus?.(); } catch {} } this.emitState(); });
-    bw.on?.('blur', () => { this.active = false; this.syncTitleBarOverlay(); if (this.stealthEnabled && !this.stealthCover && !this.closed && !this.isQuitting() && !bw.isFocused?.()) { this.enterStealthCover('blur'); return; } this.emitState(); });
+    bw.on?.('blur', () => {
+      this.active = false; this.syncTitleBarOverlay();
+      if (this.stealthEnabled && !this.stealthCover && !this.closed && !this.isQuitting() && !bw.isFocused?.() && !this.isOwnedFocusActive()) {
+        this.enterStealthCover('blur'); return;
+      }
+      this.emitState();
+    });
     bw.on?.('minimize', (e) => { if (this.closed || this.isQuitting()) return; if (this.onHideToTray) { e?.preventDefault?.(); this.hideToTray('minimize'); } else if (this.stealthEnabled && !this.stealthCover) this.enterStealthCover('minimize'); });
     bw.on?.('hide', () => { if (!this.closed && !this.isQuitting() && this.stealthEnabled && !this.stealthCover) this.enterStealthCover('hide'); });
     bw.on?.('show', () => { if (!this.closed && !this.revealInFlight && this.stealthEnabled && bw.getOpacity?.() < 1) this.revealAfterPaint(); });
@@ -189,9 +197,17 @@ class WindowController {
     this.tabs.setTabSettings({
       closeWindowWithLastTab: s.tabs?.closeWindowWithLastTab, restoreRecentlyClosedLimit: s.tabs?.restoreRecentlyClosedLimit,
       newTabNextToActive: s.behavior?.newTabNextToActive,
-      sleepIdleMs: s.performance?.memorySaver === false ? 0 : (mode === 'maximum' ? 90000 : mode === 'moderate' ? 900000 : 180000),
+      sleepIdleMs: s.performance?.memorySaver === false ? 0 : (mode === 'maximum' ? 300_000 : mode === 'moderate' ? 2_700_000 : 900_000),
     });
     this.syncTitleBarOverlay();
+  }
+
+  beginNativeDialog() { this.nativeDialogDepth += 1; }
+  endNativeDialog() { this.nativeDialogDepth = Math.max(0, this.nativeDialogDepth - 1); }
+  noteOwnedFocusHandoff(ms = 350) { this.ownedFocusGraceUntil = Math.max(this.ownedFocusGraceUntil || 0, Date.now() + Math.max(0, Number(ms) || 0)); }
+  isOwnedFocusActive() {
+    if (this.nativeDialogDepth > 0 || Date.now() < (this.ownedFocusGraceUntil || 0)) return true;
+    try { return Boolean(this._isOwnedFocusActive?.(this)); } catch { return false; }
   }
 
   isAnyFullscreen() { return Boolean(this.htmlFullscreen || this.fullscreen); }
@@ -221,7 +237,7 @@ class WindowController {
     if (this.stealthFocusGuardTimer) return;
     this.stealthFocusGuardTimer = setInterval(() => {
       if (this.closed || this.stealthCover || this.isQuitting()) { this.syncStealthFocusGuard(); return; }
-      if (!this.browserWindow.isFocused?.()) this.enterStealthCover('focus-guard');
+      if (!this.browserWindow.isFocused?.() && !this.isOwnedFocusActive()) this.enterStealthCover('focus-guard');
     }, STEALTH_FOCUS_GUARD_MS);
     this.stealthFocusGuardTimer.unref?.();
   }

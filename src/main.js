@@ -74,7 +74,6 @@ if (!readHardwareAccelerationPref()) {
   app.commandLine.appendSwitch('enable-features', 'ParallelDownloading,BackForwardCache');
 } else {
   if (process.platform === 'win32') app.commandLine.appendSwitch('use-angle', 'd3d11');
-  app.commandLine.appendSwitch('ignore-gpu-blocklist');
   app.commandLine.appendSwitch('enable-gpu-rasterization');
   app.commandLine.appendSwitch('enable-accelerated-video-decode');
   app.commandLine.appendSwitch('enable-accelerated-mjpeg-decode');
@@ -83,6 +82,27 @@ if (!readHardwareAccelerationPref()) {
     'ParallelDownloading,BackForwardCache,CanvasOopRasterization,D3D11VideoDecoder,PlatformHEVCDecoderSupport,MediaFoundationD3D11VideoCapture',
   );
 }
+
+const STABILITY_LOG_MAX_BYTES = 256 * 1024;
+function logStabilityEvent(kind, details = {}) {
+  try {
+    fs.mkdirSync(dataRoot, { recursive: true });
+    const logPath = path.join(dataRoot, 'stability.log');
+    try {
+      const st = fs.statSync(logPath);
+      if (st.size > STABILITY_LOG_MAX_BYTES) fs.truncateSync(logPath, 0);
+    } catch {}
+    const line = `${new Date().toISOString()} [${kind}] ${typeof details === 'string' ? details : JSON.stringify(details)}\n`;
+    fs.appendFileSync(logPath, line, 'utf8');
+  } catch {}
+}
+
+process.on('uncaughtException', (err) => {
+  logStabilityEvent('uncaughtException', { message: err?.message || String(err), stack: err?.stack?.slice(0, 1200) || '' });
+});
+process.on('unhandledRejection', (reason) => {
+  logStabilityEvent('unhandledRejection', { message: reason?.message || String(reason), stack: reason?.stack?.slice(0, 1200) || '' });
+});
 
 const hasSingleInstanceLock = app.requestSingleInstanceLock({ execPath: process.execPath });
 const legacyDataRoot = path.join(app.getPath('appData'), Buffer.from('Z2VtaW5p', 'base64').toString());
@@ -299,7 +319,7 @@ function buildControllers() {
 
   const ownerResolver = (wc) => appController?.resolveWebContents(wc) || null;
   normalDownloadManager = new DownloadManager({
-    store, downloadDirectory: app.getPath('downloads'), shellModule: shell,
+    store, downloadDirectory: app.getPath('downloads'), shellModule: shell, ownerResolver,
     onState: () => { for (const c of appController?.windows.values?.() || []) appController.emitState(c); },
   });
 
@@ -333,7 +353,7 @@ function buildControllers() {
     createDownloadManager: ({ privateMode }) => {
       if (!privateMode) return normalDownloadManager;
       privateDownloadManager ||= new DownloadManager({
-        store, downloadDirectory: app.getPath('downloads'), shellModule: shell,
+        store, downloadDirectory: app.getPath('downloads'), shellModule: shell, ownerResolver,
         onState: () => { for (const c of appController?.windows.values?.() || []) if (c.privateMode) appController.emitState(c); },
       });
       return privateDownloadManager;
@@ -356,6 +376,7 @@ function buildControllers() {
     downloadManagers: { normal: normalDownloadManager, private: null },
     stealthEnabled, stealthCoverUrl, trayEnabled,
     onTrayHide: () => ensureAppTray(),
+    onExternalProtocol: (url) => { if (!isHeadless) try { Promise.resolve(shell.openExternal(url)).catch(() => {}); } catch {} },
     isDarkTheme: () => preferDarkSurface(),
     syncNativeTheme,
   });
@@ -448,11 +469,49 @@ if (!hasSingleInstanceLock) {
       powerMonitor.on('lock-screen', () => controller.enterStealthCoverAll?.('lock-screen'));
       powerMonitor.on('suspend', () => controller.enterStealthCoverAll?.('suspend'));
     }
+    const gpuCrashTimestamps = [];
+    app.on('child-process-gone', (_event, details = {}) => {
+      if (details.reason === 'clean-exit') return;
+      logStabilityEvent('child-process-gone', { type: details.type, reason: details.reason, exitCode: details.exitCode, serviceName: details.serviceName || '' });
+      if (details.type === 'GPU') {
+        const now = Date.now();
+        gpuCrashTimestamps.push(now);
+        while (gpuCrashTimestamps.length && now - gpuCrashTimestamps[0] > 30_000) gpuCrashTimestamps.shift();
+        for (const c of controller.windows?.values?.() || []) {
+          if (c.closed) continue;
+          try { c.shellWebContents?.invalidate?.(); } catch {}
+          try { c.tabs?.getActive()?.view?.webContents?.invalidate?.(); } catch {}
+          try { if (c.stealthCover) c.stealthCoverView?.webContents?.invalidate?.(); } catch {}
+          if (gpuCrashTimestamps.length >= 3) {
+            try { c.shellWebContents?.send?.('app:toast', 'GPU process restarted repeatedly — you can disable Hardware Acceleration in Settings → System.'); } catch {}
+          }
+        }
+      }
+    });
     app.on('certificate-error', (event, wc, url, error, cert, cb) => {
       try { controller.certificateManager?.handleError?.({ event, webContents: wc, url, error, certificate: cert, callback: cb, owner: controller.resolveWebContents(wc) }); }
       catch { try { event.preventDefault(); cb(false); } catch {} }
     });
-    app.on('login', (event, _wc, _d, _a, cb) => { try { event.preventDefault(); cb?.(); } catch {} });
+    app.on('login', (event, wc, details, authInfo, cb) => {
+      try {
+        event.preventDefault();
+        const owner = controller.resolveWebContents(wc);
+        const isProxy = Boolean(authInfo?.isProxy);
+        const tab = owner?.tabs?.getTabForWebContents?.(wc) || null;
+        const isActiveTab = Boolean(owner?.tabs?.isActiveWebContents?.(wc));
+        const sameMainOrigin = (() => {
+          try {
+            const navUrl = tab?.pendingNavUrl || tab?.url || wc?.getURL?.() || '';
+            return Boolean(navUrl && details?.url && new URL(navUrl).origin === new URL(details.url).origin);
+          } catch { return false; }
+        })();
+        if (isHeadless || !owner || owner.closed || owner.stealthCover || (!isProxy && (!isActiveTab || !sameMainOrigin)) || typeof controller.promptHttpAuth !== 'function') {
+          cb?.();
+          return;
+        }
+        controller.promptHttpAuth(owner, { webContents: wc, url: details?.url || '', authInfo, callback: cb });
+      } catch { try { cb?.(); } catch {} }
+    });
 
     const launchTargets = parseCommandLineTargets(process.argv);
     const firstWindow = controller.createWindow({ mode: 'normal', ensureInitialTab: false, deferShow: true });

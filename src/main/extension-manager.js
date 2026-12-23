@@ -130,7 +130,10 @@ class ExtensionManager {
   allows(url) { try { const u = new URL(url); return u.protocol === 'chrome-extension:' && Boolean(this.session.extensions.getExtension(u.hostname)); } catch { return false; } }
   async import(owner, kind) {
     if (!['directory', 'zip'].includes(kind)) throw new Error('无效的导入类型');
-    const selected = await this.dialog.showOpenDialog(owner.browserWindow, { title: '导入扩展', properties: [kind === 'zip' ? 'openFile' : 'openDirectory'], ...(kind === 'zip' ? { filters: [{ name: '扩展 ZIP', extensions: ['zip'] }] } : {}) });
+    owner.beginNativeDialog?.();
+    let selected;
+    try { selected = await this.dialog.showOpenDialog(owner.browserWindow, { title: '导入扩展', properties: [kind === 'zip' ? 'openFile' : 'openDirectory'], ...(kind === 'zip' ? { filters: [{ name: '扩展 ZIP', extensions: ['zip'] }] } : {}) }); }
+    finally { owner.endNativeDialog?.(); }
     if (selected.canceled) return false;
     const key = crypto.randomUUID(), destination = path.join(this.directory, key);
     await fs.mkdir(destination, { recursive: true });
@@ -152,7 +155,10 @@ class ExtensionManager {
       for (const c of candidates) { try { await fs.access(path.join(c, 'manifest.json')); root = c; break; } catch {} }
       if (!root) throw new Error('未找到 manifest.json；请选择扩展成品目录');
       const manifest = await readManifest(root), permissions = [...(manifest.permissions || []), ...(manifest.host_permissions || [])];
-      const approval = await this.dialog.showMessageBox(owner.browserWindow, { type: 'question', title: '安装扩展', message: `安装 ${manifest.name} ${manifest.version}？`, detail: `请求权限：${permissions.join('、') || '无'}\n扩展将在普通浏览窗口运行。Electron 仅支持部分 Chrome 扩展 API。`, buttons: ['取消', '安装'], defaultId: 0, cancelId: 0 });
+      owner.beginNativeDialog?.();
+      let approval;
+      try { approval = await this.dialog.showMessageBox(owner.browserWindow, { type: 'question', title: '安装扩展', message: `安装 ${manifest.name} ${manifest.version}？`, detail: `请求权限：${permissions.join('、') || '无'}\n扩展将在普通浏览窗口运行。Electron 仅支持部分 Chrome 扩展 API。`, buttons: ['取消', '安装'], defaultId: 0, cancelId: 0 }); }
+      finally { owner.endNativeDialog?.(); }
       if (approval.response !== 1) { await fs.rm(destination, { recursive: true, force: true }); return false; }
       if (root !== destination) {
         const staging = destination + '-copy';
@@ -191,6 +197,7 @@ class ExtensionManager {
     const record = this.records.find((r) => r.key === key && r.enabled && !r.error);
     const relative = (record?.manifest.action || record?.manifest.browser_action)?.default_popup;
     if (!relative) throw new Error('扩展没有可用的弹出窗口');
+    owner.noteOwnedFocusHandoff?.(350);
     const win = new this.BrowserWindow({ parent: owner.browserWindow, width: 390, height: 520, resizable: false, show: false, autoHideMenuBar: true, title: record.manifest.name, webPreferences: { partition: this.session.partition || 'persist:main', sandbox: true, contextIsolation: true, nodeIntegration: false } });
     this.popups.set(win, { owner, record, tab: owner.tabs.getActive() });
     win.on('closed', () => this.popups.delete(win));
@@ -229,7 +236,10 @@ class ExtensionManager {
       const declared = [...required, ...(record.manifest.optional_host_permissions || []), ...(record.manifest.optional_permissions || []).filter(hostPattern)];
       if (method !== 'permissions.request' || requested.some((i) => ![...(record.manifest.optional_permissions || []), ...(record.manifest.permissions || [])].includes(i)) || origins.some((o) => !declared.some((v) => hostCovers(v, o)))) return false;
       if (granted) return true;
-      const result = await this.dialog.showMessageBox(owner.browserWindow, { title: '扩展权限', message: `允许 ${record.manifest.name} 访问以下内容？`, detail: [...(requested.length ? ['浏览器书签'] : []), ...origins].join('\n'), buttons: ['拒绝', '允许'], defaultId: 0, cancelId: 0 });
+      owner.beginNativeDialog?.();
+      let result;
+      try { result = await this.dialog.showMessageBox(owner.browserWindow, { title: '扩展权限', message: `允许 ${record.manifest.name} 访问以下内容？`, detail: [...(requested.length ? ['浏览器书签'] : []), ...origins].join('\n'), buttons: ['拒绝', '允许'], defaultId: 0, cancelId: 0 }); }
+      finally { owner.endNativeDialog?.(); }
       if (result.response !== 1) return false;
       record.granted = [...new Set([...(record.granted || []), ...requested])];
       record.origins = [...new Set([...(record.origins || []), ...origins])];

@@ -35,12 +35,12 @@ const persistableDownloadUrl = (v) => {
 class DownloadManager {
   constructor({
     store = null, fsModule, pathModule = path, cryptoModule = crypto, downloadDirectory = '', shellModule = null,
-    dialogModule = null, onState = () => {}, cancelTimeoutMs = 10000, actionTimeoutMs = 5000,
+    dialogModule = null, ownerResolver = null, onState = () => {}, cancelTimeoutMs = 10000, actionTimeoutMs = 5000,
     setTimeoutFn = setTimeout, clearTimeoutFn = clearTimeout, now = () => Date.now(), downloadStarter = null, settings = {},
   } = {}) {
     Object.assign(this, {
       store, fs: fsModule || require('node:fs'), path: pathModule, crypto: cryptoModule, downloadDirectory, shell: shellModule,
-      dialog: dialogModule, onState, setTimeout: setTimeoutFn, clearTimeout: clearTimeoutFn, now, downloadStarter,
+      dialog: dialogModule, ownerResolver: typeof ownerResolver === 'function' ? ownerResolver : null, onState, setTimeout: setTimeoutFn, clearTimeout: clearTimeoutFn, now, downloadStarter,
       cancelTimeoutMs: Math.max(1, Number(cancelTimeoutMs) || 10000), actionTimeoutMs: Math.max(1, Number(actionTimeoutMs) || 5000),
       settingsOverride: settings && typeof settings === 'object' ? settings : {}, active: new Map(), privateRecords: new Map(),
       runtime: new Map(), pendingRetries: new Map(), installedSessions: new WeakSet(), reservedTargets: new Set(), sessionStarted: false,
@@ -90,11 +90,14 @@ class DownloadManager {
   }
   resolveDialog() { if (!this.dialog) try { this.dialog = require('electron').dialog; } catch { this.dialog = null; } return this.dialog; }
   resolveOwnerWindow(wc) { try { return require('electron').BrowserWindow?.fromWebContents?.(wc) || null; } catch { return null; } }
-  chooseSavePath(_item, defaultPath, ownerWindow = null) {
+  chooseSavePath(_item, defaultPath, ownerWindow = null, owner = null) {
     const dialog = this.resolveDialog();
     if (!dialog?.showSaveDialog) return Promise.resolve(null);
     const opts = { title: 'Save download', defaultPath, buttonLabel: 'Save' };
-    return Promise.resolve(ownerWindow ? dialog.showSaveDialog(ownerWindow, opts) : dialog.showSaveDialog(opts)).then((r) => (r?.canceled || !r?.filePath ? null : r.filePath));
+    owner?.beginNativeDialog?.();
+    return Promise.resolve(ownerWindow ? dialog.showSaveDialog(ownerWindow, opts) : dialog.showSaveDialog(opts))
+      .then((r) => (r?.canceled || !r?.filePath ? null : r.filePath))
+      .finally(() => { owner?.endNativeDialog?.(); });
   }
   // Persistence must never throw into Electron download handlers.
   persist(record) { if (!record?.privateMode) try { this.store?.updateDownload?.(record); } catch {} }
@@ -198,7 +201,8 @@ class DownloadManager {
 
     if (this.settings().downloads?.askEveryTime) {
       try { item.pause?.(); } catch {}
-      this.chooseSavePath(item, targetPath, ownerWindow || this.resolveOwnerWindow(webContents)).then((selected) => {
+      const owner = this.ownerResolver?.(webContents) || null;
+      this.chooseSavePath(item, targetPath, ownerWindow || owner?.browserWindow || this.resolveOwnerWindow(webContents), owner).then((selected) => {
         if (selected) { if (setTarget(selected)) try { item.resume?.(); } catch { finish('failed', 'The download could not be resumed.'); } }
         else { try { item.cancel?.(); } catch {} if (this.active.has(record.id)) finish('cancelled', 'The download was cancelled because no save location was selected.'); }
       }).catch(() => finish('failed', 'The save dialog could not be opened.'));

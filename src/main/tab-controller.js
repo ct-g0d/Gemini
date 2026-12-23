@@ -8,8 +8,9 @@ const ZOOM_FACTORS = Object.freeze([0.25, 0.33, 0.5, 0.67, 0.75, 0.8, 0.9, 1, 1.
 const GROUP_COLORS = Object.freeze(['#3551d2', '#1a73e8', '#1e8e3e', '#d93025', '#e8710a', '#a142f4', '#007b83', '#d01884', '#5f6368']);
 const MAX_GROUP_TITLE_LENGTH = 64;
 const CONTENT_CORNER_RADIUS = 8;
-const WATCHDOG_HANG_TIMEOUT_MS = 30000;
+const WATCHDOG_HANG_TIMEOUT_MS = 45000;
 const DEFAULT_SLEEP_IDLE_MS = 180000;
+const SAFE_EXTERNAL_PROTOCOL_RE = /^(?:mailto:|tel:)/i;
 const MEDIA_SLEEP_GRACE_MS = 30 * 60 * 1000;
 const LOCAL_TITLES = { home: 'New Tab', favorites: 'Bookmarks', history: 'History', downloads: 'Downloads', settings: 'Settings', extensions: 'Extensions', 'split-view-new-tab': 'Split View' };
 
@@ -78,7 +79,7 @@ const isRawUrlTitle = (title = '', url = '') => {
 };
 const navHistory = (wc) => wc?.navigationHistory || null;
 const navCan = (wc, fn) => { const nh = navHistory(wc); return Boolean(nh && typeof nh[fn] === 'function' ? safeCall(nh, fn) : safeCall(wc, fn)); };
-const loadUrlSafe = (wc, u) => { try { Promise.resolve(wc?.loadURL?.(u)).catch(() => {}); } catch {} };
+const loadUrlSafe = (wc, u, opts) => { try { Promise.resolve(opts ? wc?.loadURL?.(u, opts) : wc?.loadURL?.(u)).catch(() => {}); } catch {} };
 
 class TabController {
   constructor(opts = {}) {
@@ -92,6 +93,7 @@ class TabController {
       onFindShortcut: opts.onFindShortcut || (() => {}), onShortcut: opts.onShortcut || null,
       onEnsureOverlayOnTop: opts.onEnsureOverlayOnTop || null,
       onVisit: opts.onVisit || (() => {}), onVisitTitle: opts.onVisitTitle || null, onPopup: opts.onPopup || (() => {}), onWindowOpen: opts.onWindowOpen || null,
+      onExternalProtocol: typeof opts.onExternalProtocol === 'function' ? opts.onExternalProtocol : null,
       isTabBusy: opts.isTabBusy || (() => false), onContextMenu: opts.onContextMenu || (() => {}),
       onTabStateSaved: opts.onTabStateSaved || (() => {}), idFactory: opts.idFactory || (() => crypto.randomUUID()),
       now: opts.now || (() => new Date()), closeWindowWithLastTab: opts.closeWindowWithLastTab !== false,
@@ -377,12 +379,21 @@ class TabController {
       if (/^(?:blob:|https?:|about:blank|data:text\/html;)/i.test(url)) return;
       if (/^file:\/\//i.test(url) && (tab.errorPage || /^file:\/\//i.test(tab.url || ''))) return;
       e?.preventDefault?.();
+      if (SAFE_EXTERNAL_PROTOCOL_RE.test(url) && !this.viewsSuppressed && tab.id === this._activeTabId
+        && url.length <= 2048 && !/[\u0000-\u001f\u007f]/.test(url)) {
+        const now = Date.now();
+        if (!tab._lastExtProtoAt || now - tab._lastExtProtoAt >= 1500) {
+          tab._lastExtProtoAt = now;
+          try { this.onExternalProtocol?.(url, tab); } catch {}
+        }
+      }
     });
     bind('did-start-navigation', (e, url, isInPlace, isMainFrame) => {
       if (tab.destroyed) return;
       const mainFrame = typeof e?.isMainFrame === 'boolean' ? e.isMainFrame : isMainFrame !== false;
       const sameDoc = typeof e?.isSameDocument === 'boolean' ? e.isSameDocument : Boolean(isInPlace);
       if (!mainFrame || sameDoc || !url || isErrorDataUrl(url)) return;
+      tab.pendingNavUrl = url;
       tab._mainFrameLoading = true;
       if (!tab.loading) {
         Object.assign(tab, { loading: true, loadProgress: 0.12, failed: false, crashed: false, errorPage: false, faviconResolved: false, loadError: null });
@@ -408,6 +419,7 @@ class TabController {
     });
     bind('did-stop-loading', () => {
       if (tab.destroyed) return;
+      tab.pendingNavUrl = '';
       tab._mainFrameLoading = false;
       tab.loading = false; tab.loadProgress = 1; syncNav();
       const needFav = !tab.faviconResolved;
@@ -440,6 +452,7 @@ class TabController {
     });
     bind('did-navigate', (_e, url) => {
       if (tab.destroyed || isErrorDataUrl(url)) return;
+      tab.pendingNavUrl = '';
       if (tab._mainFrameLoading || tab.loading) tab.loadProgress = Math.max(tab.loadProgress || 0, 0.65);
       tab.errorPage = false;
       try { const prevHost = new URL(tab.url).host, nextHost = new URL(url).host; if (prevHost !== nextHost) { tab.favicon = ''; tab.faviconResolved = false; } } catch {}
@@ -510,12 +523,12 @@ class TabController {
     });
     bind('did-fail-load', (_e, code, desc, url, main) => {
       if (tab.destroyed || main === false || code === -3) return;
-      Object.assign(tab, { _mainFrameLoading: false, loading: false, loadProgress: 1, failed: true, errorPage: true, loadError: { code: String(code), description: desc || 'Load failed' } });
+      Object.assign(tab, { pendingNavUrl: '', _mainFrameLoading: false, loading: false, loadProgress: 1, failed: true, errorPage: true, loadError: { code: String(code), description: desc || 'Load failed' } });
       loadUrlSafe(wc, `data:text/html;charset=utf-8,${encodeURIComponent(buildErrorPageHtml({ url: url || tab.url, code: String(code), description: desc }))}`);
       this.notify();
     });
     bind('render-process-gone', (_e, d = {}) => {
-      if (tab.destroyed) return;
+      if (tab.destroyed || d.reason === 'clean-exit') return;
       Object.assign(tab, { _mainFrameLoading: false, loading: false, crashed: true, unresponsive: false, loadError: { code: 'RENDERER_GONE', description: d.reason || 'crashed', reason: d.reason || 'crashed' } });
       if (tab.watchdogTimer) { clearTimeout(tab.watchdogTimer); tab.watchdogTimer = null; }
       const now = Date.now();
@@ -639,7 +652,7 @@ class TabController {
           try {
             const media = document.querySelectorAll('audio, video');
             for (const m of media) {
-              if (!m.paused && !m.ended && m.readyState >= 2) return true;
+              if (!m.paused && !m.ended && m.readyState >= 2) return 'active';
             }
             if (navigator.locks && typeof navigator.locks.query === 'function' && typeof navigator.locks.request === 'function') {
               const probe = '__gmn_sleep_probe_' + Math.random().toString(36).slice(2);
@@ -650,14 +663,20 @@ class TabController {
                 if (!me) return false;
                 return held.some((l) => l.clientId === me && l.name !== probe);
               });
-              if (ownBusy) return true;
+              if (ownBusy) return 'active';
             }
+            const dirtyInputs = document.querySelectorAll('textarea, input:not([type="hidden"]):not([type="checkbox"]):not([type="radio"]):not([type="button"]):not([type="submit"]):not([type="reset"])');
+            for (const el of dirtyInputs) {
+              if (!el.disabled && !el.readOnly && el.value !== el.defaultValue && String(el.value || '').trim().length > 0) return 'dirty-form';
+            }
+            const ae = document.activeElement;
+            if (ae && ae.isContentEditable && String(ae.textContent || '').trim().length > 0) return 'dirty-form';
           } catch {}
           return false;
         })()`, true)).catch(() => false),
         new Promise((r) => { const t = setTimeout(() => r(false), 250); t.unref?.(); }),
       ]);
-      return Boolean(busy);
+      return busy === 'active' || busy === 'dirty-form' ? busy : (busy ? 'active' : false);
     } catch { return false; }
   }
 
@@ -666,10 +685,11 @@ class TabController {
     tab.sleepInFlight = true;
     const wc = view.webContents, wasAttached = tab.viewAttached;
     if (!force && typeof wc?.executeJavaScript === 'function') {
-      if (await this._hasLiveBackgroundTasks(wc)) {
+      const busyKind = await this._hasLiveBackgroundTasks(wc);
+      if (busyKind) {
         tab.sleepInFlight = false;
         tab.lastActiveAt = nowIso(this.now);
-        this.setBackgroundThrottling(tab, false);
+        if (busyKind === 'active') this.setBackgroundThrottling(tab, false);
         return false;
       }
       if (tab.destroyed || tab.id === this._activeTabId || tab.view !== view) {
@@ -677,6 +697,10 @@ class TabController {
         return false;
       }
     }
+    // Capture navigation history before wc.close() destroys the underlying WebContents
+    const nhBefore = navHistory(wc);
+    const navEntriesBefore = safeCall(nhBefore, 'getAllEntries');
+    const idxBefore = safeCall(nhBefore, 'getActiveIndex');
     this.detachTabEvents(tab); safeCall(view, 'setVisible', false);
     if (wasAttached) { safeCall(this.container, 'removeChildView', view); tab.viewAttached = false; }
     const vetoed = await new Promise((resolve) => {
@@ -694,10 +718,12 @@ class TabController {
       if (wasAttached) { safeCall(this.container, 'addChildView', view, 0); tab.viewAttached = true; }
       tab.viewState = 'parked'; tab.sleepBlocked = true; this.notify(); return false;
     }
-    const nh = navHistory(wc), navEntries = safeCall(nh, 'getAllEntries');
+    const nh = navHistory(wc);
+    const navEntries = (Array.isArray(navEntriesBefore) && navEntriesBefore.length) ? navEntriesBefore : safeCall(nh, 'getAllEntries');
     const entries = Array.isArray(navEntries) && navEntries.length ? navEntries : [{ url: tab.url, title: tab.title }];
-    const idx = safeCall(nh, 'getActiveIndex');
-    tab.sleepSnapshot = { entries, index: Number.isInteger(idx) ? idx : entries.length - 1, url: tab.url, title: tab.title, favicon: tab.favicon, zoomFactor: tab.zoomFactor };
+    const idx = Number.isInteger(idxBefore) ? idxBefore : safeCall(nh, 'getActiveIndex');
+    const safeIdx = Number.isInteger(idx) && idx >= 0 && idx < entries.length ? idx : entries.length - 1;
+    tab.sleepSnapshot = { entries, index: safeIdx, url: tab.url, title: tab.title, favicon: tab.favicon, zoomFactor: tab.zoomFactor };
     this.teardownView(tab, 'sleeping', { alreadyClosed: true });
     if (this._activeTabId === tab.id && !tab.destroyed) { this.wakeTab(tab); this.syncVisibleViews(); }
     this.notify(); return true;
@@ -757,7 +783,8 @@ class TabController {
       if (tab.view) {
         if (activate && !this.viewsSuppressed) this.setBackgroundThrottling(tab, false);
         else if (this.viewsSuppressed) this.setBackgroundThrottling(tab, true);
-        loadUrlSafe(tab.view.webContents, url);
+        const loadOpts = (typeof options.httpReferrer === 'string' && options.httpReferrer) ? { httpReferrer: options.httpReferrer } : undefined;
+        loadUrlSafe(tab.view.webContents, url, loadOpts);
       }
     }
     if (activate || (!this._activeTabId && !lazy)) this.activateTab(id);
