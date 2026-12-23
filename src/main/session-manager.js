@@ -82,6 +82,7 @@ class SessionManager {
       normalSession: null, privateSession: null, privateReferenceCount: 0,
       privatePermissionManager: null, privateDownloadManager: null, normalPermissionManager: null, normalDownloadManager: null,
       normalProxyReady: Promise.resolve(true), privateProxyReady: Promise.resolve(true),
+      normalProxySettled: true, privateProxySettled: true,
       headerGuardedSessions: new WeakSet(), googleAuthWebContentsIds: new Set(), trackedWebContents: new WeakSet(),
       wcNetworkActivity: new Map(),
     });
@@ -216,14 +217,37 @@ class SessionManager {
     this.configureSessionHeaders(s); installLocalFiles(s);
     const pm = this.createPermissionManager({ session: s, privateMode }), dm = this.createDownloadManager({ session: s, privateMode });
     pm?.install?.(s); dm?.install?.(s, { privateMode });
-    const proxyPromise = this.proxyConfig().mode === 'system' ? Promise.resolve(true) : this.applyProxyTo(s).catch(() => false);
+    const needsProxy = this.proxyConfig().mode !== 'system';
+    if (privateMode) this.privateProxySettled = !needsProxy;
+    else this.normalProxySettled = !needsProxy;
+    const proxyPromise = !needsProxy
+      ? Promise.resolve(true)
+      : this.applyProxyTo(s).catch(() => false).finally(() => {
+        if (privateMode) this.privateProxySettled = true;
+        else this.normalProxySettled = true;
+      });
     if (privateMode) this.privateProxyReady = proxyPromise; else this.normalProxyReady = proxyPromise;
     return { session: s, permissionManager: pm, downloadManager: dm };
   }
 
   whenNormalProxyReady(ms = 1500) {
     this.getNormalSession();
+    if (this.normalProxySettled) return Promise.resolve(true);
     return Promise.race([this.normalProxyReady || Promise.resolve(true), new Promise((r) => { const t = setTimeout(() => r(false), Math.max(50, Number(ms) || 1500)); t.unref?.(); })]);
+  }
+
+  whenPrivateProxyReady(ms = 1500) {
+    if (!this.privateSession || this.privateProxySettled) return Promise.resolve(true);
+    return Promise.race([this.privateProxyReady || Promise.resolve(true), new Promise((r) => { const t = setTimeout(() => r(false), Math.max(50, Number(ms) || 1500)); t.unref?.(); })]);
+  }
+
+  preconnect(url, { privateMode = false, numSockets = 2 } = {}) {
+    if (typeof url !== 'string' || !/^https?:\/\//i.test(url)) return false;
+    try {
+      const s = privateMode ? this.privateSession : (this.normalSession || this.getNormalSession());
+      if (typeof s?.preconnect === 'function') { s.preconnect({ url, numSockets }); return true; }
+    } catch {}
+    return false;
   }
 
   proxyConfig() {

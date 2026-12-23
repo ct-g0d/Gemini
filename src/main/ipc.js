@@ -341,6 +341,7 @@ function registerIpc({ ipcMain, appController, dialogModule = null, shellModule 
   h('window:maximize', (o) => o.toggleMaximize());
   h('system:default-browser', (_o, op) => { if (op === 'set' && process.platform === 'win32') { try { shell?.openExternal?.('ms-settings:defaultapps'); } catch {} } return { supported: true, isDefault: false }; });
   h('overlay:show', (o, p = {}) => o.overlay?.show?.({ surfaceType: p.surfaceType, payload: p.payload, bounds: p.bounds, focus: p.options?.focus !== false }));
+  h('overlay:warm', (o) => { o.overlay?.warmUp?.(); return true; });
   h('overlay:action', (o, p = {}) => o.overlay?.handleAction?.(p));
   h('overlay:dismiss', (o) => o.overlay?.dismiss?.() || false);
   h('overlay:ready', (o) => o.overlay?.handleReady?.() || true);

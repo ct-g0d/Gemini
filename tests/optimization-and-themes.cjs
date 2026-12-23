@@ -81,12 +81,15 @@ function makeFakeWindow() {
 }
 
 function runStaticAndUnitChecks() {
-  // 1. Unsafe Windows GPU flags stay removed and SpareRendererForSitePerProcess stays disabled
+  // 1. Hardware GPU acceleration is enabled for webpage rendering while unsafe flags stay banned
   const mainSrc = read('src/main.js');
   assert.doesNotMatch(mainSrc, /enable-zero-copy/, 'must not re-enable --enable-zero-copy on Windows');
-  assert.doesNotMatch(mainSrc, /enable-gpu-rasterization/, 'must not force --enable-gpu-rasterization');
-  assert.doesNotMatch(mainSrc, /CanvasOopRasterization/, 'must not force CanvasOopRasterization');
   assert.doesNotMatch(mainSrc, /disable-background-timer-throttling/, 'must not disable background timer throttling globally');
+  assert.match(mainSrc, /use-angle['"],\s*['"]d3d11/, 'must use ANGLE D3D11 on Windows');
+  assert.match(mainSrc, /enable-gpu-rasterization/, 'must enable GPU rasterization for webpage rendering');
+  assert.match(mainSrc, /CanvasOopRasterization/, 'must enable out-of-process GPU 2D canvas rasterization');
+  assert.match(mainSrc, /D3D11VideoDecoder/, 'must enable hardware D3D11 video decoding');
+  assert.match(mainSrc, /readHardwareAccelerationPref/, 'must honor settings.system.hardwareAcceleration');
   assert.match(mainSrc, /SpareRendererForSitePerProcess/, 'SpareRendererForSitePerProcess must be listed in disable-features');
   assert.match(mainSrc, /overlay\.html/, 'overlayUrl must point to lean overlay.html instead of index.html');
 

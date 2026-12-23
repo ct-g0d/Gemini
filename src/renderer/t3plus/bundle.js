@@ -1441,8 +1441,7 @@ const w = Math.max(320, Math.round(width)); const endX = Math.max(180, w - 175);
 for (let s = 0; s < swags; s += 1) { const x0 = s * swagW; const x1 = (s + 1) * swagW; wireD += ` Q ${((x0 + x1) * 0.5).toFixed(1)} ${(1 + sag * 2).toFixed(1)} ${x1.toFixed(1)} 1`; }
 const palette = [ { fill: "#ffe2a3", glow: "#ffd680", glowAlpha: 0.72 }, { fill: "#ffcf7d", glow: "#ffc260", glowAlpha: 0.68 }, { fill: "#f26b6b", glow: "#f26b6b", glowAlpha: 0.58 },
 { fill: "#fff4dc", glow: "#fff0ce", glowAlpha: 0.68 }, { fill: "#ffe2a3", glow: "#ffd680", glowAlpha: 0.72 }, { fill: "#67c796", glow: "#67c796", glowAlpha: 0.55 }, ];
-const phases = [ { dur: "4.80s", delay: "-0.30s", bulbs: [] }, { dur: "5.45s", delay: "-1.65s", bulbs: [] }, { dur: "6.10s", delay: "-3.10s", bulbs: [] },
-{ dur: "5.15s", delay: "-4.25s", bulbs: [] }, { dur: "6.75s", delay: "-2.40s", bulbs: [] }, ]; const caps = [];
+const phases = [ { dur: 4.80, delay: -0.30, bulbs: [] }, { dur: 5.55, delay: -1.95, bulbs: [] }, { dur: 6.35, delay: -3.60, bulbs: [] }, ]; const caps = [];
 for (let x = 28, idx = 0; x < endX - 18; x += 54, idx += 1) {
 const s = Math.min(swags - 1, Math.floor(x / swagW)); const u = (x - s * swagW) / swagW; const y = 1 + 4 * sag * u * (1 - u); const ci = idx % palette.length;
 const color = palette[ci]; const pi = (idx * 2 + (idx % 3)) % phases.length; const tilt = ((u - 0.5) * 14).toFixed(1); const xform = `translate(${x.toFixed(1)},${y.toFixed(1)}) rotate(${tilt})`;
@@ -1470,7 +1469,7 @@ const defs = palette.map((c, i) =>
 `<stop offset="100%" stop-color="${c.glow}" stop-opacity="0"/>` +
 `</radialGradient>`, ).join("");
 return (
-`<svg class="t3plus-bulb-layer" viewBox="0 0 ${w} 32" width="${w}" height="32" fill="none" aria-hidden="true" style="--t3h-dur:${phase.dur};--t3h-delay:${phase.delay}">` +
+`<svg class="t3plus-bulb-layer" viewBox="0 0 ${w} 32" width="${w}" height="32" fill="none" aria-hidden="true" data-dur="${phase.dur}" data-delay="${phase.delay}" style="--t3h-dur:${phase.dur}s;--t3h-delay:${phase.delay}s">` +
 `<defs>${defs}</defs>` +
 phase.bulbs.join("") +
 `</svg>`
@@ -1716,7 +1715,7 @@ if (lastBakedDark !== isDark || (bankDirty && (bankImmediate || timeSec - lastRe
 ctx.globalAlpha = 1; if (bankCtx) ctx.drawImage(bankCanvas, 0, 0, canvasW, canvasH); }, }; }
 function createComposerSnow({ win, doc }) {
 let themeId = "off", enabled = false, paused = false, activeExperience = null, activeExperienceThemeId = "";
-let lightsEl = null, ambientCanvas = null, ambientCtx = null, bottomCanvas = null, bottomCtx = null; let isDark = false, lastPuffTs = 0, rafId = 0, lastTs = 0, lastDrawTs = 0;
+let lightsEl = null, bulbLayers = [], ambientCanvas = null, ambientCtx = null, bottomCanvas = null, bottomCtx = null; let isDark = false, lastPuffTs = 0, rafId = 0, loopTimer = 0, lastTs = 0, lastDrawTs = 0;
 let ambientSim = null, bottomSim = null, sprites = null, globalEventsBound = false;
 let lastBottomGeomKey = "", bottomCanvasH = 54, bottomViewportW = 0, bottomViewportH = 0, lastLightsWidth = 0; const nowMs = () => win.performance?.now?.() ?? Date.now();
 const isReducedMotion = () => Boolean(win.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches); const isChristmas = () => themeId === "christmas";
@@ -1730,39 +1729,57 @@ return; }
 if (MODS.has(e.key)) return; const t = nowMs(); if (t - lastPuffTs < 170) return; lastPuffTs = t; bottomSim?.puff(4, Math.max(0.15, Math.pow(0.91, 3)));
 }; const bindGlobalEvents = () => { if (!globalEventsBound) { globalEventsBound = true; doc.addEventListener("keydown", onGlobalKeydown, { passive: true, capture: true }); } };
 const unbindGlobalEvents = () => { if (globalEventsBound) { globalEventsBound = false; doc.removeEventListener("keydown", onGlobalKeydown, true); } };
-const stopLoop = () => { if (rafId) { win.cancelAnimationFrame?.(rafId); rafId = 0; } lastTs = 0; lastDrawTs = 0; };
+const stopLoop = () => { if (loopTimer) { win.clearTimeout?.(loopTimer); loopTimer = 0; } if (rafId) { win.cancelAnimationFrame?.(rafId); rafId = 0; } lastTs = 0; lastDrawTs = 0; };
+const nextFrameIntervalMs = () => {
+if (isChristmas()) return (ambientSim?.isActive?.() || bottomSim?.hasActivePuffs?.()) ? 32 : 62;
+return activeExperience?.isActive?.() === false ? 55 : 32; };
+const scheduleNextFrame = () => {
+if (!enabled || paused || doc.visibilityState === "hidden" || isReducedMotion() || rafId || loopTimer) return;
+const interval = nextFrameIntervalMs();
+loopTimer = win.setTimeout(() => {
+loopTimer = 0;
+if (!enabled || paused || doc.visibilityState === "hidden" || isReducedMotion()) return;
+if (typeof win.requestAnimationFrame === "function") rafId = win.requestAnimationFrame(tick);
+}, interval); };
 function syncBottomCanvasHeight(force = false) {
 if (!isChristmas() || !bottomCanvas?.isConnected || !bottomSim || bottomViewportW <= 0) return;
 const targetH = 64;
 if (!force && bottomCanvasH === targetH && bottomCtx) return;
 bottomCanvasH = targetH; bottomCtx = setupCanvas(win, bottomCanvas, bottomViewportW, bottomCanvasH, 1);
 bottomSim.resize(bottomViewportW, bottomCanvasH, { x: 0, y: bottomCanvasH, w: bottomViewportW, rLeft: 0, rRight: 0, maxCap: 10.0 }); }
+const updateBulbPhases = (timeSec) => {
+for (let i = 0; i < bulbLayers.length; i += 1) {
+const b = bulbLayers[i];
+const wave = 0.5 - 0.5 * Math.cos(((timeSec - b.delay) / b.dur) * Math.PI * 2);
+b.el.style.opacity = (0.42 + 0.54 * wave).toFixed(3);
+} };
 function tick(ts) {
 rafId = 0;
 if (!enabled || paused || doc.visibilityState === "hidden") { lastTs = 0; lastDrawTs = 0; return; }
-if (lastDrawTs === 0 || ts - lastDrawTs >= 28) {
-const dt = lastTs > 0 ? Math.min(0.06, (ts - lastTs) / 1000) : 0.033; lastTs = ts; lastDrawTs = ts;
+const dt = lastTs > 0 ? Math.min(0.12, (ts - lastTs) / 1000) : 0.033; lastTs = ts; lastDrawTs = ts;
+const timeSec = ts / 1000;
 if (!isChristmas()) {
-activeExperience?.tick?.(ts / 1000, dt, isDark);
+activeExperience?.tick?.(timeSec, dt, isDark);
 } else {
-ambientSim?.stepAndDraw(ambientCtx, ts / 1000, dt, isDark);
+if (bulbLayers.length) updateBulbPhases(timeSec);
+ambientSim?.stepAndDraw(ambientCtx, timeSec, dt, isDark);
 if (bottomCtx && bottomSim && bottomCanvas?.isConnected && bottomCanvas.style.display !== "none") {
-syncBottomCanvasHeight(false); bottomSim.stepAndDraw(bottomCtx, ts / 1000, dt, isDark);
+syncBottomCanvasHeight(false); bottomSim.stepAndDraw(bottomCtx, timeSec, dt, isDark);
 if (bottomViewportW >= 140) {
-drawPineTree(bottomCtx, 26, bottomCanvasH - 3, 1.0, ts / 1000, isDark, 0.4); drawPineTree(bottomCtx, 39, bottomCanvasH - 3, 0.66, ts / 1000, isDark, 2.3);
-drawSnowman(bottomCtx, bottomViewportW - 28, bottomCanvasH - 3, ts / 1000, isDark); }
-} } }
-rafId = win.requestAnimationFrame?.(tick) ?? 0; }
+drawPineTree(bottomCtx, 26, bottomCanvasH - 3, 1.0, timeSec, isDark, 0.4); drawPineTree(bottomCtx, 39, bottomCanvasH - 3, 0.66, timeSec, isDark, 2.3);
+drawSnowman(bottomCtx, bottomViewportW - 28, bottomCanvasH - 3, timeSec, isDark); }
+} }
+scheduleNextFrame(); }
 const startLoop = () => {
 if (!enabled || paused || doc.visibilityState === "hidden" || isReducedMotion()) return;
-if (!rafId && typeof win.requestAnimationFrame === "function") { lastTs = 0; lastDrawTs = 0; rafId = win.requestAnimationFrame(tick); } };
+if (!rafId && !loopTimer && typeof win.requestAnimationFrame === "function") { lastTs = 0; lastDrawTs = 0; rafId = win.requestAnimationFrame(tick); } };
 function syncChristmasGlobalChrome(force = false) {
 if (!isChristmas() || !doc.body) return; isDark = detectDarkTheme(win, doc); bindGlobalEvents(); const vw = Math.round(win.innerWidth || doc.documentElement.clientWidth || 0);
 const vh = Math.round(win.innerHeight || doc.documentElement.clientHeight || 0); if (vw <= 0) return;
 if (!lightsEl?.isConnected) {
 lightsEl = doc.createElement("div"); lightsEl.className = "t3plus-holiday-lights";
 lightsEl.setAttribute("aria-hidden", "true"); lightsEl.setAttribute(T3PLUS.ownedAttr, ""); lightsEl.setAttribute(T3PLUS.holidayLightsAttr, "true"); doc.body.appendChild(lightsEl); lastLightsWidth = 0; }
-if (force || Math.abs(vw - lastLightsWidth) >= 24) { lastLightsWidth = vw; lightsEl.innerHTML = buildFairyLightsSvg(vw); }
+if (force || Math.abs(vw - lastLightsWidth) >= 24) { lastLightsWidth = vw; lightsEl.innerHTML = buildFairyLightsSvg(vw); bulbLayers = [...lightsEl.querySelectorAll(".t3plus-bulb-layer")].map((el) => ({ el, dur: Number(el.dataset.dur) || 5.4, delay: Number(el.dataset.delay) || 0 })); }
 if (!ambientCanvas?.isConnected) {
 ambientCanvas = doc.createElement("canvas"); ambientCanvas.className = "t3plus-ambient-snow";
 ambientCanvas.setAttribute("aria-hidden", "true"); ambientCanvas.setAttribute(T3PLUS.ownedAttr, ""); ambientCanvas.setAttribute(T3PLUS.ambientSnowAttr, "true"); doc.body.appendChild(ambientCanvas); }
@@ -1791,7 +1808,7 @@ drawSnowman(bottomCtx, bottomViewportW - 28, bottomCanvasH - 3, tNow, isDark); }
 } }
 } }
 const unmountChristmas = () => {
-lightsEl?.remove(); ambientCanvas?.remove(); bottomCanvas?.remove(); lightsEl = ambientCanvas = ambientCtx = bottomCanvas = bottomCtx = null;
+lightsEl?.remove(); ambientCanvas?.remove(); bottomCanvas?.remove(); lightsEl = ambientCanvas = ambientCtx = bottomCanvas = bottomCtx = null; bulbLayers = [];
 lastLightsWidth = bottomViewportW = bottomViewportH = 0; lastBottomGeomKey = ""; bottomCanvasH = 54; };
 const destroyExperience = () => { activeExperience?.destroy?.(); activeExperience = null; activeExperienceThemeId = ""; };
 const unmountAll = () => {

@@ -63,7 +63,7 @@ class AtmosphereOverlay {
         contextIsolation: true,
         nodeIntegration: false,
         sandbox: true,
-        backgroundThrottling: false,
+        backgroundThrottling: true,
         preload: this.preloadPath,
       },
     });
@@ -156,10 +156,12 @@ class AtmosphereOverlay {
     try {
       this.win.setIgnoreMouseEvents?.(true);
       if (this.suppressed) {
+        try { this.win.webContents?.setBackgroundThrottling?.(true); } catch {}
         this.win.setOpacity?.(0);
         if (!this.win.isVisible?.()) this.win.showInactive?.();
         return;
       }
+      try { this.win.webContents?.setBackgroundThrottling?.(false); } catch {}
       if (!this.win.isVisible?.()) {
         this.win.setOpacity?.(0);
         this.win.showInactive?.();
@@ -171,6 +173,7 @@ class AtmosphereOverlay {
   hide() {
     if (!this.win || this.win.isDestroyed?.()) return;
     try {
+      this.win.webContents?.setBackgroundThrottling?.(true);
       this.win.setOpacity?.(0);
       if (this.win.isVisible?.()) this.win.hide?.();
     } catch {}

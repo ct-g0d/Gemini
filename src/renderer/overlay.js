@@ -7,18 +7,30 @@
   root.classList.add('overlay-document');
 
   const esc = (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
-  const THEME_VARS = ['--h-primary', '--h-primary-hover', '--h-focus-ring', '--h-accent-soft', '--h-frame', '--h-bar-bg', '--h-bar-bg-hover', '--h-tab-hover', '--h-border'];
+  const THEME_VARS = ['--h-primary', '--h-primary-hover', '--h-focus-ring', '--h-accent-soft', '--h-frame', '--h-bar-bg', '--h-bar-bg-hover', '--h-tab-hover', '--h-border', '--h-vtab-w', '--h-zen-side-top'];
+  const MANAGED_CLASSES = ['is-vtab-floating', 'is-vertical-hover-expanded', 'is-zen-top-open'];
   let curNonce = null;
   let curBoundsMode = 'viewport';
+  let curBounds = null;
   let closeSubTimer = 0;
   let lastHoverId = null;
+  let hasFloatingSidebar = false;
+  let hasZenTop = false;
+  let lastSidebarInside = null;
+  let lastZenTopInside = null;
+  let savedSidebarScrollTop = 0;
 
   document.addEventListener('error', (e) => {
     const img = e.target;
     if (img?.tagName === 'IMG' && img.classList.contains('h-fav-img')) img.closest('.h-fav-wrap')?.classList.add('is-fallback');
   }, true);
 
-  const clearOverlay = () => { curNonce = null; ovRoot.innerHTML = ''; ovRoot.hidden = true; };
+  const clearOverlay = () => {
+    curNonce = null; curBounds = null; hasFloatingSidebar = false; hasZenTop = false;
+    lastSidebarInside = null; lastZenTopInside = null;
+    for (const c of MANAGED_CLASSES) root.classList.remove(c);
+    ovRoot.innerHTML = ''; ovRoot.hidden = true;
+  };
   const clearSubTimer = () => { if (closeSubTimer) { clearTimeout(closeSubTimer); closeSubTimer = 0; } };
   const scheduleCloseSub = (ms) => {
     if (closeSubTimer || !ovRoot.querySelector('.h-submenu')) return;
@@ -84,20 +96,32 @@
     if (!msg || (!msg.open && !msg.visible)) { clearOverlay(); return; }
     curNonce = msg.nonce || null;
     curBoundsMode = msg.boundsMode || 'viewport';
+    curBounds = msg.bounds || null;
     const attrs = msg.payload?.themeAttrs;
     if (attrs && typeof attrs === 'object') {
       for (const [k, v] of Object.entries(attrs)) if (v !== undefined && v !== null) root.dataset[k] = String(v);
     } else if (msg.theme) root.dataset.theme = msg.theme === 'dark' ? 'dark' : 'light';
+    const rootClasses = Array.isArray(msg.payload?.rootClasses) ? msg.payload.rootClasses : [];
+    for (const c of MANAGED_CLASSES) root.classList.toggle(c, rootClasses.includes(c));
     const vars = msg.payload?.themeVars;
     for (const k of THEME_VARS) { if (vars?.[k]) root.style.setProperty(k, vars[k]); else root.style.removeProperty(k); }
     ovRoot.hidden = false;
 
     if (msg.surfaceType === 'html-mirror') {
+      const prevSb = ovRoot.querySelector('#vertical-sidebar');
+      if (prevSb) savedSidebarScrollTop = prevSb.scrollTop || 0;
       const ae = document.activeElement;
       const focusId = ae?.dataset?.ovId || null;
       const s0 = typeof ae?.selectionStart === 'number' ? ae.selectionStart : null;
       const s1 = typeof ae?.selectionEnd === 'number' ? ae.selectionEnd : null;
       ovRoot.innerHTML = `<div class="h-overlay-stage" style="position:fixed;inset:0;">${msg.payload?.html || ''}</div>`;
+      const nextSb = ovRoot.querySelector('#vertical-sidebar');
+      hasFloatingSidebar = Boolean(nextSb);
+      hasZenTop = Boolean(ovRoot.querySelector('#top-container'));
+      if (nextSb) {
+        if (savedSidebarScrollTop > 0) nextSb.scrollTop = savedSidebarScrollTop;
+        nextSb.addEventListener('scroll', () => { savedSidebarScrollTop = nextSb.scrollTop || 0; }, { passive: true });
+      }
       if (focusId) {
         const el = ovRoot.querySelector(`[data-ov-id="${CSS.escape(focusId)}"]`);
         if (el) { el.focus(); if (s0 !== null && typeof el.setSelectionRange === 'function') try { el.setSelectionRange(s0, s1 ?? s0); } catch {} }
@@ -105,33 +129,92 @@
       requestAnimationFrame(() => api.overlayPainted?.(msg.version));
       return;
     }
+    hasFloatingSidebar = false;
+    hasZenTop = false;
     renderNative(msg);
     requestAnimationFrame(() => api.overlayPainted?.(msg.version));
   });
 
-  const relay = (type, e) => {
+  const notifyHoverState = (kind, inside, force = false) => {
+    if (!curNonce) return;
+    if (kind === 'sidebar') {
+      if (!force && lastSidebarInside === inside) return;
+      lastSidebarInside = inside;
+      api.overlayAction?.(curNonce, 'mirror-event', { type: 'sidebar-hover', inside });
+    } else if (kind === 'zen-top') {
+      if (!force && lastZenTopInside === inside) return;
+      lastZenTopInside = inside;
+      api.overlayAction?.(curNonce, 'mirror-event', { type: 'zen-top-hover', inside });
+    }
+  };
+  const relay = (type, e, extra = null) => {
     if (!curNonce) return;
     const t = e.target?.closest?.('[data-ov-id]');
     if (!t) return;
     e.stopPropagation();
+    const ox = curBoundsMode === 'panel' ? (curBounds?.x || 0) : 0;
+    const oy = curBoundsMode === 'panel' ? (curBounds?.y || 0) : 0;
     api.overlayAction?.(curNonce, 'mirror-event', {
       ovId: t.dataset.ovId, type,
       value: 'value' in t ? t.value : undefined,
       checked: 'checked' in t ? Boolean(t.checked) : undefined,
+      ...(typeof e.clientX === 'number' ? { clientX: Math.round(ox + e.clientX), clientY: Math.round(oy + e.clientY) } : {}),
+      ...(typeof e.button === 'number' ? { button: e.button } : {}),
+      ...(extra || {}),
     });
   };
   ovRoot.addEventListener('mousedown', (e) => {
     const t = e.target?.closest?.('[data-ov-id]');
-    if (t?.classList.contains('h-omni-row')) { e.preventDefault(); relay('mousedown', e); }
+    if (!t) return;
+    if (t.classList.contains('h-omni-row')) { e.preventDefault(); relay('mousedown', e); return; }
+    if (e.button === 0 && (t.classList.contains('h-vtab') || t.classList.contains('h-tab')) && !e.target?.closest?.('button')) {
+      e.preventDefault();
+      relay('tab-activate', e);
+    }
   });
   ovRoot.addEventListener('click', (e) => {
-    if (e.target?.closest?.('[data-ov-id]')) { relay('click', e); return; }
-    if (curBoundsMode !== 'panel' && !e.target?.closest?.('.h-menu, .h-bubble, .h-modal, .h-omnibox-popup, .h-find-bar')) api.dismissOverlay?.();
+    const t = e.target?.closest?.('[data-ov-id]');
+    if (t) {
+      if ((t.classList.contains('h-vtab') || t.classList.contains('h-tab')) && !e.target?.closest?.('button')) return;
+      relay('click', e);
+      return;
+    }
+    if (curBoundsMode !== 'panel' && !e.target?.closest?.('.h-menu, .h-bubble, .h-modal, .h-omnibox-popup, .h-find-bar, .h-vertical-sidebar, .h-top-container')) api.dismissOverlay?.();
+  });
+  ovRoot.addEventListener('auxclick', (e) => {
+    if (e.button !== 1) return;
+    if (e.target?.closest?.('[data-ov-id]')) { e.preventDefault(); relay('auxclick', e); }
+  });
+  ovRoot.addEventListener('contextmenu', (e) => {
+    if (e.target?.closest?.('[data-ov-id]')) { e.preventDefault(); relay('contextmenu', e); }
   });
   ovRoot.addEventListener('input', (e) => relay('input', e));
   ovRoot.addEventListener('change', (e) => relay('change', e));
+  ovRoot.addEventListener('mousemove', (e) => {
+    if (!curNonce) return;
+    if (hasFloatingSidebar) {
+      const sb = ovRoot.querySelector('#vertical-sidebar');
+      if (sb) {
+        const r = sb.getBoundingClientRect();
+        const rightSide = root.dataset.verticalSide === 'right';
+        const inside = rightSide
+          ? (e.clientX >= r.left - 12 && e.clientY >= r.top - 10 && e.clientY <= r.bottom + 10)
+          : (e.clientX <= r.right + 12 && e.clientY >= r.top - 10 && e.clientY <= r.bottom + 10);
+        notifyHoverState('sidebar', inside);
+      }
+    }
+    if (hasZenTop) {
+      const top = ovRoot.querySelector('#top-container');
+      if (top) {
+        const r = top.getBoundingClientRect();
+        notifyHoverState('zen-top', e.clientY <= r.bottom + 12);
+      }
+    }
+  }, { passive: true });
   ovRoot.addEventListener('mouseover', (e) => {
     if (!curNonce) return;
+    if (hasFloatingSidebar && e.target?.closest?.('#vertical-sidebar')) notifyHoverState('sidebar', true);
+    if (hasZenTop && e.target?.closest?.('#top-container')) notifyHoverState('zen-top', true);
     if (e.target?.closest?.('.h-submenu')) { clearSubTimer(); return; }
     if (e.target?.closest?.('.h-menu:not(.h-submenu)')) {
       const subBtn = e.target?.closest?.('[data-sub][data-ov-id], [data-has-sub][data-ov-id]');
@@ -146,7 +229,11 @@
     }
     lastHoverId = null; scheduleCloseSub(110);
   });
-  document.addEventListener('mouseleave', () => { lastHoverId = null; scheduleCloseSub(110); });
+  document.addEventListener('mouseleave', () => {
+    lastHoverId = null; scheduleCloseSub(110);
+    if (hasFloatingSidebar) notifyHoverState('sidebar', false, true);
+    if (hasZenTop) notifyHoverState('zen-top', false, true);
+  });
   document.addEventListener('keydown', (e) => { if (e.key === 'Escape') { clearSubTimer(); e.preventDefault(); api.dismissOverlay?.(); } });
   api.overlayReady?.();
 })();

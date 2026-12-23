@@ -101,6 +101,9 @@ class AppController {
       deferLocalViews: true, stealthEnabled: this.stealthEnabled, startInStealthCover: this.stealthEnabled && !privateMode,
       stealthCoverUrl: this.stealthCoverUrl, onHideToTray: this.trayEnabled ? (o, r) => this.hideWindowToTray(o, r) : null,
       isQuitting: () => Boolean(this.quitting), onStealthWindowOpen: (o, d, v) => this.handleStealthWindowOpen(o, d, v), isDarkTheme: this.isDarkTheme,
+      isProxyReady: () => (privateMode ? this.sessionManager.privateProxySettled !== false : this.sessionManager.normalProxySettled !== false),
+      whenProxyReady: (ms) => (privateMode ? (this.sessionManager.whenPrivateProxyReady?.(ms) || Promise.resolve(true)) : (this.sessionManager.whenNormalProxyReady?.(ms) || Promise.resolve(true))),
+      preconnect: (url) => this.sessionManager.preconnect?.(url, { privateMode }),
     });
     controller.applySettings(settings);
     controller.overlay = overlayController;
@@ -113,6 +116,7 @@ class AppController {
     bw.on?.('unmaximize', () => bw.webContents.send?.('window:maximized', false));
     let resolveShellReady;
     controller.shellReadyPromise = new Promise((r) => { resolveShellReady = r; });
+    bw.once?.('ready-to-show', () => resolveShellReady(true));
     bw.webContents.once?.('did-finish-load', () => {
       if (ensureInitialTab && !controller.tabs.getActive()) controller.createTab('', true);
       controller._sentRevs = null;

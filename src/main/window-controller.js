@@ -47,6 +47,9 @@ class WindowController {
       stealthEnabled: Boolean(opts.stealthEnabled), stealthCoverUrl: opts.stealthCoverUrl?.trim?.() || STEALTH_COVER_URL,
       onHideToTray: typeof opts.onHideToTray === 'function' ? opts.onHideToTray : null, isQuitting: typeof opts.isQuitting === 'function' ? opts.isQuitting : () => false,
       onStealthWindowOpen: typeof opts.onStealthWindowOpen === 'function' ? opts.onStealthWindowOpen : null, isDarkTheme: typeof opts.isDarkTheme === 'function' ? opts.isDarkTheme : () => false,
+      isProxyReady: typeof opts.isProxyReady === 'function' ? opts.isProxyReady : () => true,
+      whenProxyReady: typeof opts.whenProxyReady === 'function' ? opts.whenProxyReady : () => Promise.resolve(true),
+      preconnect: typeof opts.preconnect === 'function' ? opts.preconnect : null,
       viewFactory: opts.viewFactory, stealthCover: false, stealthDark: null, stealthBg: null, lastTitleBarOverlayKey: '', stealthCoverView: null, stealthCoverAttached: false,
       stealthFocusGuardTimer: null, stealthPrewarmTimer: null, stealthSettleTimer: null, hasBeenFocused: Boolean(opts.browserWindow.isFocused?.()),
       hiddenToTray: false, revealGeneration: 0, revealTimer: null, revealInFlight: false, closed: false, closeRequested: false, closeSnapshot: null,
@@ -237,7 +240,13 @@ class WindowController {
     const wc = view.webContents;
     wc?.on?.('before-input-event', (e, i = {}) => { if (this.stealthEnabled && isStealthToggleInput(i)) { e.preventDefault?.(); this.toggleStealthCover('shortcut'); } });
     wc?.setWindowOpenHandler?.((d) => this.onStealthWindowOpen?.(this, d, view) || { action: 'deny' });
-    try { Promise.resolve(wc?.loadURL?.(this.stealthCoverUrl)).catch(() => {}); } catch {}
+    const startCoverLoad = () => {
+      if (this.closed || wc?.isDestroyed?.()) return;
+      try { this.preconnect?.(this.stealthCoverUrl); } catch {}
+      try { Promise.resolve(wc?.loadURL?.(this.stealthCoverUrl)).catch(() => {}); } catch {}
+    };
+    if (this.isProxyReady()) startCoverLoad();
+    else Promise.resolve(this.whenProxyReady(500)).then(startCoverLoad, startCoverLoad);
     return view;
   }
   destroyStealthCoverView() {

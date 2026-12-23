@@ -63,8 +63,15 @@ try {
 // Skip password autofill/offer listeners on Google auth hosts so BotGuard integrity stays untouched.
 if (process.isMainFrame && !isGoogleAuthContext) {
   const fields = container => {
+    const pwNodes = container.querySelectorAll('input[type="password"]');
+    if (!pwNodes.length) return { username: null, password: null };
+    let password = null;
+    for (let i = 0; i < pwNodes.length; i++) {
+      const el = pwNodes[i];
+      if (!el.disabled && el.autocomplete !== 'new-password' && el.getClientRects().length) { password = el; break; }
+    }
+    if (!password) return { username: null, password: null };
     const inputs = [...container.querySelectorAll('input')].filter(i => !i.disabled && i.getClientRects().length);
-    const password = inputs.find(i => i.type === 'password' && i.autocomplete !== 'new-password');
     const username = inputs.find(i => i.autocomplete === 'username') || inputs.find(i => ['email', 'text'].includes(i.type));
     return { username, password };
   };
