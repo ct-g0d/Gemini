@@ -47,7 +47,12 @@ async function readManifest(root) {
 class ExtensionManager {
   constructor({ appController, session, directory, dialog, BrowserWindow }) {
     Object.assign(this, { appController, session, directory, dialog, BrowserWindow });
-    this.records = []; this.popups = new Map(); this.busy = false; this.requests = new Map(); this.writeChain = Promise.resolve();
+    this.records = []; this.popups = new Map(); this.busy = false; this.requests = new Map(); this.writeChain = Promise.resolve(); this.preloadRegistered = false;
+  }
+  ensurePreloadRegistered() {
+    if (this.preloadRegistered || typeof this.session?.registerPreloadScript !== 'function') return;
+    this.preloadRegistered = true;
+    this.session.registerPreloadScript({ type: 'frame', filePath: path.join(__dirname, '../extension-preload.js') });
   }
   save() {
     this.writeChain = this.writeChain.catch(() => {}).then(async () => {
@@ -68,10 +73,12 @@ class ExtensionManager {
     try { this.records = JSON.parse(await fs.readFile(path.join(this.directory, 'installed.json'), 'utf8')); }
     catch (error) { if (error.code !== 'ENOENT') throw error; }
     if (!Array.isArray(this.records) || this.records.some((r) => !/^[a-f0-9-]{36}$/.test(r.key))) throw new Error('扩展安装记录无效');
-    this.session.registerPreloadScript({ type: 'frame', filePath: path.join(__dirname, '../extension-preload.js') });
-    await Promise.all(this.records.filter((r) => r.enabled).map((r) => this.load(r).catch((e) => { r.error = e.message; })));
+    const enabled = this.records.filter((r) => r.enabled);
+    if (enabled.length) this.ensurePreloadRegistered();
+    await Promise.all(enabled.map((r) => this.load(r).catch((e) => { r.error = e.message; })));
   }
   async load(record) {
+    this.ensurePreloadRegistered();
     const extension = await this.session.extensions.loadExtension(path.join(this.directory, record.key));
     record.id = extension.id; record.manifest = extension.manifest; delete record.error;
   }

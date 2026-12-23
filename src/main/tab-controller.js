@@ -295,7 +295,11 @@ class TabController {
     this.onEnsureOverlayOnTop?.();
   }
 
-  hideAllViews() { for (const t of this.tabs.values()) if (t.viewAttached && t.viewState !== 'parked') this.parkTabView(t); }
+  hideAllViews() {
+    for (const t of this.tabs.values()) {
+      if (t.view && (t.viewAttached || t.viewState !== 'parked' || t.backgroundThrottling === false)) this.parkTabView(t);
+    }
+  }
   setViewsSuppressed(s) { this.viewsSuppressed = Boolean(s); if (this.viewsSuppressed) this.hideAllViews(); return this.viewsSuppressed; }
   setOverlayVisible(v) {
     this.overlayVisible = Boolean(v);
@@ -342,6 +346,7 @@ class TabController {
     if (view.webContents) this.webContentsTabCache.set(view.webContents, tab);
     Object.assign(tab, { viewAttached: false, viewState: 'parked', lastViewBounds: null, lastVisibleBounds: null, backgroundThrottling: null });
     safeCall(view, 'setVisible', false);
+    if (this.viewsSuppressed) this.setBackgroundThrottling(tab, true);
     if (this.viewport) this.applyBoundsToTab(tab, this.viewport, true);
     this.attachTabEvents(tab);
     if (tab.muted) safeCall(view.webContents, 'setAudioMuted', true);
@@ -431,11 +436,6 @@ class TabController {
             if (changed) this.notifyMetadata(16);
           }).catch(() => {});
         } catch {}
-      }
-      if (this._activeTabId === tab.id && tab.viewState === 'live' && isHttpUrl(tab.url)) {
-        if (tab._thumbTimer) clearTimeout(tab._thumbTimer);
-        tab._thumbTimer = setTimeout(() => { tab._thumbTimer = null; this.captureTabThumbnail(tab).catch(() => {}); }, 1500);
-        tab._thumbTimer.unref?.();
       }
     });
     bind('did-navigate', (_e, url) => {
@@ -755,7 +755,8 @@ class TabController {
     if (!localPage && !lazy && url) {
       this.ensureTabView(tab);
       if (tab.view) {
-        if (activate) this.setBackgroundThrottling(tab, false);
+        if (activate && !this.viewsSuppressed) this.setBackgroundThrottling(tab, false);
+        else if (this.viewsSuppressed) this.setBackgroundThrottling(tab, true);
         loadUrlSafe(tab.view.webContents, url);
       }
     }

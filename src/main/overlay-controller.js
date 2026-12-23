@@ -236,7 +236,7 @@ class OverlayController {
     this.view?.webContents?.send?.('overlay:state', { open: false, visible: false });
     Object.assign(this, { open: false, nonce: null, contextMenu: false, contextNonceUsed: false, contextNonceExpiresAt: 0, state: null, appliedViewBounds: null });
     this.version += 1; this.onVisibilityChange(false);
-    try { prev?.invokingWebContents?.focus?.(); } catch {}
+    try { if (prev?.focus !== false) prev?.invokingWebContents?.focus?.(); } catch {}
     if (this.idleTimer) clearTimeout(this.idleTimer);
     this.idleTimer = setTimeout(() => { this.idleTimer = null; if (!this.open && this.view) this.destroy(); }, 300_000);
     this.idleTimer.unref?.();

@@ -103,7 +103,7 @@ const NTP_TILES = [ { title: 'Wikipedia',   url: 'https://wikipedia.org' }, { ti
 ]; let appState = null; let omniItems = []; let omniIndex = -1; let omniReqSeq = 0; let lastActiveTabId = null; let lastActiveUrl = null; let dragTabId = null; let tabDrag = null;
 let pendingRenderState = null; let verticalInitialized = false; let knownVerticalTabIds = new Set(); let lastVerticalRenderSig = ''; let verticalHoverBlockUntil = 0;
 let verticalFloatTimer = null; let splitDropTimer = null; let splitDropPendingSide = null; let toastTimer = null; let zenTopTimer = null; let zenSideTimer = null; let zenWindowTimer = null;
-let zenHoverTimer = null; let zenLastCursor = null; let zenSideContextOpen = false; let progressTimer = null; let progressResetTimer = null; let lastProgressTabId = null;
+let zenHoverTimer = null; let zenLastCursor = null; let zenSideContextOpen = false; let overlaySidebarHovered = false; let overlayZenTopHovered = false; let overlayWarmedForEdge = false; let progressTimer = null; let progressResetTimer = null; let lastProgressTabId = null;
 let lastProgressPct = 0; let dlStatePrimed = false; const dlStateById = new Map(); let hasUnseenDownload = false; let dlDonePulseTimer = null; let dlLastBubbleSig = '';
 let lastWindowMaximized = null; let lastWindowFullscreen = null; let findMatches = []; let findCursor = -1; let activeSubmenuKey = null; let heliumLogoSeq = 0; let tempContainerSeq = 0;
 let customVtabWidth = null;
@@ -402,7 +402,8 @@ clearTimeout(zenTopTimer); zenTopTimer = null; clearTimeout(zenSideTimer); zenSi
 } else {
 if (p.zenTopPinned) { clearTimeout(zenTopTimer); zenTopTimer = null; root.classList.remove('is-zen-top-open'); }
 if (p.zenSidebarPinned) { clearTimeout(zenSideTimer); zenSideTimer = null; root.classList.remove('is-zen-side-open'); } }
-if (!nextSidebarHidden) { clearTimeout(zenHoverTimer); zenHoverTimer = null; root.classList.remove('is-vertical-hover-expanded'); }
+if (!nextSidebarHidden) { clearTimeout(zenHoverTimer); zenHoverTimer = null; overlaySidebarHovered = false; root.classList.remove('is-vertical-hover-expanded'); }
+if ((nextSidebarHidden || p.zen) && !overlayWarmedForEdge && !document.body.classList.contains('stealth-cover') && typeof api.warmOverlay === 'function') { overlayWarmedForEdge = true; api.warmOverlay(); }
 updateZenSideTopVar(); if (p.zen) updateZenRevealLocks(); updateLocationBarGeometry(); reportElectronViewport(); return true; }
 let lastViewportKey = ''; let overlayMirrorActive = false; let overlaySyncRaf = 0;
 function normalizeInternalUrl(tab) {
@@ -428,25 +429,64 @@ let lastOverlayPayloadKey = '';
 function dismissOverlayMirror() {
 overlaySyncRaf = 0; lastOverlayPayloadKey = ''; if (!overlayMirrorActive) return;
 overlayMirrorActive = false; api.dismissOverlay?.(); }
+function computeFloatingSidebarTargetRect() {
+const vSidebar = $('vertical-sidebar'); const mainEl = $('main-area'); const mainRect = mainEl ? mainEl.getBoundingClientRect() : { top: 34, bottom: window.innerHeight };
+const sideW = Math.max(160, Math.min(400, Math.round(customVtabWidth || (vSidebar && vSidebar.offsetWidth) || 200)));
+const rightSide = root.dataset.verticalSide === 'right';
+const zenUnpinnedTop = root.dataset.zen === 'true' && root.dataset.zenTopPinned !== 'true';
+const top = zenUnpinnedTop ? Math.round(parseFloat(root.style.getPropertyValue('--h-zen-side-top')) || 12) : Math.round(mainRect.top + 8);
+const bottom = Math.max(top + 120, Math.round((zenUnpinnedTop ? window.innerHeight : mainRect.bottom) - 12));
+const left = rightSide ? Math.max(0, Math.round(window.innerWidth - sideW - 10)) : 10;
+return { left, top, width: sideW, height: Math.max(120, bottom - top), right: left + sideW, bottom, rightSide };
+}
+function computeZenTopTargetRect() {
+const topEl = $('top-container'); const h = Math.max(34, Math.round((topEl && topEl.offsetHeight) || 34));
+return { left: 10, top: 8, width: Math.max(200, Math.round(window.innerWidth - 20)), height: h, right: Math.max(210, Math.round(window.innerWidth - 10)), bottom: 8 + h };
+}
 function syncOverlayMirrorNow() {
 overlaySyncRaf = 0; if (api.isMock || typeof api.showOverlay !== 'function') return; const openMenus = [...ALL_POPUPS, 'modal-backdrop'].map((id) => $(id)).filter((el) => el && !el.hidden);
 const omni = $('omnibox-popup'); const omniOpen = Boolean(omni && !omni.hidden); const findBar = $('find-bar'); const findOpen = Boolean(findBar && !findBar.hidden);
 const hoverCard = $('tab-hover-card'); const hoverOpen = Boolean(hoverCard && !hoverCard.hidden); const toastEl = $('status-toast'); const toastOpen = Boolean(toastEl && !toastEl.hidden);
-if (!syncRemoteViewClass() || (!openMenus.length && !omniOpen && !findOpen && !hoverOpen && !toastOpen)) { dismissOverlayMirror(); return; }
-const targets = []; if (openMenus.length) targets.push(...openMenus); if (omniOpen) targets.push(omni); if (findOpen) targets.push(findBar);
+const vSidebar = $('vertical-sidebar');
+const floatingSidebarOpen = Boolean(vSidebar && root.dataset.sidebarHidden === 'true' && root.classList.contains('is-vtab-floating') && root.classList.contains('is-vertical-hover-expanded'));
+const topContainer = $('top-container');
+const zenTopOpen = Boolean(topContainer && root.dataset.zen === 'true' && root.dataset.zenTopPinned !== 'true' && root.classList.contains('is-zen-top-open'));
+if (!syncRemoteViewClass() || (!openMenus.length && !omniOpen && !findOpen && !hoverOpen && !toastOpen && !floatingSidebarOpen && !zenTopOpen)) { dismissOverlayMirror(); return; }
+const targets = [];
+if (floatingSidebarOpen) targets.push(vSidebar);
+if (zenTopOpen) targets.push(topContainer);
+if (openMenus.length) targets.push(...openMenus);
+if (omniOpen) targets.push(omni); if (findOpen) targets.push(findBar);
 if (hoverOpen) targets.push(hoverCard); if (toastOpen) targets.push(toastEl);
-const onlyPanelEl = targets.length === 1 && (targets[0] === omni || targets[0] === findBar || targets[0] === hoverCard || targets[0] === toastEl)
-? targets[0]
-: null; const boundsMode = onlyPanelEl ? 'panel' : 'viewport'; let bounds = null;
-if (onlyPanelEl) {
-const r = onlyPanelEl.getBoundingClientRect(); const pad = 24; let bx = Math.max(0, Math.floor(r.left - pad)); let by = Math.max(0, Math.floor(r.top - pad));
+const hasFullViewportMenu = openMenus.length > 0;
+const panelEligible = !hasFullViewportMenu && targets.every((el) => el === omni || el === findBar || el === hoverCard || el === toastEl || el === vSidebar || el === topContainer);
+const boundsMode = panelEligible ? 'panel' : 'viewport'; let bounds = null;
+const sidebarRect = floatingSidebarOpen ? computeFloatingSidebarTargetRect() : null;
+const zenTopRect = zenTopOpen ? computeZenTopTargetRect() : null;
+if (panelEligible) {
+let minX = window.innerWidth, minY = window.innerHeight, maxX = 0, maxY = 0;
+const pad = 24;
+for (const el of targets) {
+if (el === vSidebar && sidebarRect) {
+const px = sidebarRect.rightSide ? Math.max(0, sidebarRect.left - 18) : 0;
+const pr = sidebarRect.rightSide ? window.innerWidth : Math.min(window.innerWidth, sidebarRect.right + 18);
+minX = Math.min(minX, px); minY = Math.min(minY, Math.max(0, sidebarRect.top - 10));
+maxX = Math.max(maxX, pr); maxY = Math.max(maxY, Math.min(window.innerHeight, sidebarRect.bottom + 14));
+} else if (el === topContainer && zenTopRect) {
+minX = Math.min(minX, 0); minY = Math.min(minY, 0);
+maxX = Math.max(maxX, window.innerWidth); maxY = Math.max(maxY, Math.min(window.innerHeight, zenTopRect.bottom + 16));
+} else {
+const r = el.getBoundingClientRect();
+let bx = Math.max(0, Math.floor(r.left - pad)); let by = Math.max(0, Math.floor(r.top - pad));
 let br = Math.min(window.innerWidth, Math.ceil(r.right + pad)); let bb = Math.min(window.innerHeight, Math.ceil(r.bottom + pad));
-if (onlyPanelEl === hoverCard && hoverAnchorRect) {
+if (el === hoverCard && hoverAnchorRect && !floatingSidebarOpen) {
 if (r.left >= hoverAnchorRect.right - 2) bx = Math.max(bx, Math.ceil(hoverAnchorRect.right) + 1); else if (r.right <= hoverAnchorRect.left + 2) br = Math.min(br, Math.floor(hoverAnchorRect.left) - 1);
 else if (r.top >= hoverAnchorRect.bottom - 2) by = Math.max(by, Math.ceil(hoverAnchorRect.bottom) + 1); }
-bounds = { x: bx, y: by, width: Math.max(1, br - bx), height: Math.max(1, bb - by), }; }
+minX = Math.min(minX, bx); minY = Math.min(minY, by); maxX = Math.max(maxX, br); maxY = Math.max(maxY, bb);
+} }
+bounds = { x: Math.max(0, minX), y: Math.max(0, minY), width: Math.max(1, maxX - Math.max(0, minX)), height: Math.max(1, maxY - Math.max(0, minY)) }; }
 let seq = 0; let html = '';
-const INTERACTIVE_SEL = 'button, a, input, select, textarea, label, [role="menuitem"], [role="option"], [role="radio"], [role="switch"], [data-sub], [data-has-sub], [data-cmd], [data-wm-cmd], [data-route], [data-nav], [data-action], [data-tab-id], [data-dl-id], [data-ext-toggle], [data-color], [data-bm-id], [data-prof-switch], [data-perm], [data-site-perm], [data-group-id], [data-split], [data-container], [data-close], .h-omni-row, .h-menu-zoom-row';
+const INTERACTIVE_SEL = 'button, a, input, select, textarea, label, [role="menuitem"], [role="option"], [role="radio"], [role="switch"], [role="tab"], [role="button"], .h-vtab, .h-tab, .h-vtab-group-header, [data-sub], [data-has-sub], [data-cmd], [data-wm-cmd], [data-route], [data-nav], [data-action], [data-tab-id], [data-dl-id], [data-ext-toggle], [data-color], [data-bm-id], [data-prof-switch], [data-perm], [data-site-perm], [data-group-id], [data-split], [data-container], [data-close], .h-omni-row, .h-menu-zoom-row';
 for (const el of targets) {
 const isPassive = el === hoverCard || el === toastEl;
 if (!isPassive) el.querySelectorAll(INTERACTIVE_SEL).forEach((n) => { n.dataset.ovId = 'ov-' + (seq++); });
@@ -462,8 +502,18 @@ if (src.checked) dst.setAttribute('checked', ''); else dst.removeAttribute('chec
 } else if (src.tagName === 'TEXTAREA') {
 dst.textContent = src.value || ''; } else { dst.setAttribute('value', src.value || ''); } });
 }
-if (onlyPanelEl && el === onlyPanelEl && bounds) {
-const r = el.getBoundingClientRect(); clone.style.position = 'fixed'; clone.style.left = Math.round(r.left - bounds.x) + 'px'; clone.style.top = Math.round(r.top - bounds.y) + 'px';
+const offX = (panelEligible && bounds) ? bounds.x : 0;
+const offY = (panelEligible && bounds) ? bounds.y : 0;
+if (el === vSidebar && sidebarRect) {
+clone.style.position = 'fixed'; clone.style.left = Math.round(sidebarRect.left - offX) + 'px'; clone.style.top = Math.round(sidebarRect.top - offY) + 'px';
+clone.style.width = Math.round(sidebarRect.width) + 'px'; clone.style.height = Math.round(sidebarRect.height) + 'px';
+clone.style.right = 'auto'; clone.style.bottom = 'auto'; clone.style.opacity = '1'; clone.style.visibility = 'visible'; clone.style.pointerEvents = 'auto'; clone.style.transition = 'none';
+} else if (el === topContainer && zenTopRect) {
+clone.style.position = 'fixed'; clone.style.left = Math.round(zenTopRect.left - offX) + 'px'; clone.style.top = Math.round(zenTopRect.top - offY) + 'px';
+clone.style.width = Math.round(zenTopRect.width) + 'px'; clone.style.right = 'auto'; clone.style.bottom = 'auto';
+clone.style.transform = 'none'; clone.style.opacity = '1'; clone.style.pointerEvents = 'auto'; clone.style.transition = 'none';
+} else if (panelEligible && bounds) {
+const r = el.getBoundingClientRect(); clone.style.position = 'fixed'; clone.style.left = Math.round(r.left - offX) + 'px'; clone.style.top = Math.round(r.top - offY) + 'px';
 clone.style.width = Math.round(r.width) + 'px'; clone.style.right = 'auto'; clone.style.bottom = 'auto'; clone.style.transform = 'none';
 } else if (el === omni) {
 const r = omni.getBoundingClientRect(); clone.style.position = 'fixed'; clone.style.left = Math.round(r.left) + 'px'; clone.style.top = Math.round(r.top) + 'px'; clone.style.width = Math.round(r.width) + 'px';
@@ -471,11 +521,26 @@ const r = omni.getBoundingClientRect(); clone.style.position = 'fixed'; clone.st
 const r = el.getBoundingClientRect(); clone.style.position = 'fixed'; clone.style.left = Math.round(r.left) + 'px'; clone.style.top = Math.round(r.top) + 'px'; clone.style.right = 'auto';
 clone.style.bottom = 'auto'; clone.style.transform = 'none'; }
 html += clone.outerHTML; }
-const themeAttrs = { theme: root.dataset.theme || 'light', accent: root.dataset.accent || 'grayscale', atmosphere: root.dataset.atmosphere || 'off',
-density: root.dataset.density || 'default', incognito: root.dataset.incognito || 'false', };
-const payloadKey = `${boundsMode}|${bounds ? `${bounds.x},${bounds.y},${bounds.width},${bounds.height}` : ''}|${themeAttrs.theme}|${themeAttrs.accent}|${themeAttrs.atmosphere}|${activeThemeVars ? activeThemeVars['--h-primary'] : ''}|${html}`;
+const themeAttrs = {
+theme: root.dataset.theme || 'light', accent: root.dataset.accent || 'grayscale', atmosphere: root.dataset.atmosphere || 'off',
+density: root.dataset.density || 'default', incognito: root.dataset.incognito || 'false', layout: root.dataset.layout || 'vertical',
+verticalSide: root.dataset.verticalSide || 'left', sidebarHidden: root.dataset.sidebarHidden || 'false',
+dimHibernated: root.dataset.dimHibernated || 'true', roundedFrame: root.dataset.roundedFrame || 'true',
+zen: root.dataset.zen || 'false', zenTopPinned: root.dataset.zenTopPinned || 'false',
+};
+const rootClasses = [];
+if (floatingSidebarOpen) rootClasses.push('is-vtab-floating', 'is-vertical-hover-expanded');
+if (zenTopOpen) rootClasses.push('is-zen-top-open');
+const themeVars = {
+...(activeThemeVars || {}),
+...(customVtabWidth ? { '--h-vtab-w': `${customVtabWidth}px` } : {}),
+...(root.style.getPropertyValue('--h-zen-side-top') ? { '--h-zen-side-top': root.style.getPropertyValue('--h-zen-side-top') } : {}),
+};
+const payloadKey = `${boundsMode}|${bounds ? `${bounds.x},${bounds.y},${bounds.width},${bounds.height}` : ''}|${themeAttrs.theme}|${themeAttrs.accent}|${themeAttrs.atmosphere}|${themeAttrs.verticalSide}|${rootClasses.join(',')}|${themeVars['--h-primary'] || ''}|${themeVars['--h-vtab-w'] || ''}|${html}`;
 if (overlayMirrorActive && payloadKey === lastOverlayPayloadKey) return;
-lastOverlayPayloadKey = payloadKey; overlayMirrorActive = true; api.showOverlay('html-mirror', { html, themeAttrs, themeVars: activeThemeVars, boundsMode }, bounds, { focus: !onlyPanelEl }); }
+lastOverlayPayloadKey = payloadKey; overlayMirrorActive = true;
+const shouldFocus = !panelEligible && !floatingSidebarOpen;
+api.showOverlay('html-mirror', { html, themeAttrs, themeVars, rootClasses, boundsMode }, bounds, { focus: shouldFocus }); }
 function scheduleOverlayMirror() { if (overlaySyncRaf) return; overlaySyncRaf = 1; queueMicrotask(syncOverlayMirrorNow); }
 function reportElectronViewport(force = false) {
 if (api.isMock || typeof api.reportViewport !== 'function') return; if (document.body.classList.contains('stealth-cover')) return; const primaryEl = $('viewport') || $('contents-frame'); if (!primaryEl) return;
@@ -592,7 +657,7 @@ const title = document.createElement('span'); title.className = 'h-tab-title'; t
 const closeBtn = document.createElement('button'); closeBtn.type = 'button'; closeBtn.className = 'h-tab-close'; closeBtn.title = 'Close'; closeBtn.innerHTML = vecSvg(VEC.closeWeight500);
 closeBtn.addEventListener('click', (e) => { e.stopPropagation(); hideTabHoverCard(); api.closeTab(tab.id); }); el.appendChild(closeBtn);
 el.addEventListener('click', () => {
-hideTabHoverCard(); if (!isVertical) api.activateTab(tab.id); }); el.addEventListener('auxclick', (e) => { if (e.button === 1) { e.preventDefault(); hideTabHoverCard(); api.closeTab(tab.id); } });
+hideTabHoverCard(); if (!isVertical || appState?.activeTabId !== tab.id) api.activateTab(tab.id); }); el.addEventListener('auxclick', (e) => { if (e.button === 1) { e.preventDefault(); hideTabHoverCard(); api.closeTab(tab.id); } });
 el.addEventListener('contextmenu', (e) => { e.preventDefault(); e.stopPropagation(); hideTabHoverCard(); openTabContextMenu(tab, e.clientX, e.clientY); });
 el.addEventListener('mouseenter', () => {
 if (tabDrag) return; clearTimeout(hoverCardTimer); clearTimeout(hoverHideTimer); hoverHideTimer = null; const tid = el.dataset.tabId || tab.id; const card = $('tab-hover-card');
@@ -702,19 +767,20 @@ const host = new URL(url).hostname.replace(/^www\./, ''); display.innerHTML = `<
 const prog = $('location-progress'); const curTabId = tab ? tab.id : null;
 if (curTabId !== lastProgressTabId) {
 const wasActiveProg = prog.classList.contains('is-loading') || lastProgressPct > 0; lastProgressTabId = curTabId; lastProgressPct = 0; clearTimeout(progressTimer); clearTimeout(progressResetTimer);
-if (wasActiveProg) { prog.classList.remove('is-loading'); prog.classList.add('is-resetting'); prog.style.setProperty('--prog', '0%'); void prog.offsetWidth; prog.classList.remove('is-resetting'); } }
+if (wasActiveProg) { prog.classList.remove('is-loading'); prog.classList.add('is-resetting'); prog.style.setProperty('--prog', '0%'); requestAnimationFrame(() => prog.classList.remove('is-resetting')); } }
 if (p.showProgressBar !== false && tab && tab.loading && !bar.classList.contains('is-focused')) {
 clearTimeout(progressTimer); clearTimeout(progressResetTimer); const rawPct = Math.round((Number(tab.loadProgress) || 0.12) * 100);
 const nextPct = Math.max(lastProgressPct || 12, Math.min(96, rawPct)); lastProgressPct = nextPct;
 if (!prog.classList.contains('is-loading')) {
-prog.classList.add('is-resetting'); prog.style.setProperty('--prog', '0%'); void prog.offsetWidth; prog.classList.remove('is-resetting'); prog.classList.add('is-loading'); }
-prog.style.setProperty('--prog', `${nextPct}%`);
+prog.classList.add('is-resetting'); prog.style.setProperty('--prog', '0%'); prog.classList.add('is-loading');
+requestAnimationFrame(() => { prog.classList.remove('is-resetting'); prog.style.setProperty('--prog', `${lastProgressPct}%`); });
+} else { prog.style.setProperty('--prog', `${nextPct}%`); }
 } else if (prog.classList.contains('is-loading')) {
 prog.style.setProperty('--prog', '100%'); lastProgressPct = 0; clearTimeout(progressTimer); clearTimeout(progressResetTimer);
 progressTimer = setTimeout(() => {
 prog.classList.remove('is-loading');
 progressResetTimer = setTimeout(() => {
-if (!prog.classList.contains('is-loading')) { prog.classList.add('is-resetting'); prog.style.setProperty('--prog', '0%'); void prog.offsetWidth; prog.classList.remove('is-resetting'); }
+if (!prog.classList.contains('is-loading')) { prog.classList.add('is-resetting'); prog.style.setProperty('--prog', '0%'); requestAnimationFrame(() => prog.classList.remove('is-resetting')); }
 }, 280); }, 180);
 } }
 let lastBookmarksBarSig = '';
@@ -759,7 +825,13 @@ const icon = it.kind === 'search'
 : faviconSvgForUrl(it.secondary);
 row.innerHTML = `<span class="h-omni-icon">${icon}</span><span class="h-omni-primary">${esc(it.primary)}</span><span class="h-omni-sep">—</span><span class="h-omni-secondary">${esc(it.secondary)}</span>${it.tag ? `<span class="h-omni-tag">${esc(it.tag)}</span>` : ''}`;
 row.addEventListener('mousedown', (e) => { e.preventDefault(); closeOmnibox(); it.action(); }); popup.appendChild(row); });
-popup.hidden = false; bar.setAttribute('aria-expanded', 'true'); scheduleOverlayMirror(); }
+popup.hidden = false; bar.setAttribute('aria-expanded', 'true');
+const topOmni = omniItems[0];
+if (topOmni) {
+const cand = topOmni.kind === 'url' ? (/^https?:\/\//i.test(topOmni.primary) ? topOmni.primary : `https://${topOmni.primary}`) : (isRemoteUrl(topOmni.secondary) ? topOmni.secondary : '');
+if (cand && isRemoteUrl(cand)) api.preconnect?.(cand);
+}
+scheduleOverlayMirror(); }
 function closeOmnibox() { ++omniReqSeq; $('omnibox-popup').hidden = true; $('location-bar').setAttribute('aria-expanded', 'false'); omniItems = []; omniIndex = -1; scheduleOverlayMirror(); }
 function highlightOmniRow() { $('omnibox-popup').querySelectorAll('.h-omni-row').forEach((r, i) => r.classList.toggle('is-selected', i === omniIndex)); scheduleOverlayMirror(); }
 function renderContentsArea() {
@@ -1464,13 +1536,13 @@ const p = getAppearance(); if (!p.zen || p.zenTopPinned) return;
 if (zenTopTimer !== null) { clearTimeout(zenTopTimer); zenTopTimer = null; }
 if (zenWindowTimer !== null) { clearTimeout(zenWindowTimer); zenWindowTimer = null; }
 if (!root.classList.contains('is-zen-top-open')) {
-root.classList.add('is-zen-top-open'); updateZenSideTopVar();
+root.classList.add('is-zen-top-open'); updateZenSideTopVar(); scheduleOverlayMirror();
 } }
 function closeZenTop(delayMs = ZEN_HOVER_EXIT_MS, forceReset = false) {
-const p = getAppearance(); if (!p.zen || p.zenTopPinned || isZenTopLocked()) return; if (!root.classList.contains('is-zen-top-open')) return; if (zenTopTimer !== null && !forceReset) return;
+const p = getAppearance(); if (!p.zen || p.zenTopPinned || isZenTopLocked() || overlayZenTopHovered) return; if (!root.classList.contains('is-zen-top-open')) return; if (zenTopTimer !== null && !forceReset) return;
 if (zenTopTimer !== null) clearTimeout(zenTopTimer);
 zenTopTimer = setTimeout(() => {
-zenTopTimer = null; if (isZenTopLocked()) return; root.classList.remove('is-zen-top-open'); updateZenSideTopVar();
+zenTopTimer = null; if (isZenTopLocked() || overlayZenTopHovered) return; root.classList.remove('is-zen-top-open'); updateZenSideTopVar(); scheduleOverlayMirror();
 }, delayMs); }
 function openZenSide() {
 const p = getAppearance(); if (!p.zen || p.zenSidebarPinned) return;
@@ -1510,7 +1582,8 @@ y >= targetTop - ZEN_LEEWAY_PX && y <= targetBottom
 );
 if (sideOpen && !inSideChrome) { const distX = rightAligned ? (targetLeft - x) : (x - targetRight); farFromSide = distX > 36; }
 revealSide = isZenSideLocked() || (!topTakesPrecedence && (inSideTrigger || inSideChrome)); }
-if (revealTop) openZenTop(); else closeZenTop(y > topBottom + 44 ? ZEN_FAST_EXIT_MS : ZEN_HOVER_EXIT_MS); }
+if (revealTop) openZenTop(); else closeZenTop(y > topBottom + 44 ? ZEN_FAST_EXIT_MS : ZEN_HOVER_EXIT_MS);
+if (!p.zenSidebarPinned) { if (revealSide) openZenSide(); else closeZenSide(farFromSide ? ZEN_FAST_EXIT_MS : ZEN_HOVER_EXIT_MS); } }
 function recheckZenFromLastCursor() {
 const p = getAppearance(); if (!p.zen) return; if (zenLastCursor) evaluateZenCursor(zenLastCursor.x, zenLastCursor.y);
 else { closeZenTop(ZEN_HOVER_EXIT_MS); closeZenSide(ZEN_HOVER_EXIT_MS); } }
@@ -1827,13 +1900,38 @@ el.textContent = url; el.hidden = false; }
 function hideStatusBubble() {
 const el = $('status-bubble');
 if (el) { el.hidden = true; el.textContent = ''; } }
+function isProgressOnlyDelta(prev, next) {
+  if (!prev || !next || !next._delta) return false;
+  if (next.settings !== undefined || next.bookmarks !== undefined || next.bookmarkFolders !== undefined || next.history !== undefined || next.downloads !== undefined || next.extensions !== undefined || next.ntpTiles !== undefined) return false;
+  if (prev.activeTabId !== next.activeTabId || prev.visiblePage !== next.visiblePage || prev.overlayVisible !== next.overlayVisible
+    || prev.maximized !== next.maximized || prev.fullscreen !== next.fullscreen || prev.htmlFullscreen !== next.htmlFullscreen
+    || prev.stealthCover !== next.stealthCover || prev.stealthDark !== next.stealthDark || prev.stealthBg !== next.stealthBg
+    || prev.sidePanelOpen !== next.sidePanelOpen || prev.sidePanelView !== next.sidePanelView
+    || prev.ublockBlockedPage !== next.ublockBlockedPage) return false;
+  if ((prev.splitView?.leftTabId || '') !== (next.splitView?.leftTabId || '') || (prev.splitView?.rightTabId || '') !== (next.splitView?.rightTabId || '')) return false;
+  const pt = prev.tabs, nt = next.tabs;
+  if (!Array.isArray(pt) || !Array.isArray(nt) || pt.length !== nt.length) return false;
+  let progressChanged = false;
+  for (let i = 0; i < nt.length; i++) {
+    const a = pt[i], b = nt[i];
+    if (a.id !== b.id || a.url !== b.url || a.title !== b.title || a.favicon !== b.favicon
+      || a.loading !== b.loading || a.pinned !== b.pinned || a.muted !== b.muted || a.audible !== b.audible
+      || a.sleeping !== b.sleeping || a.crashed !== b.crashed || a.canGoBack !== b.canGoBack || a.canGoForward !== b.canGoForward
+      || a.zoom !== b.zoom || a.groupId !== b.groupId || a.containerId !== b.containerId) return false;
+    if (a.loadProgress !== b.loadProgress) progressChanged = true;
+  }
+  return progressChanged;
+}
 function render(state) {
+const progressOnly = !tabDrag && !document.body.classList.contains('stealth-cover') && !state?.stealthCover && isProgressOnlyDelta(appState, state);
 if (state && state._delta && appState) {
 if (state.settings === undefined) state.settings = appState.settings; if (state.bookmarks === undefined) state.bookmarks = appState.bookmarks;
 if (state.bookmarkFolders === undefined) state.bookmarkFolders = appState.bookmarkFolders; if (state.history === undefined) state.history = appState.history;
 if (state.downloads === undefined) state.downloads = appState.downloads; if (state.extensions === undefined) state.extensions = appState.extensions;
 if (state.ntpTiles === undefined) state.ntpTiles = appState.ntpTiles; if (state.runtime === undefined) state.runtime = appState.runtime; }
-appState = state; primeFaviconCache(state); const wasStealth = document.body.classList.contains('stealth-cover'); const isStealth = Boolean(state && state.stealthCover);
+appState = state;
+if (progressOnly) { renderLocationBar(); return; }
+primeFaviconCache(state); const wasStealth = document.body.classList.contains('stealth-cover'); const isStealth = Boolean(state && state.stealthCover);
 const nextFsEarly = Boolean(state && (state.fullscreen || state.htmlFullscreen)); const fsChangedEarly = lastWindowFullscreen !== null && nextFsEarly !== lastWindowFullscreen;
 const shouldSuppressRevealAnim = !isStealth && (!initialRevealDone || wasStealth || fsChangedEarly);
 if (shouldSuppressRevealAnim) {
@@ -1854,7 +1952,9 @@ const nextTabId = curTab ? curTab.id : null; const nextUrl = curTab ? curTab.url
 if (nextTabId !== lastActiveTabId || nextUrl !== lastActiveUrl) {
 lastActiveTabId = nextTabId; lastActiveUrl = nextUrl; $('location-bar').classList.remove('is-focused', 'has-input'); $('omnibox-input').value = '';
 closeOmnibox(); hideStatusBubble(); }
-applyStateToDom(); syncRemoteViewClass(); renderVerticalStrip(); const nextMax = Boolean(state && state.maximized); const nextFs = Boolean(state && (state.fullscreen || state.htmlFullscreen));
+applyStateToDom(); syncRemoteViewClass(); renderVerticalStrip();
+if (overlayMirrorActive && root.classList.contains('is-vertical-hover-expanded')) scheduleOverlayMirror();
+const nextMax = Boolean(state && state.maximized); const nextFs = Boolean(state && (state.fullscreen || state.htmlFullscreen));
 const windowGeometryChanged = (lastWindowMaximized !== null && nextMax !== lastWindowMaximized) || (lastWindowFullscreen !== null && nextFs !== lastWindowFullscreen); lastWindowMaximized = nextMax;
 lastWindowFullscreen = nextFs; if (windowGeometryChanged) lastViewportKey = ''; renderLocationBar(); syncDownloadIndicator();
 renderBookmarksBar(); renderContentsArea(); syncAtmosphereExperience(); updateAmbientPageGlow();
@@ -1967,7 +2067,7 @@ function clearGroupDropTargets() { vTabList.querySelectorAll('.h-vtab-group.is-d
 function clearDragVisuals(dragState) {
 clearGroupDropTargets(); vTabList.classList.remove('reordering'); if (!dragState) return; dragState.node.classList.remove('dragging', 'is-drag-indented', 'is-drag-outdented');
 dragState.node.style.transform = '';
-for (const item of dragState.topItems) {
+for (const item of dragState.topItems || []) {
 item.el.style.transform = ''; item.el.style.marginBottom = ''; if (item.bodyEl) item.bodyEl.style.paddingBottom = '';
 if (item.children) { for (const ch of item.children) ch.el.style.transform = ''; }
 } }
@@ -2163,9 +2263,8 @@ await api.reorderTab(rightId, targetTabId, 'after'); await api.reorderTab(leftId
 animation.cancel(); }
 clearDragVisuals(finished); tabDrag = null; const latest = pendingRenderState || (await api.getState()); pendingRenderState = null; if (latest) render(latest);
 if (event.type === 'pointerup' && finished.clickedTabId && appState?.activeTabId !== finished.clickedTabId) { api.activateTab(finished.clickedTabId); } }
-vTabList.addEventListener('pointerdown', (e) => {
-if (tabDrag || e.button !== 0 || e.target.closest('button') || e.target.closest('.h-vtab-group-header')) return; const row = e.target.closest('.h-vsplit-group') || e.target.closest('.h-vtab');
-if (!row || !vTabList.contains(row)) return; const tabEl = e.target.closest('.h-vtab'); const clickedTabId = (tabEl && tabEl.dataset.tabId) || row.dataset.tabId || row.dataset.splitLeftId;
+function initVerticalDragGeometry(d) {
+if (d.topItems) return true;
 const topItems = [...vTabList.children]
 .filter((el) => el.classList.contains('h-vtab') || el.classList.contains('h-vsplit-group') || el.classList.contains('h-vtab-group'))
 .map((el) => {
@@ -2178,23 +2277,35 @@ const children = bodyEl
 : [];
 return { el, kind: 'group', groupId: el.dataset.groupId || null, rect: el.getBoundingClientRect(), headerRect: hdr ? hdr.getBoundingClientRect() : el.getBoundingClientRect(), bodyEl, children, }; }
 return { el, kind: el.classList.contains('h-vsplit-group') ? 'split' : 'tab', groupId: null, rect: el.getBoundingClientRect(), children: null, }; });
-const isSplitGroup = row.classList.contains('h-vsplit-group'); const enclosingGrp = row.closest('.h-vtab-group');
-const originalGroupId = enclosingGrp?.dataset.groupId || null; const sourceTopIdx = topItems.findIndex((it) => it.el === (enclosingGrp || row)); if (sourceTopIdx === -1) return;
-const sourceChildIdx = originalGroupId
-? topItems[sourceTopIdx].children.findIndex((c) => c.el === row)
-: -1; const origin = row.getBoundingClientRect(); const gap = parseFloat(getComputedStyle(vTabList).rowGap) || 2; const stride = origin.height + gap;
-const stripTop = topItems[0].rect.top; const stripBottom = topItems[topItems.length - 1].rect.bottom; hideTabHoverCard();
-tabDrag = { node: row, clickedTabId, isSplitGroup, originalGroupId, targetGroupId: originalGroupId, topItems, sourceTopIdx, sourceChildIdx,
-origin, stride, gap, stripTop, stripBottom, y: e.clientY, moved: false, settling: false,
-lastPlanKey: '', plan: { targetGroupId: originalGroupId, topDest: sourceTopIdx, childDest: sourceChildIdx, settleOffset: 0 }, };
+const enclosingGrp = d.node.closest('.h-vtab-group');
+const originalGroupId = enclosingGrp?.dataset.groupId || null; const sourceTopIdx = topItems.findIndex((it) => it.el === (enclosingGrp || d.node)); if (sourceTopIdx === -1) return false;
+const sourceChildIdx = originalGroupId ? topItems[sourceTopIdx].children.findIndex((c) => c.el === d.node) : -1;
+const origin = d.node.getBoundingClientRect(); const gap = parseFloat(getComputedStyle(vTabList).rowGap) || 2; const stride = origin.height + gap;
+Object.assign(d, {
+originalGroupId, targetGroupId: originalGroupId, topItems, sourceTopIdx, sourceChildIdx,
+origin, stride, gap, stripTop: topItems[0].rect.top, stripBottom: topItems[topItems.length - 1].rect.bottom,
+plan: { targetGroupId: originalGroupId, topDest: sourceTopIdx, childDest: sourceChildIdx, settleOffset: 0 },
+});
+return true;
+}
+vTabList.addEventListener('pointerdown', (e) => {
+if (tabDrag || e.button !== 0 || e.target.closest('button') || e.target.closest('.h-vtab-group-header')) return; const row = e.target.closest('.h-vsplit-group') || e.target.closest('.h-vtab');
+if (!row || !vTabList.contains(row)) return; const tabEl = e.target.closest('.h-vtab'); const clickedTabId = (tabEl && tabEl.dataset.tabId) || row.dataset.tabId || row.dataset.splitLeftId;
+if (clickedTabId) api.activateTab(clickedTabId);
+hideTabHoverCard();
+const isSplitGroup = row.classList.contains('h-vsplit-group');
+tabDrag = { node: row, clickedTabId, isSplitGroup, originalGroupId: null, targetGroupId: null, topItems: null, sourceTopIdx: -1, sourceChildIdx: -1,
+origin: null, stride: 0, gap: 2, stripTop: 0, stripBottom: 0, y: e.clientY, moved: false, settling: false,
+lastPlanKey: '', plan: { targetGroupId: null, topDest: -1, childDest: -1, settleOffset: 0 }, };
 vTabList.querySelectorAll('.h-vtab').forEach((t) => {
 const isSel = t.dataset.tabId === clickedTabId; t.classList.toggle('is-active', isSel); t.setAttribute('aria-selected', String(isSel)); });
-try { vTabList.setPointerCapture(e.pointerId); } catch {}
-if (clickedTabId) api.activateTab(clickedTabId); });
+try { vTabList.setPointerCapture(e.pointerId); } catch {} });
 vTabList.addEventListener('pointermove', (e) => {
 if (!tabDrag || tabDrag.settling) return; const d = tabDrag;
+if (!d.moved && Math.abs(e.clientY - d.y) < 5) return;
+if (!d.topItems && !initVerticalDragGeometry(d)) return;
 const topPad = (d.originalGroupId && d.sourceTopIdx === 0) ? (GROUP_EXIT_RESIST + 16) : 0; const botPad = (d.originalGroupId && d.sourceTopIdx === d.topItems.length - 1) ? (GROUP_EXIT_RESIST + 16) : 0;
-const rawDelta = Math.max( d.stripTop - d.origin.top - topPad, Math.min(d.stripBottom - d.origin.bottom + botPad, e.clientY - d.y) ); if (!d.moved && Math.abs(rawDelta) < 5) return;
+const rawDelta = Math.max( d.stripTop - d.origin.top - topPad, Math.min(d.stripBottom - d.origin.bottom + botPad, e.clientY - d.y) );
 if (!d.moved) { d.moved = true; hideTabHoverCard(); vTabList.classList.add('reordering'); d.node.classList.add('dragging'); }
 const plan = computeDragPlan(d, rawDelta); d.targetGroupId = plan.targetGroupId; d.plan = plan; d.node.style.transform = `translateY(${plan.visualDelta - (plan.parentShiftY || 0)}px)`;
 if (plan.key !== d.lastPlanKey) {
@@ -2290,23 +2401,30 @@ $('btn-find-prev').addEventListener('click', () => runFind($('find-input').value
 $('btn-find-close').addEventListener('click', closeFind); $('modal-backdrop').addEventListener('click', (e) => { if (e.target === $('modal-backdrop')) closeModal(); });
 const isSidebarHiddenState = () => root.dataset.sidebarHidden === 'true';
 const isSidebarHoverLocked = () => Boolean(
-tabDrag || (zenSideContextOpen && (!$('tab-menu').hidden || !$('tab-submenu').hidden)) || !$('group-editor-bubble').hidden
+tabDrag || overlaySidebarHovered || (zenSideContextOpen && (!$('tab-menu').hidden || !$('tab-submenu').hidden)) || !$('group-editor-bubble').hidden
 );
 const openHoverSidebar = () => {
 if (!isSidebarHiddenState()) return; if (Date.now() < verticalHoverBlockUntil) return; clearTimeout(verticalFloatTimer); verticalFloatTimer = null;
 if (!root.classList.contains('is-vtab-floating')) { root.classList.add('is-vtab-floating'); }
-clearTimeout(zenHoverTimer);
-zenHoverTimer = setTimeout(() => {
-zenHoverTimer = null; if (isSidebarHiddenState()) root.classList.add('is-vertical-hover-expanded'); }, 25); };
+clearTimeout(zenHoverTimer); zenHoverTimer = null;
+const changed = !root.classList.contains('is-vertical-hover-expanded');
+if (changed) root.classList.add('is-vertical-hover-expanded');
+if (hasLiveRemoteView()) scheduleOverlayMirror(); };
 const closeHoverSidebar = (delayMs = 120) => {
 if (isSidebarHoverLocked()) return; clearTimeout(zenHoverTimer);
-zenHoverTimer = setTimeout(() => { zenHoverTimer = null; if (isSidebarHoverLocked()) return; root.classList.remove('is-vertical-hover-expanded'); }, delayMs); };
+zenHoverTimer = setTimeout(() => {
+zenHoverTimer = null; if (isSidebarHoverLocked()) return;
+if (root.classList.contains('is-vertical-hover-expanded')) {
+root.classList.remove('is-vertical-hover-expanded');
+scheduleOverlayMirror();
+}
+}, delayMs); };
 const evaluateSidebarHover = (x, y) => {
 if (!isSidebarHiddenState()) return; if (Date.now() < verticalHoverBlockUntil) return; const p = getAppearance(); const mainEl = $('main-area');
 const mainRect = mainEl ? mainEl.getBoundingClientRect() : null; const topEl = $('top-container');
 const topOpen = p.zen && !p.zenTopPinned && root.classList.contains('is-zen-top-open'); const topBottom = topOpen && topEl ? topEl.getBoundingClientRect().bottom + 8 : 0;
 const minY = Math.max(mainRect ? mainRect.top : 0, topBottom); const inMainY = Boolean(mainRect && y >= minY && y <= mainRect.bottom); const w = window.innerWidth; const rightSide = p.verticalSide === 'right';
-const inEdge = inMainY && (rightSide ? (x >= w - 10 && x <= w) : (x >= 0 && x <= 10)); const isOpen = root.classList.contains('is-vertical-hover-expanded');
+const inEdge = inMainY && (rightSide ? (x >= w - 12 && x <= w) : (x >= 0 && x <= 12)); const isOpen = root.classList.contains('is-vertical-hover-expanded');
 const sideW = vSidebar.offsetWidth || 200; const panelReach = sideW + 22; const inPanel = isOpen && inMainY && (rightSide ? (x >= w - panelReach) : (x <= panelReach));
 if (inEdge || inPanel || isSidebarHoverLocked()) {
 if (!isOpen) openHoverSidebar();
@@ -2319,10 +2437,10 @@ document.addEventListener('mousemove', (e) => {
 if (root.dataset.zen !== 'true' && root.dataset.sidebarHidden !== 'true') return; zenLastCursor = { x: e.clientX, y: e.clientY };
 evaluateZenCursor(e.clientX, e.clientY); evaluateSidebarHover(e.clientX, e.clientY); }, { passive: true });
 document.addEventListener('mouseleave', () => {
-if (isSidebarHiddenState()) { closeHoverSidebar(160); }
-const p = getAppearance(); if (!p.zen) return; clearTimeout(zenWindowTimer);
+if (isSidebarHiddenState() && !overlaySidebarHovered) { closeHoverSidebar(hasLiveRemoteView() ? 220 : 160); }
+const p = getAppearance(); if (!p.zen || overlayZenTopHovered) return; clearTimeout(zenWindowTimer);
 zenWindowTimer = setTimeout(() => {
-zenWindowTimer = null; closeZenTop(0, true); }, ZEN_CURSOR_EXIT_MS); });
+zenWindowTimer = null; if (!overlayZenTopHovered) closeZenTop(0, true); }, ZEN_CURSOR_EXIT_MS); });
 vSidebar.addEventListener('transitionend', (e) => {
 if (e.target === vSidebar && (e.propertyName === 'left' || e.propertyName === 'right' || e.propertyName === 'width')) {
 if (root.dataset.sidebarHidden === 'true' && !root.classList.contains('is-vertical-hover-expanded') && !root.classList.contains('is-vtab-floating')) {
@@ -2425,23 +2543,45 @@ else if (cmd === 'flip-sidebar') api.updateSetting('appearance', 'verticalSide',
 else if (cmd === 'tab-search') openBubble('tab-search-bubble', $('btn-tab-search'), renderTabSearchBubble); else if (cmd === 'copy-url') runMenuCmd('copy-url'); });
 if (api.onOverlayMirrorEvent) api.onOverlayMirrorEvent((ev) => {
 if (!ev) return;
+if (ev.type === 'sidebar-hover') {
+overlaySidebarHovered = Boolean(ev.inside);
+if (overlaySidebarHovered) { clearTimeout(zenHoverTimer); zenHoverTimer = null; }
+else { closeHoverSidebar(90); }
+return; }
+if (ev.type === 'zen-top-hover') {
+overlayZenTopHovered = Boolean(ev.inside);
+if (overlayZenTopHovered) { clearTimeout(zenTopTimer); zenTopTimer = null; clearTimeout(zenWindowTimer); zenWindowTimer = null; }
+else { closeZenTop(90); }
+return; }
 if (ev.type === 'close-submenus') {
 closeAppSubmenu();
 for (const sid of ['tab-submenu', 'window-submenu']) { const se = $(sid); if (se && !se.hidden) se.hidden = true; }
 document.querySelectorAll('.is-sub-open').forEach((n) => n.classList.remove('is-sub-open')); scheduleOverlayMirror();
 return; }
 if (!ev.ovId) return; const el = document.querySelector(`[data-ov-id="${CSS.escape(ev.ovId)}"]`); if (!el) return;
-if (ev.type === 'input' || ev.type === 'change') {
+if (ev.type === 'tab-activate') {
+const tid = el.dataset.tabId;
+if (tid) {
+vTabList.querySelectorAll('.h-vtab').forEach((t) => { const s = t.dataset.tabId === tid; t.classList.toggle('is-active', s); t.setAttribute('aria-selected', String(s)); });
+api.activateTab(tid);
+}
+} else if (ev.type === 'input' || ev.type === 'change') {
 if ('checked' in el && (el.type === 'checkbox' || el.type === 'radio') && ev.checked !== undefined) el.checked = Boolean(ev.checked); else if ('value' in el && ev.value !== undefined) el.value = ev.value;
 el.dispatchEvent(new Event(ev.type, { bubbles: true }));
 } else if (ev.type === 'mouseenter') {
 el.dispatchEvent(new MouseEvent('mouseenter', { bubbles: false }));
 } else if (ev.type === 'mousedown') {
-el.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
+el.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, button: ev.button || 0 }));
+} else if (ev.type === 'auxclick') {
+el.dispatchEvent(new MouseEvent('auxclick', { bubbles: true, cancelable: true, button: ev.button ?? 1 }));
+} else if (ev.type === 'contextmenu') {
+el.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: ev.clientX || 0, clientY: ev.clientY || 0 }));
 } else if (ev.type === 'click') { el.click(); }
 scheduleOverlayMirror(); });
 if (api.onOverlayMirrorDismiss) api.onOverlayMirrorDismiss(() => {
-overlayMirrorActive = false; closePopups(); closeOmnibox(); closeModal();
+overlayMirrorActive = false; overlaySidebarHovered = false; overlayZenTopHovered = false;
+root.classList.remove('is-vertical-hover-expanded', 'is-zen-top-open');
+closePopups(); closeOmnibox(); closeModal();
 }); }
 function keyIsDigit(k) { return k >= '1' && k <= '9'; }
 bindEvents(); api.getState().then(render); })();

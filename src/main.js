@@ -1,7 +1,7 @@
 'use strict';
 
 const { app, BrowserWindow, WebContentsView, ipcMain, session, shell, screen, safeStorage, dialog, nativeTheme, Tray, Menu, powerMonitor } = require('electron');
-const { execFile, execFileSync, spawn } = require('node:child_process');
+const { execFile, spawn } = require('node:child_process');
 const path = require('node:path');
 const fs = require('node:fs');
 
@@ -36,10 +36,8 @@ app.commandLine.appendSwitch(
   'MediaRouter,DialMediaRouteProvider,CastMediaRouteProvider,GlobalMediaControlsCastStartStop,WebRtcHideLocalIpsWithMdns,CalculateNativeWinOcclusion,SpareRendererForSitePerProcess,AutofillServerCommunication,OptimizationHints,Translate',
 );
 app.commandLine.appendSwitch('force-webrtc-ip-handling-policy', 'disable_non_proxied_udp');
-app.commandLine.appendSwitch('disable-background-networking');
-app.commandLine.appendSwitch('disable-quic');
 app.commandLine.appendSwitch('disable-blink-features', 'AutomationControlled');
-app.commandLine.appendSwitch('enable-features', 'ParallelDownloading,BackForwardCache');
+app.commandLine.appendSwitch('disk-cache-size', String(512 * 1024 * 1024));
 
 const cliDebugPort = process.argv.find((a) => a.startsWith('--remote-debugging-port='))?.split('=')[1];
 if (cliDebugPort || process.env.GEMINI_DEBUG_PORT) {
@@ -60,8 +58,33 @@ if (!explicitUserData && !fs.existsSync(userDataRoot)) {
   }
 }
 app.setPath('userData', userDataRoot);
-const hasSingleInstanceLock = app.requestSingleInstanceLock({ execPath: process.execPath });
 const dataRoot = path.join(userDataRoot, DATA_APP_NAME);
+
+function readHardwareAccelerationPref() {
+  try {
+    const raw = fs.readFileSync(path.join(dataRoot, 'data.json'), 'utf8');
+    const parsed = JSON.parse(raw);
+    if (parsed?.settings?.system?.hardwareAcceleration === false) return false;
+  } catch {}
+  return true;
+}
+
+if (!readHardwareAccelerationPref()) {
+  app.disableHardwareAcceleration();
+  app.commandLine.appendSwitch('enable-features', 'ParallelDownloading,BackForwardCache');
+} else {
+  if (process.platform === 'win32') app.commandLine.appendSwitch('use-angle', 'd3d11');
+  app.commandLine.appendSwitch('ignore-gpu-blocklist');
+  app.commandLine.appendSwitch('enable-gpu-rasterization');
+  app.commandLine.appendSwitch('enable-accelerated-video-decode');
+  app.commandLine.appendSwitch('enable-accelerated-mjpeg-decode');
+  app.commandLine.appendSwitch(
+    'enable-features',
+    'ParallelDownloading,BackForwardCache,CanvasOopRasterization,D3D11VideoDecoder,PlatformHEVCDecoderSupport,MediaFoundationD3D11VideoCapture',
+  );
+}
+
+const hasSingleInstanceLock = app.requestSingleInstanceLock({ execPath: process.execPath });
 const legacyDataRoot = path.join(app.getPath('appData'), Buffer.from('Z2VtaW5p', 'base64').toString());
 
 function prepareDataRoot() {
@@ -94,22 +117,8 @@ function parseSystemUsesLightTheme(output) {
   return m ? parseInt(m[1], 16) === 0 : null;
 }
 
-function readWindowsTaskbarDarkSync() {
-  if (process.platform !== 'win32') return Boolean(nativeTheme?.shouldUseDarkColors);
-  try {
-    const out = execFileSync(
-      'reg.exe',
-      ['query', 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize', '/v', 'SystemUsesLightTheme'],
-      { windowsHide: true, encoding: 'utf8', timeout: 800 },
-    );
-    const parsed = parseSystemUsesLightTheme(out);
-    if (typeof parsed === 'boolean') return parsed;
-  } catch {}
-  return Boolean(nativeTheme?.shouldUseDarkColors);
-}
-
 function isTaskbarDark() {
-  if (typeof taskbarDark !== 'boolean') taskbarDark = readWindowsTaskbarDarkSync();
+  if (typeof taskbarDark !== 'boolean') taskbarDark = Boolean(nativeTheme?.shouldUseDarkColors);
   return taskbarDark;
 }
 
@@ -447,7 +456,7 @@ if (!hasSingleInstanceLock) {
 
     const launchTargets = parseCommandLineTargets(process.argv);
     const firstWindow = controller.createWindow({ mode: 'normal', ensureInitialTab: false, deferShow: true });
-    setImmediate(() => ensureAppTray());
+    setImmediate(() => { ensureAppTray(); refreshTaskbarIconTheme(); });
     const openInitialTabs = (allowBlank = true) => {
       if (firstWindow.closed) return true;
       if (launchTargets.length) { launchTargets.forEach((t, i) => firstWindow.createTab(t, i === 0)); return true; }
@@ -464,11 +473,11 @@ if (!hasSingleInstanceLock) {
     controller.extensionsReady = Promise.all([proxyReady, controller.extensions.initialize().catch(() => { controller.extensions.records = []; })])
       .then(() => { if (!opened && !firstWindow.closed && !firstWindow.tabs.tabs.size) openInitialTabs(true); });
 
-    // Reveal window immediately as soon as shell UI finishes loading (hard 450ms cap; no network wait!)
+    // Reveal window immediately as soon as shell UI finishes loading (hard 180ms cap; no network wait!)
     if (!isHeadless) {
       Promise.race([
         firstWindow.shellReadyPromise || Promise.resolve(true),
-        new Promise((r) => { const t = setTimeout(r, 450); t.unref?.(); }),
+        new Promise((r) => { const t = setTimeout(r, 180); t.unref?.(); }),
       ]).then(() => {
         if (!firstWindow.closed && !firstWindow.hiddenToTray && !firstWindow.browserWindow.isDestroyed?.()) {
           firstWindow.browserWindow.show();

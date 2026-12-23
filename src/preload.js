@@ -90,6 +90,7 @@ const bridge = {
   openNewWindow: ({ incognito = false } = {}) => inv(incognito ? 'window:create-private' : 'window:create'),
   toggleFullscreen: () => inv('window:toggle-fullscreen'), defaultBrowser: (op) => inv('system:default-browser', op),
   showOverlay: (surfaceType, payload, bounds, options) => inv('overlay:show', { surfaceType, payload, bounds, ...(options ? { options } : {}) }),
+  warmOverlay: () => inv('overlay:warm'),
   overlayReady: () => inv('overlay:ready'), overlayPainted: (v) => snd('overlay:painted', v), contextMenu: (p) => inv('context-menu', p),
   overlayAction: (nonce, action, payload) => inv('overlay:action', { nonce, action, payload }), dismissOverlay: () => inv('overlay:dismiss'),
   minimize: () => snd('window:minimize'), maximize: () => snd('window:maximize'), closeWindow: () => snd('window:close'),
