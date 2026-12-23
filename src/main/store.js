@@ -324,7 +324,7 @@ function exportNetscapeBookmarks(nodes = []) {
 class Store {
   constructor({ filePath, fsModule = fs, pathModule = path, now = () => new Date(), idFactory = () => crypto.randomUUID() } = {}) {
     if (!filePath) throw new Error('Store requires a filePath');
-    Object.assign(this, { filePath, fs: fsModule, path: pathModule, now, idFactory, data: defaultSchema(now), dirty: false, saveTimer: null, lastFlushError: null, bookmarkRevision: 1, historyRevision: 1, settingsRevision: 1, downloadIndex: new Map(), historyIndex: new Map(), historyIndexDirty: true, _cachedBookmarkList: null, _cachedFavoriteList: null });
+    Object.assign(this, { filePath, fs: fsModule, path: pathModule, now, idFactory, data: defaultSchema(now), dirty: false, saveTimer: null, lastFlushError: null, bookmarkRevision: 1, historyRevision: 1, settingsRevision: 1, downloadIndex: new Map(), historyIndex: new Map(), historyIndexDirty: true, _cachedBookmarkList: null, _cachedFavoriteList: null, _writeChain: Promise.resolve(), _tmpSeq: 0, _writeGen: 0 });
   }
   rebuildDownloadIndex() { this.downloadIndex.clear(); for (const d of this.data.downloads) this.downloadIndex.set(d.id, d); }
   invalidateBookmarkList() { this.bookmarkRevision += 1; this._cachedBookmarkList = this._cachedFavoriteList = null; }
@@ -336,32 +336,74 @@ class Store {
     catch (err) { notice = `Recovered from corrupt data file: ${err.message}`; try { this.fs.renameSync(this.filePath, `${this.filePath}.corrupt-${Date.now()}`); } catch {} this.data = defaultSchema(this.now); }
     this._resetCaches(); this.dirty = false; return { data: this.data, notice };
   }
-  writeAtomicPath(p, text) { const dir = this.path.dirname(p); if (!this.fs.existsSync(dir)) this.fs.mkdirSync(dir, { recursive: true }); const tmp = `${p}.${process.pid}.${Date.now()}.tmp`; this.fs.writeFileSync(tmp, text, 'utf8'); this.fs.renameSync(tmp, p); }
+  writeAtomicPath(p, text) {
+    const dir = this.path.dirname(p);
+    if (!this.fs.existsSync(dir)) this.fs.mkdirSync(dir, { recursive: true });
+    const tmp = `${p}.${process.pid}.${Date.now()}.${++this._tmpSeq}.tmp`;
+    try {
+      this.fs.writeFileSync(tmp, text, 'utf8');
+      for (let attempt = 0; attempt < 4; attempt += 1) {
+        try { this.fs.renameSync(tmp, p); return; }
+        catch (err) {
+          if (attempt < 3 && (err?.code === 'EPERM' || err?.code === 'EBUSY' || err?.code === 'EACCES')) continue;
+          throw err;
+        }
+      }
+    } catch (err) {
+      try { if (this.fs.existsSync(tmp)) this.fs.unlinkSync(tmp); } catch {}
+      throw err;
+    }
+  }
   flush() {
-    if (this.saveTimer) { clearTimeout(this.saveTimer); this.saveTimer = null; }
+    if (this.saveTimer) { clearTimeout(this.saveTimer); this.saveTimer = null; this.saveDueAt = 0; }
     if (!this.dirty && this.fs.existsSync(this.filePath)) return true;
+    this._writeGen += 1;
     try { this.writeAtomicPath(this.filePath, JSON.stringify(this.data)); this.dirty = false; this.lastFlushError = null; return true; }
     catch (err) { this.lastFlushError = err; return false; }
   }
   async flushAsync() {
     if (this.saveTimer) { clearTimeout(this.saveTimer); this.saveTimer = null; this.saveDueAt = 0; }
-    if (!this.dirty && this.fs.existsSync(this.filePath)) return true;
-    const text = JSON.stringify(this.data);
-    this.dirty = false;
-    try {
-      const dir = this.path.dirname(this.filePath);
-      if (!this.fs.existsSync(dir)) this.fs.mkdirSync(dir, { recursive: true });
-      const tmp = `${this.filePath}.${process.pid}.${Date.now()}.tmp`;
-      if (this.fs.promises?.writeFile && this.fs.promises?.rename) {
-        await this.fs.promises.writeFile(tmp, text, 'utf8');
-        await this.fs.promises.rename(tmp, this.filePath);
-      } else {
-        this.fs.writeFileSync(tmp, text, 'utf8');
-        this.fs.renameSync(tmp, this.filePath);
+    if (!this.dirty && this.fs.existsSync(this.filePath)) return this._writeChain || true;
+    const run = async () => {
+      if (!this.dirty && this.fs.existsSync(this.filePath)) return true;
+      const gen = ++this._writeGen;
+      const text = JSON.stringify(this.data);
+      this.dirty = false;
+      const tmp = `${this.filePath}.${process.pid}.${Date.now()}.${++this._tmpSeq}.tmp`;
+      try {
+        const dir = this.path.dirname(this.filePath);
+        if (!this.fs.existsSync(dir)) this.fs.mkdirSync(dir, { recursive: true });
+        if (this.fs.promises?.writeFile && this.fs.promises?.rename) {
+          await this.fs.promises.writeFile(tmp, text, 'utf8');
+          for (let attempt = 0; attempt < 4; attempt += 1) {
+            if (gen !== this._writeGen) {
+              try { if (this.fs.existsSync(tmp)) this.fs.unlinkSync(tmp); } catch {}
+              return true;
+            }
+            try { await this.fs.promises.rename(tmp, this.filePath); break; }
+            catch (err) {
+              if (attempt < 3 && (err?.code === 'EPERM' || err?.code === 'EBUSY' || err?.code === 'EACCES')) {
+                await new Promise((r) => setTimeout(r, 25 * (attempt + 1)));
+                continue;
+              }
+              throw err;
+            }
+          }
+        } else {
+          if (gen === this._writeGen) this.writeAtomicPath(this.filePath, text);
+        }
+        this.lastFlushError = null;
+        return true;
+      } catch (err) {
+        try { if (this.fs.existsSync(tmp)) this.fs.unlinkSync(tmp); } catch {}
+        if (gen === this._writeGen) this.dirty = true;
+        this.lastFlushError = err;
+        return false;
       }
-      this.lastFlushError = null;
-      return true;
-    } catch (err) { this.dirty = true; this.lastFlushError = err; return false; }
+    };
+    const next = (this._writeChain || Promise.resolve()).then(run, run);
+    this._writeChain = next.catch(() => false);
+    return next;
   }
   scheduleSave(ms = 1500) {
     this.dirty = true;

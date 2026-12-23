@@ -12,6 +12,18 @@ const safe = (fn) => { try { return fn(); } catch { return undefined; } };
 const clampInt = (v, fb, min, max) => (Number.isFinite(Number(v)) ? Math.min(max, Math.max(min, Math.round(Number(v)))) : fb);
 const hasScheme = (v, prefix) => typeof v === 'string' && v.trim().toLowerCase().startsWith(prefix);
 const wantsPopupWindow = (f = {}) => ['width', 'height', 'x', 'y'].some((k) => Number.isFinite(f[k]) && f[k] > 0);
+const STANDARD_FRAME_TARGETS = new Set(['', '_blank', '_self', '_top', '_parent', '_new']);
+const OAUTH_POPUP_HOST = /(^|\.)(accounts\.google\.(?:com|[a-z]{2,3}(?:\.[a-z]{2})?)|login\.microsoftonline\.com|login\.live\.com|appleid\.apple\.com|id\.apple\.com|auth0\.com)$/i;
+const OAUTH_POPUP_PATH = /\/(?:o\/oauth2|oauth2?\/authorize|login\/oauth\/authorize)(?:\/|$)/i;
+function isOAuthOrNamedPopup(details = {}) {
+  const frameName = typeof details.frameName === 'string' ? details.frameName.trim().toLowerCase() : '';
+  if (frameName && !STANDARD_FRAME_TARGETS.has(frameName)) return true;
+  if (typeof details.url !== 'string' || !details.url) return false;
+  try {
+    const u = new URL(details.url);
+    return OAUTH_POPUP_HOST.test(u.hostname) || OAUTH_POPUP_PATH.test(u.pathname);
+  } catch { return false; }
+}
 const hasPostBody = (d = {}) => Boolean(d?.postBody && typeof d.postBody === 'object' && ((Array.isArray(d.postBody.data) && d.postBody.data.length > 0) || (typeof d.postBody.contentType === 'string' && d.postBody.contentType.trim())));
 const defaultCreateWindow = (options) => new (require('electron').BrowserWindow)(options);
 const addOwned = (map, k, v) => { let s = map.get(k); if (!s) map.set(k, (s = new Set())); s.add(v); };
@@ -63,33 +75,37 @@ class PopupManager {
 
   count() { return this.popups.size; }
 
-  handleWindowOpen({ webContents = null, details = {}, openTab = null } = {}) {
+  handleWindowOpen({ owner = null, webContents = null, details = {}, openTab = null } = {}) {
     const url = typeof details.url === 'string' ? details.url : '';
     const disposition = details.disposition || 'default';
     const currentUrl = safe(() => webContents?.getURL?.()) || '';
     if (url && isFileUrl(url) && !isFileUrl(currentUrl)) return { action: 'deny' };
     // Blank/blob popups need a live opener; data URLs trigger direct download.
-    if (hasScheme(url, 'about:') || hasScheme(url, 'blob:')) return this.allowPopup({ webContents, details });
+    if (hasScheme(url, 'about:') || hasScheme(url, 'blob:')) return this.allowPopup({ owner, webContents, details });
     if (hasScheme(url, 'data:')) { safe(() => webContents?.downloadURL?.(url)); return { action: 'deny' }; }
     if (!isHttpUrl(url)) return { action: 'deny' };
-    if (hasPostBody(details)) return this.allowPopup({ webContents, details });
+    if (hasPostBody(details)) return this.allowPopup({ owner, webContents, details });
     const openInTab = (activate) => {
       if (typeof openTab !== 'function') return;
       const ref = typeof details?.referrer?.url === 'string' && details.referrer.url ? details.referrer.url : '';
       safe(() => (ref ? openTab(url, activate, { httpReferrer: ref }) : openTab(url, activate)));
     };
     if (disposition === 'background-tab') { openInTab(false); return { action: 'deny' }; }
-    if (disposition === 'new-window' || wantsPopupWindow(parseWindowFeatures(details.features))) return this.allowPopup({ webContents, details });
+    if (disposition === 'new-window' || wantsPopupWindow(parseWindowFeatures(details.features)) || isOAuthOrNamedPopup(details)) return this.allowPopup({ owner, webContents, details });
     openInTab(true);
     return { action: 'deny' };
   }
 
-  allowPopup({ webContents = null, details = {} } = {}) {
+  allowPopup({ owner = null, webContents = null, details = {} } = {}) {
+    owner?.noteOwnedFocusHandoff?.(350);
     const chrome = buildPopupOptions(parseWindowFeatures(details.features), { iconPath: this.iconPath });
     const openerWcId = Number.isInteger(webContents?.id) ? webContents.id : null;
     return {
       action: 'allow',
-      createWindow: (electronOptions = {}) => this.spawnPopup(electronOptions, chrome, { webContents, openerWcId, initialUrl: details?.url || '' }).webContents,
+      createWindow: (electronOptions = {}) => {
+        owner?.noteOwnedFocusHandoff?.(350);
+        return this.spawnPopup(electronOptions, chrome, { webContents, openerWcId, initialUrl: details?.url || '' }).webContents;
+      },
     };
   }
 
@@ -201,6 +217,28 @@ class PopupManager {
       try { record.window?.close?.(); closed += 1; } catch { addOwned(this.byOpener, openerWcId, popupWcId); }
     }
     return closed;
+  }
+
+  hasFocusedPopupOwnedBy(owner) {
+    if (!owner || !this.popups.size) return false;
+    const ownerWcIds = new Set();
+    if (Number.isInteger(owner.stealthCoverView?.webContents?.id)) ownerWcIds.add(owner.stealthCoverView.webContents.id);
+    for (const tab of owner.tabs?.tabs?.values?.() || []) {
+      if (Number.isInteger(tab.view?.webContents?.id)) ownerWcIds.add(tab.view.webContents.id);
+    }
+    for (const record of this.popups.values()) {
+      const win = record?.window;
+      if (!win || win.isDestroyed?.() || !win.isFocused?.()) continue;
+      if (record.openerWcId === null || record.openerWcId === undefined) return true;
+      let curId = record.openerWcId;
+      const seen = new Set();
+      while (curId !== null && curId !== undefined && !seen.has(curId)) {
+        if (ownerWcIds.has(curId)) return true;
+        seen.add(curId);
+        curId = this.popups.get(curId)?.openerWcId ?? null;
+      }
+    }
+    return false;
   }
 
   closeAll() {

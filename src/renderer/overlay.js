@@ -82,13 +82,52 @@
         if (o) api.overlayAction?.(curNonce, o.action, o.payload || {});
       }));
     } else if (surfaceType === 'permission') {
-      const req = payload.request || payload, pid = req.id || payload.id;
-      ovRoot.innerHTML = `<div class="h-bubble" style="left:${Math.max(12, Math.round(bounds.x || 220))}px;top:${Math.max(40, Math.round(bounds.y || 44))}px;width:320px;display:block;"><div class="h-bubble-title">${esc(req.origin || 'Site')} wants permission</div><div class="h-bubble-sub" style="margin:6px 0 12px;">${esc(req.capability || req.permission || 'Access requested')}</div><div style="display:flex;gap:8px;justify-content:flex-end;"><button type="button" class="h-btn" data-perm="block">Block</button><button type="button" class="h-btn h-btn--primary" data-perm="allow">Allow</button></div></div>`;
-      ovRoot.querySelectorAll('[data-perm]').forEach((btn) => btn.addEventListener('click', (e) => {
+      const offer = payload.passwordOffer;
+      if (offer && offer.token) {
+        const ax = Math.max(12, Math.min(Math.max(12, vpW - 344), Math.round(Number(payload.anchor?.x) || (vpW - 344))));
+        const ay = Math.max(40, Math.round(Number(payload.anchor?.y) || 44));
+        ovRoot.innerHTML = `<div class="h-bubble" style="left:${ax}px;top:${ay}px;width:332px;display:block;"><div class="h-bubble-title">Save password?</div><div class="h-bubble-sub" style="margin:6px 0 12px;word-break:break-all;">${esc(offer.origin || '')}${offer.username ? ` · ${esc(offer.username)}` : ''}</div><div style="display:flex;gap:8px;justify-content:flex-end;"><button type="button" class="h-btn" data-pw-save="false">Never</button><button type="button" class="h-btn h-btn--primary" data-pw-save="true">Save</button></div></div>`;
+        ovRoot.querySelectorAll('[data-pw-save]').forEach((btn) => btn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          api.passwordDecision?.(offer.token, btn.dataset.pwSave === 'true');
+          api.dismissOverlay?.();
+        }));
+        return;
+      }
+      const req = payload.request || payload;
+      const pid = req.id || payload.id || payload.options?.[0]?.payload?.id || '';
+      const opts = Array.isArray(payload.options) && payload.options.length
+        ? payload.options
+        : [
+          { label: 'Block', payload: { id: pid, decision: 'block' } },
+          { label: 'Allow Once', payload: { id: pid, decision: 'allow-once' } },
+        ];
+      ovRoot.innerHTML = `<div class="h-bubble" style="left:${Math.max(12, Math.round(bounds.x || 220))}px;top:${Math.max(40, Math.round(bounds.y || 44))}px;width:340px;display:block;"><div class="h-bubble-title">${esc(payload.title || `${req.origin || 'Site'} wants permission`)}</div><div class="h-bubble-sub" style="margin:6px 0 12px;">${esc(payload.message || req.capability || req.permission || 'Access requested')}</div><div style="display:flex;gap:8px;justify-content:flex-end;flex-wrap:wrap;">${opts.map((o, i) => `<button type="button" class="h-btn ${o.payload?.decision === 'allow-once' || o.payload?.decision === 'allow-always' ? 'h-btn--primary' : ''}" data-perm-idx="${i}">${esc(o.label)}</button>`).join('')}</div></div>`;
+      ovRoot.querySelectorAll('[data-perm-idx]').forEach((btn) => btn.addEventListener('click', (e) => {
         e.stopPropagation();
-        api.permissionResponse?.(pid, btn.dataset.perm);
+        const o = opts[Number(btn.dataset.permIdx)];
+        const decision = o?.payload?.decision || 'block';
+        api.permissionResponse?.(o?.payload?.id || pid, decision);
         api.dismissOverlay?.();
       }));
+    } else if (surfaceType === 'auth') {
+      const authId = payload.id || '';
+      ovRoot.innerHTML = `<div class="h-modal-backdrop" style="display:flex;"><form class="h-modal" id="ov-auth-form" role="dialog" aria-modal="true" style="max-width:400px;width:100%;"><div class="h-modal-head"><div class="h-modal-title">${esc(payload.title || 'Sign in')}</div></div><div class="h-modal-body" style="display:flex;flex-direction:column;gap:10px;"><p style="margin:0;color:var(--h-text-secondary);line-height:1.45;word-break:break-all;">${esc(payload.message || '')}</p><input id="ov-auth-user" class="h-input" type="text" placeholder="Username" autocomplete="username" autofocus /><input id="ov-auth-pass" class="h-input" type="password" placeholder="Password" autocomplete="current-password" /></div><div class="h-modal-foot"><button type="button" class="h-btn" id="ov-auth-cancel">Cancel</button><button type="submit" class="h-btn h-btn--primary">Sign in</button></div></form></div>`;
+      const form = ovRoot.querySelector('#ov-auth-form');
+      ovRoot.querySelector('#ov-auth-cancel')?.addEventListener('click', (e) => {
+        e.stopPropagation();
+        api.overlayAction?.(curNonce, 'auth-cancel', { id: authId });
+        api.dismissOverlay?.();
+      });
+      form?.addEventListener('submit', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        const username = ovRoot.querySelector('#ov-auth-user')?.value || '';
+        const password = ovRoot.querySelector('#ov-auth-pass')?.value || '';
+        api.overlayAction?.(curNonce, 'auth-submit', { id: authId, username, password });
+        api.dismissOverlay?.();
+      });
+      requestAnimationFrame(() => ovRoot.querySelector('#ov-auth-user')?.focus?.());
     }
   };
 

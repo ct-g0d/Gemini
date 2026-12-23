@@ -4,7 +4,8 @@ const crypto = require('node:crypto');
 const { clamp } = require('./util.js');
 
 const SAFE_INSET = 8;
-const SURFACE_TYPES = new Set(['menu', 'bubble', 'omnibox', 'html-mirror', 'listbox', 'sheet', 'toast', 'drag-preview', 'placement', 'app-actions', 'permission']);
+const SURFACE_TYPES = new Set(['menu', 'bubble', 'omnibox', 'html-mirror', 'listbox', 'sheet', 'toast', 'drag-preview', 'placement', 'app-actions', 'permission', 'auth']);
+const MODAL_SURFACES = new Set(['permission', 'sheet', 'auth']);
 const FALLBACK_MESSAGE = 'This overlay could not be displayed. Close it and try again.';
 const CONTEXT_NONCE_TTL_MS = 30_000;
 
@@ -60,7 +61,13 @@ class OverlayController {
     try { this.view.webContents?.setBackgroundThrottling?.(true); } catch {}
     this.view.webContents?.on?.('did-finish-load', () => this.handleReady());
     this.view.webContents?.on?.('did-fail-load', (...a) => this.handleLoadFailure(...a));
-    this.view.webContents?.on?.('render-process-gone', () => { this.loaded = false; this.loadRequested = false; this.loadOnce(); });
+    this.view.webContents?.on?.('render-process-gone', () => {
+      this.loaded = false;
+      this.loadRequested = false;
+      this.appliedViewBounds = null;
+      if (this.open) this.dismiss();
+      this.loadOnce();
+    });
     return this.view;
   }
   warmUp() { this.warmed = true; this.loadOnce(); return this.view; }
@@ -141,14 +148,20 @@ class OverlayController {
 
   show({ surfaceType = 'menu', payload = {}, bounds = null, invokingWebContents = null, focus = true } = {}) {
     if (this.idleTimer) { clearTimeout(this.idleTimer); this.idleTimer = null; }
+    const selected = SURFACE_TYPES.has(surfaceType) ? surfaceType : 'menu';
+    // Never let passive/hover overlays clobber an active permission, certificate, password, or auth prompt
+    if (this.open && MODAL_SURFACES.has(this.state?.surfaceType) && !MODAL_SURFACES.has(selected)) return null;
     const view = this.ensureView();
     if (!view || !this.container) return null;
-    const selected = SURFACE_TYPES.has(surfaceType) ? surfaceType : 'menu';
     this.loadOnce();
     const wasOpen = this.open;
-    const prevBoundsMode = this.state?.boundsMode || null;
+    const prevState = wasOpen ? this.state : null;
+    const prevBoundsMode = prevState?.boundsMode || null;
     const boundsMode = (selected === 'drag-preview' || selected === 'omnibox' || payload?.boundsMode === 'panel') ? 'panel' : 'viewport';
-    const reattach = !(wasOpen && this.state?.surfaceType === selected && prevBoundsMode === boundsMode);
+    const reattach = !(wasOpen && prevState?.surfaceType === selected && prevBoundsMode === boundsMode);
+    if (prevState && (MODAL_SURFACES.has(prevState.surfaceType) || prevState.surfaceType !== selected)) {
+      this.onDismiss(prevState);
+    }
     if (reattach) {
       view.setVisible?.(false);
       if (!wasOpen) { this.onVisibilityChange(true); this.container.addChildView(view); }
@@ -225,7 +238,8 @@ class OverlayController {
     return res && typeof res.then === 'function' ? res.then((v) => ({ ok: true, result: v })) : { ok: true, result: res };
   }
 
-  dismiss() {
+  dismiss(onlySurfaceType = null) {
+    if (onlySurfaceType && this.state?.surfaceType !== onlySurfaceType) return false;
     this.clearRevealTimer();
     this.pendingRevealVersion = 0;
     this.pendingRevealFocus = false;

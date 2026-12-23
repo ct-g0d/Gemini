@@ -108,8 +108,10 @@ class AtmosphereOverlay {
     this.lastPayload = { ...payload };
     if (!this.isActiveTheme()) {
       if (this.win && !this.win.isDestroyed?.()) {
-        this.pushPayload();
-        this.hide();
+        try { this.win.destroy?.(); } catch {}
+        this.win = null;
+        this.loaded = false;
+        this.lastBoundsKey = '';
       }
       return true;
     }

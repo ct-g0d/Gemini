@@ -44,6 +44,7 @@ function registerIpc({ ipcMain, appController, dialogModule = null, shellModule 
   const electron = (() => { try { return require('electron'); } catch { return {}; } })();
   const dialog = dialogModule || electron.dialog, shell = shellModule || electron.shell, clipboard = clipboardModule || electron.clipboard, store = appController.store;
   const ownerFor = (e) => { const o = appController.resolveSender(e.sender); if (!o || o.closed) throw new Error('Untrusted IPC sender'); return o; };
+  const withDialog = async (o, fn) => { o?.beginNativeDialog?.(); try { return await fn(); } finally { o?.endNativeDialog?.(); } };
   const emitAll = () => { for (const c of appController.windows?.values?.() || []) if (!c.closed) appController.emitState?.(c); };
   const h = (ch, fn) => ipcMain.handle(ch, async (e, p) => fn(ownerFor(e), p, e));
 
@@ -73,6 +74,7 @@ function registerIpc({ ipcMain, appController, dialogModule = null, shellModule 
   h('tabs:stop', (o) => o.tabs.stop());
   h('tabs:print', (o) => o.tabs.print());
   h('tabs:devtools', (o) => {
+    o.noteOwnedFocusHandoff?.(400);
     if (o.tabs.openDevTools()) return true;
     const wc = o.shellWebContents;
     if (!wc || wc.isDestroyed?.()) return false;
@@ -165,7 +167,7 @@ function registerIpc({ ipcMain, appController, dialogModule = null, shellModule 
   h('favorites:create-folder', (_o, p = {}) => { const r = store.createBookmarkFolder({ title: p?.title || 'New Folder', parentId: p?.parentId || 'root-other' }); emitAll(); return r; });
   h('favorites:reorder', (_o, p = {}) => { const r = store.reorderBookmark(p.id, p.patch || p); emitAll(); return r; });
   h('bookmarks:import', async (o) => {
-    const picked = await dialog?.showOpenDialog?.(o.browserWindow, { title: 'Import Bookmarks', properties: ['openFile'], filters: [{ name: 'HTML Bookmarks', extensions: ['html', 'htm'] }] });
+    const picked = await withDialog(o, () => dialog?.showOpenDialog?.(o.browserWindow, { title: 'Import Bookmarks', properties: ['openFile'], filters: [{ name: 'HTML Bookmarks', extensions: ['html', 'htm'] }] }));
     if (!picked || picked.canceled || !picked.filePaths?.[0]) return { imported: 0, canceled: true };
     const r = store.importBookmarks(fs.readFileSync(picked.filePaths[0], 'utf8'), { name: path.basename(picked.filePaths[0], path.extname(picked.filePaths[0])) }); emitAll(); return r;
   });
@@ -175,7 +177,7 @@ function registerIpc({ ipcMain, appController, dialogModule = null, shellModule 
     const r = store.importBookmarks(res.nodes, { name: `Imported from ${res.label}` }); emitAll(); return r;
   });
   h('bookmarks:export', async (o) => {
-    const picked = await dialog?.showSaveDialog?.(o.browserWindow, { title: 'Export Bookmarks', defaultPath: 'bookmarks.html', filters: [{ name: 'HTML', extensions: ['html'] }] });
+    const picked = await withDialog(o, () => dialog?.showSaveDialog?.(o.browserWindow, { title: 'Export Bookmarks', defaultPath: 'bookmarks.html', filters: [{ name: 'HTML', extensions: ['html'] }] }));
     if (!picked || picked.canceled || !picked.filePath) return { canceled: true };
     fs.writeFileSync(picked.filePath, store.exportBookmarks(), 'utf8'); return { exported: true, filePath: picked.filePath };
   });
@@ -300,7 +302,7 @@ function registerIpc({ ipcMain, appController, dialogModule = null, shellModule 
   h('ublock:toggle', () => { const v = store.setUblockEnabled(!store.data.ublockEnabled); emitAll(); return v; });
   h('ublock:purge', () => { store.data.ublockBlockedTotal = 0; store.scheduleSave(); emitAll(); return true; });
 
-  h('downloads:choose-folder', async (o) => { const p = await dialog?.showOpenDialog?.(o.browserWindow, { title: 'Choose Download Folder', properties: ['openDirectory'] }); if (!p || p.canceled || !p.filePaths?.[0]) return null; store.updateSetting('downloads', 'folder', p.filePaths[0]); emitAll(); return p.filePaths[0]; });
+  h('downloads:choose-folder', async (o) => { const p = await withDialog(o, () => dialog?.showOpenDialog?.(o.browserWindow, { title: 'Choose Download Folder', properties: ['openDirectory'] })); if (!p || p.canceled || !p.filePaths?.[0]) return null; store.updateSetting('downloads', 'folder', p.filePaths[0]); emitAll(); return p.filePaths[0]; });
   h('downloads:action', (o, p = {}) => o.downloads?.action?.(p.id, p.action, o.privateMode));
   h('downloads:retry', (o, id) => o.downloads?.retry?.(id, o.privateMode));
   h('downloads:show', (o, id) => o.downloads?.show?.(id, o.privateMode));
@@ -326,8 +328,8 @@ function registerIpc({ ipcMain, appController, dialogModule = null, shellModule 
   h('extensions:dev-mode', (_o, v) => { store.setDeveloperMode(Boolean(v)); emitAll(); return Boolean(v); });
   ipcMain.handle('extensions:bridge', (e, p = {}) => appController.extensions?.bridge?.(e, p.method, p.args));
 
-  h('files:open', async (o, k) => { const p = await dialog?.showOpenDialog?.(o.browserWindow, { title: 'Open File', properties: [k === 'directory' ? 'openDirectory' : 'openFile'] }); return (!p || p.canceled || !p.filePaths?.[0]) ? false : o.navigate(pathToFileURL(p.filePaths[0]).href); });
-  h('files:save-page', async (o) => { const wc = o.tabs.getActive()?.view?.webContents; if (!wc) return false; const p = await dialog?.showSaveDialog?.(o.browserWindow, { title: 'Save Page', defaultPath: 'page.html', filters: [{ name: 'Webpage', extensions: ['html'] }] }); if (!p || p.canceled || !p.filePath) return false; await wc.savePage(p.filePath, 'HTMLComplete'); return true; });
+  h('files:open', async (o, k) => { const p = await withDialog(o, () => dialog?.showOpenDialog?.(o.browserWindow, { title: 'Open File', properties: [k === 'directory' ? 'openDirectory' : 'openFile'] })); return (!p || p.canceled || !p.filePaths?.[0]) ? false : o.navigate(pathToFileURL(p.filePaths[0]).href); });
+  h('files:save-page', async (o) => { const wc = o.tabs.getActive()?.view?.webContents; if (!wc) return false; const p = await withDialog(o, () => dialog?.showSaveDialog?.(o.browserWindow, { title: 'Save Page', defaultPath: 'page.html', filters: [{ name: 'Webpage', extensions: ['html'] }] })); if (!p || p.canceled || !p.filePath) return false; await wc.savePage(p.filePath, 'HTMLComplete'); return true; });
 
   h('permissions:list', (o) => o.permissionManager?.list?.() || store.listPermissions());
   h('permissions:respond', (o, p = {}) => o.permissionManager?.respond?.(p.id, p.decision, o.id));
@@ -343,7 +345,7 @@ function registerIpc({ ipcMain, appController, dialogModule = null, shellModule 
   h('overlay:show', (o, p = {}) => o.overlay?.show?.({ surfaceType: p.surfaceType, payload: p.payload, bounds: p.bounds, focus: p.options?.focus !== false }));
   h('overlay:warm', (o) => { o.overlay?.warmUp?.(); return true; });
   h('overlay:action', (o, p = {}) => o.overlay?.handleAction?.(p));
-  h('overlay:dismiss', (o) => o.overlay?.dismiss?.() || false);
+  h('overlay:dismiss', (o, onlySurfaceType) => o.overlay?.dismiss?.(typeof onlySurfaceType === 'string' ? onlySurfaceType : null) || false);
   h('overlay:ready', (o) => o.overlay?.handleReady?.() || true);
   ipcMain.on('overlay:painted', (e, v) => { try { ownerFor(e).overlay?.handlePainted?.(v); } catch {} });
   h('context-menu', (o, p = {}) => o.overlay?.show?.({ surfaceType: 'menu', payload: { contextMenu: true, ...p }, bounds: p.anchor }));

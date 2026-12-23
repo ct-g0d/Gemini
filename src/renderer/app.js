@@ -428,7 +428,7 @@ return live; }
 let lastOverlayPayloadKey = '';
 function dismissOverlayMirror() {
 overlaySyncRaf = 0; lastOverlayPayloadKey = ''; if (!overlayMirrorActive) return;
-overlayMirrorActive = false; api.dismissOverlay?.(); }
+overlayMirrorActive = false; api.dismissOverlay?.('html-mirror'); }
 function computeFloatingSidebarTargetRect() {
 const vSidebar = $('vertical-sidebar'); const mainEl = $('main-area'); const mainRect = mainEl ? mainEl.getBoundingClientRect() : { top: 34, bottom: window.innerHeight };
 const sideW = Math.max(160, Math.min(400, Math.round(customVtabWidth || (vSidebar && vSidebar.offsetWidth) || 200)));

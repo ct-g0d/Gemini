@@ -92,7 +92,7 @@ const bridge = {
   showOverlay: (surfaceType, payload, bounds, options) => inv('overlay:show', { surfaceType, payload, bounds, ...(options ? { options } : {}) }),
   warmOverlay: () => inv('overlay:warm'),
   overlayReady: () => inv('overlay:ready'), overlayPainted: (v) => snd('overlay:painted', v), contextMenu: (p) => inv('context-menu', p),
-  overlayAction: (nonce, action, payload) => inv('overlay:action', { nonce, action, payload }), dismissOverlay: () => inv('overlay:dismiss'),
+  overlayAction: (nonce, action, payload) => inv('overlay:action', { nonce, action, payload }), dismissOverlay: (onlySurfaceType) => inv('overlay:dismiss', onlySurfaceType),
   minimize: () => snd('window:minimize'), maximize: () => snd('window:maximize'), closeWindow: () => snd('window:close'),
 
   onState: (cb) => on('app:state', cb), onSettingsChanged: (cb) => on('settings:changed', cb), onPermissionsChanged: (cb) => on('permissions:changed', cb),
