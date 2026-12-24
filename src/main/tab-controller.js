@@ -760,22 +760,25 @@ class TabController {
     const lazy = Boolean(options.lazy === true && !activate && !localPage && url);
     const tab = {
       id, url, title: options.title || displayTitleForUrl(url || route?.url || ''), favicon: options.favicon || '',
-      pinned: Boolean(options.pinned), muted: Boolean(options.muted), audible: false, mediaPlaying: false,
+      pinned: Boolean(options.pinned), pinnedUrl: options.pinned ? (typeof options.pinnedUrl === 'string' && options.pinnedUrl ? options.pinnedUrl : (route?.url || url || '')) : '',
+      muted: Boolean(options.muted), audible: false, mediaPlaying: false,
       _mainFrameLoading: !localPage && !lazy && Boolean(url),
       loading: !localPage && !lazy && Boolean(url), loadProgress: !localPage && !lazy && Boolean(url) ? 0.12 : 0, crashed: false, failed: false,
       unresponsive: false, unresponsiveSince: null, loadError: null, canGoBack: false, canGoForward: false,
-      zoomFactor: Number(options.zoomFactor) || 1, groupId: options.groupId || null, containerId: options.containerId || null,
+      zoomFactor: Number(options.zoomFactor) || 1, groupId: options.pinned ? null : (options.groupId || null), containerId: options.containerId || null,
       localPage, localSection, localUrl: route?.url || '', view: null, viewAttached: false,
       viewState: lazy ? 'deferred' : 'parked', lastViewBounds: null, backgroundThrottling: null,
       lastActiveAt: nowIso(this.now), destroyed: false, sleepInFlight: false, sleepBlocked: false, sleepSnapshot: null, eventBindings: null,
     };
     const entries = [...this.tabs.entries()];
-    let insertAt = entries.length;
+    const pinnedCount = entries.reduce((n, [, t]) => n + (t.pinned ? 1 : 0), 0);
+    let insertAt = tab.pinned ? pinnedCount : entries.length;
     if (Number.isSafeInteger(options.index) && options.index >= 0 && options.index <= entries.length) insertAt = options.index;
-    else if (this.newTabNextToActive && this._activeTabId && !options.appendEnd) {
+    else if (!tab.pinned && this.newTabNextToActive && this._activeTabId && !options.appendEnd) {
       const i = entries.findIndex(([tid]) => tid === this._activeTabId);
       if (i >= 0) insertAt = i + 1;
     }
+    insertAt = tab.pinned ? Math.min(insertAt, pinnedCount) : Math.max(insertAt, pinnedCount);
     entries.splice(insertAt, 0, [id, tab]);
     this.tabs = new Map(entries);
     if (!localPage && !lazy && url) {
@@ -858,17 +861,33 @@ class TabController {
   }
   reorderTab(sourceId, targetId, position = 'before') {
     if (!this.tabs.has(sourceId) || !this.tabs.has(targetId) || sourceId === targetId) return false;
+    const srcTab = this.tabs.get(sourceId), tgtTab = this.tabs.get(targetId);
+    if (Boolean(srcTab?.pinned) !== Boolean(tgtTab?.pinned)) return false;
     const entries = [...this.tabs.entries()];
     const [src] = entries.splice(entries.findIndex(([id]) => id === sourceId), 1);
     const tgt = entries.findIndex(([id]) => id === targetId) + (position === 'after' ? 1 : 0);
-    entries.splice(tgt, 0, src); this.tabs = new Map(entries); this.notify(); return true;
+    entries.splice(tgt, 0, src);
+    this.tabs = new Map(entries.sort(([, a], [, b]) => Number(b.pinned) - Number(a.pinned)));
+    this.notify(); this.onTabStateSaved(srcTab, null); return true;
   }
   pinTab(id, value) {
     const tab = this.tabs.get(id); if (!tab) return false;
-    tab.pinned = value === undefined ? !tab.pinned : Boolean(value);
-    if (tab.pinned) tab.groupId = null;
+    const nextPinned = value === undefined ? !tab.pinned : Boolean(value);
+    if (nextPinned === tab.pinned) return true;
+    tab.pinned = nextPinned;
+    if (tab.pinned) {
+      tab.groupId = null;
+      if (!tab.pinnedUrl) tab.pinnedUrl = tab.localUrl || tab.url || '';
+      if (this.splitView && (this.splitView.leftTabId === id || this.splitView.rightTabId === id)) {
+        this.splitView = null;
+        this.secondaryViewport = null;
+        this.syncVisibleViews();
+      }
+    } else {
+      tab.pinnedUrl = '';
+    }
     this.tabs = new Map([...this.tabs.entries()].sort(([, a], [, b]) => Number(b.pinned) - Number(a.pinned)));
-    this.notify(); return true;
+    this.notify(); this.onTabStateSaved(tab, null); return true;
   }
   muteTab(id, value) {
     const tab = this.tabs.get(id); if (!tab) return false;
@@ -988,7 +1007,8 @@ class TabController {
     const isSleeping = t.viewState === 'sleeping' || t.viewState === 'deferred' || (!t.localPage && !t.view && t.id !== this._activeTabId);
     return {
       id: t.id, url: t.localUrl || t.url || '', title: t.title || 'New Tab', favicon: t.favicon || '',
-      pinned: t.pinned, muted: t.muted, audible: t.audible, loading: t.loading, loadProgress: t.loadProgress,
+      pinned: t.pinned, pinnedUrl: t.pinned ? (t.pinnedUrl || t.localUrl || t.url || '') : '',
+      muted: t.muted, audible: t.audible, loading: t.loading, loadProgress: t.loadProgress,
       sleeping: isSleeping, hibernated: isSleeping, crashed: t.crashed,
       unresponsive: Boolean(t.unresponsive), failed: t.failed, loadError: t.loadError, canGoBack: t.canGoBack,
       canGoForward: t.canGoForward, zoomFactor: t.zoomFactor || 1, zoom: Math.round((t.zoomFactor || 1) * 100),
@@ -1042,7 +1062,7 @@ class TabController {
   getRestoreSnapshot() {
     return {
       activeTabId: this._activeTabId,
-      tabs: [...this.tabs.values()].filter((t) => !t.destroyed).map((t) => ({ id: t.id, url: t.localUrl || t.url || '', title: t.title || '', favicon: t.favicon || '', pinned: t.pinned, groupId: t.groupId, localPage: t.localPage, localSection: t.localSection })),
+      tabs: [...this.tabs.values()].filter((t) => !t.destroyed).map((t) => ({ id: t.id, url: t.localUrl || t.url || '', title: t.title || '', favicon: t.favicon || '', pinned: t.pinned, pinnedUrl: t.pinned ? (t.pinnedUrl || t.localUrl || t.url || '') : '', groupId: t.groupId, localPage: t.localPage, localSection: t.localSection })),
       groups: [...this.groups.values()].map((g) => ({ ...g })),
     };
   }

@@ -206,7 +206,9 @@ function normalizeSessionRestore(raw, { now = () => new Date(), idFactory = () =
     for (const t of w.tabs.slice(0, 120)) {
       if (!t || typeof t !== 'object') continue;
       const u = typeof t.url === 'string' ? t.url.trim() : '';
-      tabs.push({ id: idVal(t.id, idFactory), url: !u || /^(?:https?|file|gemini|helium|chrome-extension):\/\//i.test(u) ? u : '', title: String(t.title || '').slice(0, 512), favicon: normalizeFaviconUrl(t.favicon), pinned: Boolean(t.pinned), groupId: typeof t.groupId === 'string' ? t.groupId : null, localPage: typeof t.localPage === 'string' ? t.localPage : null, localSection: typeof t.localSection === 'string' ? t.localSection : null });
+      const pu = typeof t.pinnedUrl === 'string' ? t.pinnedUrl.trim() : '';
+      const pinned = Boolean(t.pinned);
+      tabs.push({ id: idVal(t.id, idFactory), url: !u || /^(?:https?|file|gemini|helium|chrome-extension):\/\//i.test(u) ? u : '', title: String(t.title || '').slice(0, 512), favicon: normalizeFaviconUrl(t.favicon), pinned, pinnedUrl: pinned && pu && /^(?:https?|file|gemini|helium|chrome-extension):\/\//i.test(pu) ? pu : '', groupId: pinned ? null : (typeof t.groupId === 'string' ? t.groupId : null), localPage: typeof t.localPage === 'string' ? t.localPage : null, localSection: typeof t.localSection === 'string' ? t.localSection : null });
     }
     if (!tabs.length) continue;
     const groups = (Array.isArray(w.groups) ? w.groups : []).filter((g) => g?.id).map((g) => ({ id: String(g.id), title: String(g.title || '').slice(0, 128), color: String(g.color || '#3551d2'), collapsed: Boolean(g.collapsed) }));

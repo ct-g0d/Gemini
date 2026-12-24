@@ -198,7 +198,24 @@ class AppController {
       items.push({ label: 'Copy', action: 'copy-text', payload: { text: params.selectionText } }, { type: 'separator' });
     }
     items.push({ label: 'Back', action: 'back', enabled: Boolean(tab?.canGoBack) }, { label: 'Forward', action: 'forward', enabled: Boolean(tab?.canGoForward) }, { label: 'Reload', action: 'reload' }, { type: 'separator' }, { label: 'Save as…', action: 'save-page' }, { label: 'Print…', action: 'print' }, { type: 'separator' }, { label: 'Inspect', action: 'devtools' });
-    const vp = tab?.lastViewBounds || o.viewport || { x: 0, y: 0 }, anchor = { x: Math.round((params.x || 0) + vp.x), y: Math.round((params.y || 0) + vp.y), width: 1, height: 1 };
+    const liveBounds = (() => { try { const b = tab?.view?.getBounds?.(); return (b && b.width > 0 && b.height > 0) ? b : null; } catch { return null; } })();
+    const vp = liveBounds || tab?.lastViewBounds || o.viewport || { x: 0, y: 0 };
+    let ax = Math.round((params.x || 0) + vp.x);
+    let ay = Math.round((params.y || 0) + vp.y);
+    if (params.menuSourceType !== 'keyboard') {
+      try {
+        const cursor = this.screenModule?.getCursorScreenPoint?.();
+        const cb = o.browserWindow?.getContentBounds?.();
+        if (cursor && cb && cb.width > 0 && cb.height > 0) {
+          const rx = Math.round(cursor.x - cb.x);
+          const ry = Math.round(cursor.y - cb.y);
+          const inWin = rx >= 0 && ry >= 0 && rx <= cb.width && ry <= cb.height;
+          const inView = !vp.width || !vp.height || (rx >= vp.x - 24 && ry >= vp.y - 24 && rx <= vp.x + vp.width + 24 && ry <= vp.y + vp.height + 24);
+          if (inWin && inView) { ax = rx; ay = ry; }
+        }
+      } catch {}
+    }
+    const anchor = { x: ax, y: ay, width: 1, height: 1 };
     o.overlay?.show?.({ surfaceType: 'menu', payload: { contextMenu: true, items, anchor, settings: this.store.getSettingsRaw?.() }, bounds: anchor, invokingWebContents: wc });
   }
 

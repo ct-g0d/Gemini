@@ -50,14 +50,15 @@
       const items = Array.isArray(payload.items) ? payload.items : [];
       const ax = Math.round(Number.isFinite(Number(payload.anchor?.x)) ? Number(payload.anchor.x) : (bounds.x || 12));
       const ay = Math.round(Number.isFinite(Number(payload.anchor?.y)) ? Number(payload.anchor.y) : (bounds.y || 12));
-      ovRoot.innerHTML = `<div class="h-menu h-menu--compact" style="left:0px;top:0px;visibility:hidden;display:block;">${items.map((it, i) => it.type === 'separator'
+      const maxMenuH = Math.max(120, vpH - 16);
+      ovRoot.innerHTML = `<div class="h-menu h-menu--compact" style="left:0px;top:0px;max-height:${maxMenuH}px;visibility:hidden;display:block;">${items.map((it, i) => it.type === 'separator'
         ? '<div class="h-menu-sep"></div>'
         : `<button type="button" class="h-menu-item" data-ov-idx="${i}" ${it.enabled === false ? 'disabled' : ''}><span class="h-menu-text">${esc(it.label)}</span></button>`
       ).join('')}</div>`;
       const menuEl = ovRoot.firstElementChild;
       if (menuEl) {
         const mw = menuEl.offsetWidth || 220;
-        const mh = menuEl.offsetHeight || Math.max(120, items.length * 32);
+        const mh = Math.min(maxMenuH, Math.max(menuEl.offsetHeight || 0, (menuEl.scrollHeight || 0) + 2)) || Math.max(120, items.length * 32);
         let x = ax + mw <= vpW - 8 ? ax : ax - mw;
         let y = ay + mh <= vpH - 8 ? ay : ay - mh;
         x = Math.max(8, Math.min(Math.max(8, vpW - mw - 8), x));
@@ -202,9 +203,16 @@
       ...(extra || {}),
     });
   };
+  const isOutsideInteractiveSurface = (target) => !target?.closest?.('.h-menu, .h-bubble, .h-modal, .h-omnibox-popup, .h-find-bar, .h-vertical-sidebar, .h-top-container');
   ovRoot.addEventListener('mousedown', (e) => {
     const t = e.target?.closest?.('[data-ov-id]');
-    if (!t) return;
+    if (!t) {
+      if (curBoundsMode !== 'panel' && (e.button === 0 || e.button === 2) && isOutsideInteractiveSurface(e.target)) {
+        e.preventDefault();
+        api.dismissOverlay?.();
+      }
+      return;
+    }
     if (t.classList.contains('h-omni-row')) { e.preventDefault(); relay('mousedown', e); return; }
     if (e.button === 0 && (t.classList.contains('h-vtab') || t.classList.contains('h-tab')) && !e.target?.closest?.('button')) {
       e.preventDefault();
@@ -218,14 +226,16 @@
       relay('click', e);
       return;
     }
-    if (curBoundsMode !== 'panel' && !e.target?.closest?.('.h-menu, .h-bubble, .h-modal, .h-omnibox-popup, .h-find-bar, .h-vertical-sidebar, .h-top-container')) api.dismissOverlay?.();
+    if (curBoundsMode !== 'panel' && isOutsideInteractiveSurface(e.target)) api.dismissOverlay?.();
   });
   ovRoot.addEventListener('auxclick', (e) => {
     if (e.button !== 1) return;
     if (e.target?.closest?.('[data-ov-id]')) { e.preventDefault(); relay('auxclick', e); }
   });
   ovRoot.addEventListener('contextmenu', (e) => {
-    if (e.target?.closest?.('[data-ov-id]')) { e.preventDefault(); relay('contextmenu', e); }
+    if (e.target?.closest?.('[data-ov-id]')) { e.preventDefault(); relay('contextmenu', e); return; }
+    e.preventDefault();
+    if (curBoundsMode !== 'panel' && isOutsideInteractiveSurface(e.target)) api.dismissOverlay?.();
   });
   ovRoot.addEventListener('input', (e) => relay('input', e));
   ovRoot.addEventListener('change', (e) => relay('change', e));

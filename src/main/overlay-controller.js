@@ -83,6 +83,11 @@ class OverlayController {
     if (!this.open || !this.view) return false;
     this.ensureOnTop();
     this.view.setVisible?.(true);
+    if (this.state) {
+      const b = this.viewBounds(this.state.viewport || this.getViewport?.() || {});
+      try { this.view.setBounds?.(b); this.appliedViewBounds = { ...b }; } catch {}
+      try { this.view.webContents?.invalidate?.(); } catch {}
+    }
     if (shouldFocus && this.state?.focus !== false) this.view.webContents?.focus?.();
     return true;
   }
@@ -149,8 +154,9 @@ class OverlayController {
   show({ surfaceType = 'menu', payload = {}, bounds = null, invokingWebContents = null, focus = true } = {}) {
     if (this.idleTimer) { clearTimeout(this.idleTimer); this.idleTimer = null; }
     const selected = SURFACE_TYPES.has(surfaceType) ? surfaceType : 'menu';
-    // Never let passive/hover overlays clobber an active permission, certificate, password, or auth prompt
+    // Never let passive/hover overlays clobber an active permission, certificate, password, auth prompt, or context menu
     if (this.open && MODAL_SURFACES.has(this.state?.surfaceType) && !MODAL_SURFACES.has(selected)) return null;
+    if (this.open && this.state?.surfaceType === 'menu' && selected === 'html-mirror' && focus === false && payload?.boundsMode === 'panel') return null;
     const view = this.ensureView();
     if (!view || !this.container) return null;
     this.loadOnce();
