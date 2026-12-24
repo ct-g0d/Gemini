@@ -758,3 +758,4 @@ html.has-remote-view:not(.overlay-document) .h-toast,
 html.has-remote-view:not(.overlay-document) .h-modal-backdrop,
 html.has-remote-view.is-vtab-floating.is-vertical-hover-expanded:not(.overlay-document) .h-vertical-sidebar,
 html.has-remote-view[data-zen="true"].is-zen-top-open:not(.overlay-document) .h-top-container { opacity: 0 !important; pointer-events: none !important; }
+html.has-remote-view:not(.overlay-document) .h-tab-hover-card.is-shell-shadow-bridge { opacity: 1 !important; pointer-events: none !important; }

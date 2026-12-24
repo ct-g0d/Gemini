@@ -125,6 +125,13 @@ function runUnitTests() {
   const blocked = oc.show({ surfaceType: 'html-mirror', payload: { html: '<div class="h-toast">hi</div>', boundsMode: 'panel' }, bounds: { x: 500, y: 740, width: 200, height: 50 }, focus: false });
   assert.equal(blocked, null, 'passive panel html-mirror must not clobber open context menu');
   assert.equal(oc.state.surfaceType, 'menu');
+  oc.dismiss();
+  // In-place html-mirror refreshes keep the same nonce so in-flight clicks/mouseleave aren't dropped
+  const m1 = oc.show({ surfaceType: 'html-mirror', payload: { html: '<div>a</div>', boundsMode: 'panel' }, bounds: { x: 0, y: 0, width: 260, height: 700 }, focus: false });
+  const m2 = oc.show({ surfaceType: 'html-mirror', payload: { html: '<div>b</div>', boundsMode: 'panel' }, bounds: { x: 0, y: 0, width: 260, height: 700 }, focus: false });
+  assert.equal(m2.nonce, m1.nonce, 'in-place html-mirror refresh keeps active nonce');
+  const m3 = oc.show({ surfaceType: 'html-mirror', payload: { html: '<div>c</div>', boundsMode: 'viewport' }, bounds: null, focus: true });
+  assert.notEqual(m3.nonce, m1.nonce, 'boundsMode change rotates nonce');
   oc.destroy();
 
   // 3. AppController.showContextMenu uses window-relative cursor when pointer is inside window + target view
@@ -295,23 +302,79 @@ app.whenReady().then(async () => {
     for (let i = 0; i < 30 && winCtrl.overlay.open; i++) await new Promise((r) => setTimeout(r, 25));
     assert.equal(winCtrl.overlay.open, false, 'right-clicking backdrop dismisses open context menu');
 
-    // TEST 4: Pinned tab hover preview sits beside sidebar, not below over unpinned tabs
+    // TEST 4: Pinned tab hover preview sits beside sidebar and panel bounds give full clearance for box-shadow
     await winCtrl.browserWindow.webContents.executeJavaScript(\`
+      document.documentElement.dataset.theme = 'dark';
+      document.getElementById('status-toast').hidden = true;
+      document.documentElement.classList.remove('is-zen-top-open');
+      window.dispatchEvent(new MouseEvent('mousemove', { clientX: 100, clientY: 120 }));
       const pinEl = document.querySelector('#vertical-pinned .h-tab');
       const card = document.getElementById('tab-hover-card');
-      card.innerHTML = '<div style="height:80px">hover</div>';
+      card.innerHTML = '<div style="height:180px">hover</div>';
       card.hidden = false;
       pinEl.dispatchEvent(new MouseEvent('mouseenter', { bubbles: false }));
     \`);
-    await new Promise((r) => setTimeout(r, 200));
+    for (let i = 0; i < 40; i++) {
+      const html = winCtrl.overlay.state?.payload?.html || '';
+      if (winCtrl.overlay.open && winCtrl.overlay.state?.boundsMode === 'panel' && html.includes('tab-hover-card') && !html.includes('top-container')) break;
+      await new Promise((r) => setTimeout(r, 25));
+    }
+    await new Promise((r) => setTimeout(r, 150));
     const hoverCheck = await winCtrl.browserWindow.webContents.executeJavaScript(\`(() => {
       const sb = document.getElementById('vertical-sidebar').getBoundingClientRect();
-      const card = document.getElementById('tab-hover-card').getBoundingClientRect();
-      return { sbRight: Math.round(sb.right), cardLeft: Math.round(card.left) };
+      const cardEl = document.getElementById('tab-hover-card');
+      const card = cardEl.getBoundingClientRect();
+      return {
+        sbRight: Math.round(sb.right),
+        cardLeft: Math.round(card.left),
+        cardTop: Math.round(card.top),
+        cardRight: Math.round(card.right),
+        cardBottom: Math.round(card.bottom),
+        winW: window.innerWidth,
+        winH: window.innerHeight,
+        shellBridge: cardEl.classList.contains('is-shell-shadow-bridge'),
+        shellClipPath: cardEl.style.clipPath || '',
+      };
     })()\`);
+    const panelBounds = winCtrl.overlay.state?.bounds || null;
     assert.ok(hoverCheck.cardLeft >= hoverCheck.sbRight, \`pinned tab hover card (\${hoverCheck.cardLeft}) sits beside sidebar (\${hoverCheck.sbRight})\`);
+    assert.ok(panelBounds && winCtrl.overlay.state?.boundsMode === 'panel', 'hover card mirrors into panel overlay');
+    assert.ok(panelBounds.x >= hoverCheck.sbRight, \`panel overlay x (\${panelBounds.x}) must not overlap sidebar (\${hoverCheck.sbRight})\`);
+    assert.equal(hoverCheck.shellBridge, true, 'clamped left edge activates shell shadow bridge over sidebar');
+    assert.match(hoverCheck.shellClipPath, /^polygon\\(/, 'shell shadow bridge clips strictly to sidebar side of overlay');
+    const ovCardCheck = await winCtrl.overlay.view.webContents.executeJavaScript(\`(() => {
+      const c = document.getElementById('tab-hover-card');
+      return { hasBridge: c?.classList.contains('is-shell-shadow-bridge'), clip: c?.style.clipPath || '' };
+    })()\`);
+    assert.equal(ovCardCheck.hasBridge, false, 'cloned overlay hover card must not inherit shell shadow bridge class');
+    assert.equal(ovCardCheck.clip, '', 'cloned overlay hover card must not inherit shell clip-path');
+    const rightClearance = (panelBounds.x + panelBounds.width) - hoverCheck.cardRight;
+    const bottomClearance = (panelBounds.y + panelBounds.height) - hoverCheck.cardBottom;
+    const topClearance = hoverCheck.cardTop - panelBounds.y;
+    assert.ok(rightClearance >= 48 || (panelBounds.x + panelBounds.width) >= hoverCheck.winW, \`hover card right shadow clearance (\${rightClearance}px) must prevent clipping\`);
+    assert.ok(bottomClearance >= 60 || (panelBounds.y + panelBounds.height) >= hoverCheck.winH, \`hover card bottom shadow clearance (\${bottomClearance}px) must prevent clipping\`);
+    assert.ok(topClearance >= Math.min(40, hoverCheck.cardTop), \`hover card top shadow clearance (\${topClearance}px) must prevent clipping\`);
 
-    fs.writeFileSync(${JSON.stringify(outPath)}, JSON.stringify({ ok: true, clicked, menuBox, hoverCheck }));
+    // Verify rendered dark-mode shadow actually fades to ~0 alpha before hitting right and bottom panel edges
+    const ovImg = await winCtrl.overlay.view.webContents.capturePage();
+    const ovSize = ovImg.getSize();
+    const ovBmp = ovImg.toBitmap(); // BGRA
+    let maxRightEdgeAlpha = 0;
+    let maxBottomEdgeAlpha = 0;
+    if (ovSize.width > 4 && ovSize.height > 4) {
+      for (let y = 0; y < ovSize.height; y++) {
+        const a = ovBmp[(y * ovSize.width + (ovSize.width - 1)) * 4 + 3];
+        if (a > maxRightEdgeAlpha) maxRightEdgeAlpha = a;
+      }
+      for (let x = 0; x < ovSize.width; x++) {
+        const a = ovBmp[((ovSize.height - 1) * ovSize.width + x) * 4 + 3];
+        if (a > maxBottomEdgeAlpha) maxBottomEdgeAlpha = a;
+      }
+    }
+    assert.ok(maxRightEdgeAlpha <= 2, \`right panel edge alpha (\${maxRightEdgeAlpha}) must be unclipped (<=2)\`);
+    assert.ok(maxBottomEdgeAlpha <= 2, \`bottom panel edge alpha (\${maxBottomEdgeAlpha}) must be unclipped (<=2)\`);
+
+    fs.writeFileSync(${JSON.stringify(outPath)}, JSON.stringify({ ok: true, clicked, menuBox, hoverCheck, panelBounds, maxRightEdgeAlpha, maxBottomEdgeAlpha }));
     controller.closeAll();
     app.exit(0);
   } catch (err) {
