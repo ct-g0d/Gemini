@@ -426,8 +426,11 @@ const live = hasLiveRemoteView();
 if (root.classList.contains('has-remote-view') !== live) root.classList.toggle('has-remote-view', live);
 return live; }
 let lastOverlayPayloadKey = ''; const ovMirrorNodes = new Map(); let suppressOverlayMirrorSync = false;
+function clearHoverShadowBridge() {
+const card = $('tab-hover-card'); if (!card) return;
+card.classList.remove('is-shell-shadow-bridge'); card.style.clipPath = ''; }
 function dismissOverlayMirror() {
-overlaySyncRaf = 0; lastOverlayPayloadKey = ''; ovMirrorNodes.clear(); if (!overlayMirrorActive) return;
+overlaySyncRaf = 0; lastOverlayPayloadKey = ''; ovMirrorNodes.clear(); clearHoverShadowBridge(); if (!overlayMirrorActive) return;
 overlayMirrorActive = false; api.dismissOverlay?.('html-mirror'); }
 function computeFloatingSidebarTargetRect() {
 const vSidebar = $('vertical-sidebar'); const mainEl = $('main-area'); const mainRect = mainEl ? mainEl.getBoundingClientRect() : { top: 34, bottom: window.innerHeight };
@@ -465,31 +468,53 @@ const sidebarRect = floatingSidebarOpen ? computeFloatingSidebarTargetRect() : n
 const zenTopRect = zenTopOpen ? computeZenTopTargetRect() : null;
 if (panelEligible) {
 let minX = window.innerWidth, minY = window.innerHeight, maxX = 0, maxY = 0;
-const pad = 24;
+const padX = 52; const padTop = 44; const padBottom = 64;
+const locRect = omniOpen && !zenTopOpen ? $('location-bar')?.getBoundingClientRect() : null;
 for (const el of targets) {
 if (el === vSidebar && sidebarRect) {
-const px = sidebarRect.rightSide ? Math.max(0, sidebarRect.left - 18) : 0;
-const pr = sidebarRect.rightSide ? window.innerWidth : Math.min(window.innerWidth, sidebarRect.right + 18);
-minX = Math.min(minX, px); minY = Math.min(minY, Math.max(0, sidebarRect.top - 10));
-maxX = Math.max(maxX, pr); maxY = Math.max(maxY, Math.min(window.innerHeight, sidebarRect.bottom + 14));
+const px = sidebarRect.rightSide ? Math.max(0, sidebarRect.left - 60) : 0;
+const pr = sidebarRect.rightSide ? window.innerWidth : Math.min(window.innerWidth, sidebarRect.right + 60);
+minX = Math.min(minX, px); minY = Math.min(minY, Math.max(0, sidebarRect.top - 48));
+maxX = Math.max(maxX, pr); maxY = Math.max(maxY, Math.min(window.innerHeight, sidebarRect.bottom + 76));
 } else if (el === topContainer && zenTopRect) {
 minX = Math.min(minX, 0); minY = Math.min(minY, 0);
-maxX = Math.max(maxX, window.innerWidth); maxY = Math.max(maxY, Math.min(window.innerHeight, zenTopRect.bottom + 16));
+maxX = Math.max(maxX, window.innerWidth); maxY = Math.max(maxY, Math.min(window.innerHeight, zenTopRect.bottom + 60));
 } else {
 const r = el.getBoundingClientRect();
-let bx = Math.max(0, Math.floor(r.left - pad)); let by = Math.max(0, Math.floor(r.top - pad));
-let br = Math.min(window.innerWidth, Math.ceil(r.right + pad)); let bb = Math.min(window.innerHeight, Math.ceil(r.bottom + pad));
+let bx = Math.max(0, Math.floor(r.left - padX)); let by = Math.max(0, Math.floor(r.top - padTop));
+let br = Math.min(window.innerWidth, Math.ceil(r.right + padX)); let bb = Math.min(window.innerHeight, Math.ceil(r.bottom + padBottom));
 if (el === hoverCard && hoverAnchorRect && !floatingSidebarOpen) {
 if (r.left >= hoverAnchorRect.right - 2) bx = Math.max(bx, Math.ceil(hoverAnchorRect.right) + 1); else if (r.right <= hoverAnchorRect.left + 2) br = Math.min(br, Math.floor(hoverAnchorRect.left) - 1);
 else if (r.top >= hoverAnchorRect.bottom - 2) by = Math.max(by, Math.ceil(hoverAnchorRect.bottom) + 1); }
+if (el === omni && locRect && r.top >= locRect.bottom - 2) by = Math.max(by, Math.ceil(locRect.bottom) + 1);
 minX = Math.min(minX, bx); minY = Math.min(minY, by); maxX = Math.max(maxX, br); maxY = Math.max(maxY, bb);
 } }
 bounds = { x: Math.max(0, minX), y: Math.max(0, minY), width: Math.max(1, maxX - Math.max(0, minX)), height: Math.max(1, maxY - Math.max(0, minY)) }; }
+let hoverShadowClip = '';
+if (panelEligible && bounds && hoverOpen && hoverCard && !floatingSidebarOpen) {
+const hr = hoverCard.getBoundingClientRect();
+const padX = 52; const padTop = 44;
+if (bounds.x > Math.max(0, Math.floor(hr.left - padX))) {
+const dx = Math.round(bounds.x - hr.left);
+hoverShadowClip = `polygon(-100px -100px, ${dx}px -100px, ${dx}px calc(100% + 100px), -100px calc(100% + 100px))`;
+} else if ((bounds.x + bounds.width) < Math.min(window.innerWidth, Math.ceil(hr.right + padX))) {
+const dx = Math.round((bounds.x + bounds.width) - hr.left);
+hoverShadowClip = `polygon(${dx}px -100px, calc(100% + 100px) -100px, calc(100% + 100px) calc(100% + 100px), ${dx}px calc(100% + 100px))`;
+} else if (bounds.y > Math.max(0, Math.floor(hr.top - padTop))) {
+const dy = Math.round(bounds.y - hr.top);
+hoverShadowClip = `polygon(-100px -100px, calc(100% + 100px) -100px, calc(100% + 100px) ${dy}px, -100px ${dy}px)`;
+}
+}
+if (hoverCard) {
+hoverCard.classList.toggle('is-shell-shadow-bridge', Boolean(hoverShadowClip));
+hoverCard.style.clipPath = hoverShadowClip;
+}
 let seq = 0; let html = ''; const nextMirrorNodes = new Map();
 const INTERACTIVE_SEL = 'button, a, input, select, textarea, label, [role="menuitem"], [role="option"], [role="radio"], [role="switch"], [role="tab"], [role="button"], .h-vtab, .h-tab, .h-vtab-group-header, [data-sub], [data-has-sub], [data-cmd], [data-wm-cmd], [data-route], [data-nav], [data-action], [data-tab-id], [data-dl-id], [data-ext-toggle], [data-color], [data-bm-id], [data-prof-switch], [data-perm], [data-site-perm], [data-group-id], [data-split], [data-container], [data-close], .h-omni-row, .h-menu-zoom-row';
 for (const el of targets) {
 const isPassive = el === hoverCard || el === toastEl;
 const clone = el.cloneNode(true); clone.removeAttribute('hidden');
+if (el === hoverCard) { clone.classList.remove('is-shell-shadow-bridge'); clone.style.clipPath = ''; }
 if (!isPassive) {
 const origInteractive = el.querySelectorAll(INTERACTIVE_SEL); const cloneInteractive = clone.querySelectorAll(INTERACTIVE_SEL);
 origInteractive.forEach((src, i) => {
@@ -621,7 +646,7 @@ function scheduleHideTabHoverCard(delayMs = 75) {
 clearTimeout(hoverCardTimer); clearTimeout(hoverHideTimer);
 hoverHideTimer = setTimeout(() => { hoverHideTimer = null; hideTabHoverCard(); }, delayMs); }
 function hideTabHoverCard() {
-clearTimeout(hoverCardTimer); clearTimeout(hoverHideTimer); hoverHideTimer = null; hoverCardTabId = null; hoverAnchorRect = null; hoverPreviewSeq += 1; const card = $('tab-hover-card');
+clearTimeout(hoverCardTimer); clearTimeout(hoverHideTimer); hoverHideTimer = null; hoverCardTabId = null; hoverAnchorRect = null; hoverPreviewSeq += 1; clearHoverShadowBridge(); const card = $('tab-hover-card');
 if (card && !card.hidden) { card.hidden = true; scheduleOverlayMirror(); } }
 function cancelSplitDropHover() { clearTimeout(splitDropTimer); splitDropTimer = null; splitDropPendingSide = null; updateSplitDropTargetsVisible(false); }
 function updateSplitDropTargetsVisible(visible, side = null) {

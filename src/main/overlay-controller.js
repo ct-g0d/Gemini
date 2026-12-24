@@ -173,7 +173,8 @@ class OverlayController {
       if (!wasOpen) { this.onVisibilityChange(true); this.container.addChildView(view); }
     }
     try { view.webContents?.setBackgroundThrottling?.(false); } catch {}
-    this.open = true; this.version += 1; this.nonce = crypto.randomUUID();
+    this.open = true; this.version += 1;
+    if (reattach || !this.nonce || selected !== 'html-mirror') this.nonce = crypto.randomUUID();
     this.ensureOnTop();
     this.contextMenu = payload?.contextMenu === true; this.contextNonceUsed = false;
     this.contextNonceExpiresAt = this.contextMenu ? Number(this.now?.() || Date.now()) + this.contextNonceTtlMs : 0;
