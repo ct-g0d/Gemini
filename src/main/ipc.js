@@ -26,17 +26,25 @@ const runtimeInfo = (ac) => ({ appName: 'ChatGPT', version: ac?.app?.getVersion?
 
 function restoreNormalSession(ac, win) {
   const s = ac?.store?.getSettingsRaw?.() || {};
-  if (s.startup?.mode === 'newtab' || (s.startup?.mode !== 'continue' && s.general?.continueWhereLeftOff === false)) return { restored: false, count: 0 };
   const snap = ac?.store?.getSessionRestore?.()?.windows?.[0];
   if (!snap?.tabs?.length) return { restored: false, count: 0 };
-  const tc = win.tabs, activeId = snap.tabs.some((t) => t.id === snap.activeTabId) ? snap.activeTabId : snap.tabs[0].id;
-  for (const t of snap.tabs) { try { tc.createTab(t.url, false, { id: t.id, title: t.title, favicon: t.favicon, pinned: t.pinned, groupId: t.groupId, localPage: t.localPage, localSection: t.localSection, lazy: t.id !== activeId, appendEnd: true }); } catch {} }
-  for (const g of snap.groups || []) {
-    const ids = snap.tabs.filter((t) => t.groupId === g.id && !t.pinned).map((t) => t.id).filter((id) => tc.has(id));
-    if (ids.length) tc.createGroup({ id: g.id, title: g.title, color: g.color, tabIds: ids });
-    if (g.collapsed) tc.setGroupCollapsed(g.id, true);
+  const restoreFull = !(s.startup?.mode === 'newtab' || (s.startup?.mode !== 'continue' && s.general?.continueWhereLeftOff === false));
+  const tabsToRestore = restoreFull
+    ? snap.tabs
+    : (s.behavior?.persistentPins !== false ? snap.tabs.filter((t) => t.pinned) : []);
+  if (!tabsToRestore.length) return { restored: false, count: 0 };
+  const tc = win.tabs, activeId = restoreFull && tabsToRestore.some((t) => t.id === snap.activeTabId) ? snap.activeTabId : tabsToRestore[0].id;
+  for (const t of tabsToRestore) { try { tc.createTab(t.url, false, { id: t.id, title: t.title, favicon: t.favicon, pinned: t.pinned, pinnedUrl: t.pinnedUrl, groupId: t.groupId, localPage: t.localPage, localSection: t.localSection, lazy: t.id !== activeId, appendEnd: true }); } catch {} }
+  if (restoreFull) {
+    for (const g of snap.groups || []) {
+      const ids = tabsToRestore.filter((t) => t.groupId === g.id && !t.pinned).map((t) => t.id).filter((id) => tc.has(id));
+      if (ids.length) tc.createGroup({ id: g.id, title: g.title, color: g.color, tabIds: ids });
+      if (g.collapsed) tc.setGroupCollapsed(g.id, true);
+    }
+    if (tc.has(activeId)) tc.activateTab(activeId); else if (tc.tabs.size) tc.activateTab([...tc.tabs.keys()][0]);
+  } else {
+    tc.createTab('', true);
   }
-  if (tc.has(activeId)) tc.activateTab(activeId); else if (tc.tabs.size) tc.activateTab([...tc.tabs.keys()][0]);
   return { restored: tc.tabs.size > 0, count: tc.tabs.size };
 }
 
@@ -204,6 +212,9 @@ function registerIpc({ ipcMain, appController, dialogModule = null, shellModule 
   h('settings:get', () => store.getSettings());
   h('settings:update', async (o, p = {}) => {
     store.updateSetting(p.section, p.key, p.value, { privateMode: o.privateMode });
+    if (p.section === 'appearance' && p.key === 'zenSidebarPinned' && p.value === true) {
+      store.updateSetting('appearance', 'verticalCollapsed', false, { privateMode: o.privateMode });
+    }
     if ((p.section === 'privacy' || p.section === 'system') && ['proxyMode', 'proxyRules', 'proxyBypass'].includes(p.key)) await appController.sessionManager?.applyProxy?.();
     const latest = store.getSettings();
     if (p.section === 'appearance' && p.key === 'theme') appController.syncNativeTheme?.(latest?.appearance?.theme);

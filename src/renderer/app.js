@@ -425,9 +425,9 @@ function syncRemoteViewClass() {
 const live = hasLiveRemoteView();
 if (root.classList.contains('has-remote-view') !== live) root.classList.toggle('has-remote-view', live);
 return live; }
-let lastOverlayPayloadKey = '';
+let lastOverlayPayloadKey = ''; const ovMirrorNodes = new Map(); let suppressOverlayMirrorSync = false;
 function dismissOverlayMirror() {
-overlaySyncRaf = 0; lastOverlayPayloadKey = ''; if (!overlayMirrorActive) return;
+overlaySyncRaf = 0; lastOverlayPayloadKey = ''; ovMirrorNodes.clear(); if (!overlayMirrorActive) return;
 overlayMirrorActive = false; api.dismissOverlay?.('html-mirror'); }
 function computeFloatingSidebarTargetRect() {
 const vSidebar = $('vertical-sidebar'); const mainEl = $('main-area'); const mainRect = mainEl ? mainEl.getBoundingClientRect() : { top: 34, bottom: window.innerHeight };
@@ -444,7 +444,7 @@ const topEl = $('top-container'); const h = Math.max(34, Math.round((topEl && to
 return { left: 10, top: 8, width: Math.max(200, Math.round(window.innerWidth - 20)), height: h, right: Math.max(210, Math.round(window.innerWidth - 10)), bottom: 8 + h };
 }
 function syncOverlayMirrorNow() {
-overlaySyncRaf = 0; if (api.isMock || typeof api.showOverlay !== 'function') return; const openMenus = [...ALL_POPUPS, 'modal-backdrop'].map((id) => $(id)).filter((el) => el && !el.hidden);
+overlaySyncRaf = 0; if (suppressOverlayMirrorSync || api.isMock || typeof api.showOverlay !== 'function') return; const openMenus = [...ALL_POPUPS, 'modal-backdrop'].map((id) => $(id)).filter((el) => el && !el.hidden);
 const omni = $('omnibox-popup'); const omniOpen = Boolean(omni && !omni.hidden); const findBar = $('find-bar'); const findOpen = Boolean(findBar && !findBar.hidden);
 const hoverCard = $('tab-hover-card'); const hoverOpen = Boolean(hoverCard && !hoverCard.hidden); const toastEl = $('status-toast'); const toastOpen = Boolean(toastEl && !toastEl.hidden);
 const vSidebar = $('vertical-sidebar');
@@ -485,13 +485,17 @@ else if (r.top >= hoverAnchorRect.bottom - 2) by = Math.max(by, Math.ceil(hoverA
 minX = Math.min(minX, bx); minY = Math.min(minY, by); maxX = Math.max(maxX, br); maxY = Math.max(maxY, bb);
 } }
 bounds = { x: Math.max(0, minX), y: Math.max(0, minY), width: Math.max(1, maxX - Math.max(0, minX)), height: Math.max(1, maxY - Math.max(0, minY)) }; }
-let seq = 0; let html = '';
+let seq = 0; let html = ''; const nextMirrorNodes = new Map();
 const INTERACTIVE_SEL = 'button, a, input, select, textarea, label, [role="menuitem"], [role="option"], [role="radio"], [role="switch"], [role="tab"], [role="button"], .h-vtab, .h-tab, .h-vtab-group-header, [data-sub], [data-has-sub], [data-cmd], [data-wm-cmd], [data-route], [data-nav], [data-action], [data-tab-id], [data-dl-id], [data-ext-toggle], [data-color], [data-bm-id], [data-prof-switch], [data-perm], [data-site-perm], [data-group-id], [data-split], [data-container], [data-close], .h-omni-row, .h-menu-zoom-row';
 for (const el of targets) {
 const isPassive = el === hoverCard || el === toastEl;
-if (!isPassive) el.querySelectorAll(INTERACTIVE_SEL).forEach((n) => { n.dataset.ovId = 'ov-' + (seq++); });
 const clone = el.cloneNode(true); clone.removeAttribute('hidden');
 if (!isPassive) {
+const origInteractive = el.querySelectorAll(INTERACTIVE_SEL); const cloneInteractive = clone.querySelectorAll(INTERACTIVE_SEL);
+origInteractive.forEach((src, i) => {
+const dst = cloneInteractive[i]; if (!dst) return;
+const ovId = 'ov-' + (seq++); dst.dataset.ovId = ovId; nextMirrorNodes.set(ovId, src);
+});
 const origInputs = el.querySelectorAll('input, select, textarea'); const cloneInputs = clone.querySelectorAll('input, select, textarea');
 origInputs.forEach((src, i) => {
 const dst = cloneInputs[i]; if (!dst) return;
@@ -536,12 +540,13 @@ const themeVars = {
 ...(customVtabWidth ? { '--h-vtab-w': `${customVtabWidth}px` } : {}),
 ...(root.style.getPropertyValue('--h-zen-side-top') ? { '--h-zen-side-top': root.style.getPropertyValue('--h-zen-side-top') } : {}),
 };
+ovMirrorNodes.clear(); for (const [k, v] of nextMirrorNodes) ovMirrorNodes.set(k, v);
 const payloadKey = `${boundsMode}|${bounds ? `${bounds.x},${bounds.y},${bounds.width},${bounds.height}` : ''}|${themeAttrs.theme}|${themeAttrs.accent}|${themeAttrs.atmosphere}|${themeAttrs.verticalSide}|${rootClasses.join(',')}|${themeVars['--h-primary'] || ''}|${themeVars['--h-vtab-w'] || ''}|${html}`;
 if (overlayMirrorActive && payloadKey === lastOverlayPayloadKey) return;
 lastOverlayPayloadKey = payloadKey; overlayMirrorActive = true;
 const shouldFocus = !panelEligible && !floatingSidebarOpen;
 api.showOverlay('html-mirror', { html, themeAttrs, themeVars, rootClasses, boundsMode }, bounds, { focus: shouldFocus }); }
-function scheduleOverlayMirror() { if (overlaySyncRaf) return; overlaySyncRaf = 1; queueMicrotask(syncOverlayMirrorNow); }
+function scheduleOverlayMirror() { if (suppressOverlayMirrorSync || overlaySyncRaf) return; overlaySyncRaf = 1; queueMicrotask(syncOverlayMirrorNow); }
 function reportElectronViewport(force = false) {
 if (api.isMock || typeof api.reportViewport !== 'function') return; if (document.body.classList.contains('stealth-cover')) return; const primaryEl = $('viewport') || $('contents-frame'); if (!primaryEl) return;
 const r = primaryEl.getBoundingClientRect(); if (r.width < 1 || r.height < 1) return;
@@ -560,10 +565,12 @@ if (!force && key === lastViewportKey) return; lastViewportKey = key; api.report
 let hoverCardTabId = null; let hoverPreviewSeq = 0;
 function formatMemoryKb(kb) { if (!Number.isFinite(kb) || kb <= 0) return ''; const mb = kb / 1024; if (mb >= 1024) return `${(mb / 1024).toFixed(2)} GB`; return `${Math.round(mb)} MB`; }
 function positionTabHoverCard(card, anchorEl) {
-const ar = anchorEl.getBoundingClientRect(); hoverAnchorRect = { left: ar.left, top: ar.top, right: ar.right, bottom: ar.bottom }; const cw = card.offsetWidth || 248;
-const ch = card.offsetHeight || 96; const isVert = anchorEl.classList.contains('h-vtab'); const rightSide = getAppearance().verticalSide === 'right'; let left; let top;
-if (isVert) {
-left = rightSide ? Math.max(8, ar.left - cw - 8) : Math.min(window.innerWidth - cw - 8, ar.right + 8); top = Math.max(8, Math.min(window.innerHeight - ch - 8, ar.top));
+const ar = anchorEl.getBoundingClientRect(); const inVertSidebar = anchorEl.classList.contains('h-vtab') || Boolean(anchorEl.closest('#vertical-sidebar'));
+const sbRect = inVertSidebar ? ($('vertical-sidebar')?.getBoundingClientRect() || ar) : ar;
+hoverAnchorRect = inVertSidebar ? { left: sbRect.left, top: ar.top, right: sbRect.right, bottom: ar.bottom } : { left: ar.left, top: ar.top, right: ar.right, bottom: ar.bottom };
+const cw = card.offsetWidth || 248; const ch = card.offsetHeight || 96; const rightSide = getAppearance().verticalSide === 'right'; let left; let top;
+if (inVertSidebar) {
+left = rightSide ? Math.max(8, sbRect.left - cw - 8) : Math.min(window.innerWidth - cw - 8, sbRect.right + 8); top = Math.max(8, Math.min(window.innerHeight - ch - 8, ar.top));
 } else { left = Math.max(8, Math.min(window.innerWidth - cw - 8, ar.left)); top = Math.min(window.innerHeight - ch - 8, ar.bottom + 8); }
 card.style.left = `${Math.round(left)}px`; card.style.top = `${Math.round(top)}px`; }
 function renderHoverCardContent(card, tab, preview = null) {
@@ -625,7 +632,8 @@ const canSplit = allow && appState && appState.tabs && appState.tabs.length > 1;
 endEl.classList.toggle('is-visible', Boolean(canSplit && (!side || side === 'end'))); }
 function scheduleSplitDropForEdge(side) {
 const allow = !appState?.settings?.behavior || appState.settings.behavior.splitViewDragAndDrop !== false;
-if (!allow || !dragTabId || !appState || appState.tabs.length < 2) { cancelSplitDropHover(); return; }
+const draggedTab = dragTabId ? (appState?.tabs || []).find((t) => t.id === dragTabId) : null;
+if (!allow || !dragTabId || draggedTab?.pinned || !appState || appState.tabs.length < 2) { cancelSplitDropHover(); return; }
 const cur = getActiveTab();
 if (!cur || dragTabId === cur.id) { cancelSplitDropHover(); return; }
 if (splitDropPendingSide === side) return; clearTimeout(splitDropTimer); splitDropPendingSide = side;
@@ -637,6 +645,7 @@ function clearTabDragIndicators() {
 document.querySelectorAll('.is-drag-over, .is-drag-over-before, .is-drag-over-after, .is-dragging')
 .forEach((n) => n.classList.remove('is-drag-over', 'is-drag-over-before', 'is-drag-over-after', 'is-dragging')); }
 function createTabNode(tab, isVertical) {
+const tabId = tab.id; const liveTab = () => (appState?.tabs || []).find((x) => x.id === tabId) || tab;
 const active = appState && tab.id === appState.activeTabId; const split = getSplitState(); const inSplit = Boolean(split && (split.leftTabId === tab.id || split.rightTabId === tab.id));
 const hib = isTabHibernated(tab); const group = tab.groupId && (appState.groups || []).find((g) => g.id === tab.groupId); const el = document.createElement('div');
 el.className = (isVertical ? 'h-vtab' : 'h-tab')
@@ -652,15 +661,16 @@ const fav = document.createElement('span'); fav.className = 'h-tab-favicon'; fav
 fav.dataset.favKey = `${tab.url || ''}|${tab.favicon || ''}`; el.appendChild(fav);
 if (tab.audible || tab.muted) {
 const audioBtn = document.createElement('button'); audioBtn.type = 'button'; audioBtn.className = 'h-tab-audio'; audioBtn.title = tab.muted ? 'Unmute tab' : 'Mute tab';
-audioBtn.innerHTML = vecSvg(tab.muted ? VEC.volumeOff : VEC.volumeUp); audioBtn.addEventListener('click', (e) => { e.stopPropagation(); api.muteTab(tab.id, !tab.muted); }); el.appendChild(audioBtn); }
+audioBtn.innerHTML = vecSvg(tab.muted ? VEC.volumeOff : VEC.volumeUp); audioBtn.addEventListener('click', (e) => { e.stopPropagation(); const cur = liveTab(); api.muteTab(cur.id, !cur.muted); }); el.appendChild(audioBtn); }
 const title = document.createElement('span'); title.className = 'h-tab-title'; title.textContent = tab.title || 'New Tab'; el.appendChild(title);
 const closeBtn = document.createElement('button'); closeBtn.type = 'button'; closeBtn.className = 'h-tab-close'; closeBtn.title = 'Close'; closeBtn.innerHTML = vecSvg(VEC.closeWeight500);
-closeBtn.addEventListener('click', (e) => { e.stopPropagation(); hideTabHoverCard(); api.closeTab(tab.id); }); el.appendChild(closeBtn);
+closeBtn.addEventListener('click', (e) => { e.stopPropagation(); hideTabHoverCard(); api.closeTab(tabId); }); el.appendChild(closeBtn);
 el.addEventListener('click', () => {
-hideTabHoverCard(); if (!isVertical || appState?.activeTabId !== tab.id) api.activateTab(tab.id); }); el.addEventListener('auxclick', (e) => { if (e.button === 1) { e.preventDefault(); hideTabHoverCard(); api.closeTab(tab.id); } });
-el.addEventListener('contextmenu', (e) => { e.preventDefault(); e.stopPropagation(); hideTabHoverCard(); openTabContextMenu(tab, e.clientX, e.clientY); });
+hideTabHoverCard(); if (!isVertical || appState?.activeTabId !== tabId) api.activateTab(tabId); }); el.addEventListener('auxclick', (e) => {
+if (e.button === 1) { e.preventDefault(); hideTabHoverCard(); const cur = liveTab(); if (cur.pinned && appState?.settings?.behavior?.persistentPins !== false) return; api.closeTab(tabId); } });
+el.addEventListener('contextmenu', (e) => { e.preventDefault(); e.stopPropagation(); hideTabHoverCard(); openTabContextMenu(liveTab(), e.clientX, e.clientY); });
 el.addEventListener('mouseenter', () => {
-if (tabDrag) return; clearTimeout(hoverCardTimer); clearTimeout(hoverHideTimer); hoverHideTimer = null; const tid = el.dataset.tabId || tab.id; const card = $('tab-hover-card');
+if (tabDrag) return; clearTimeout(hoverCardTimer); clearTimeout(hoverHideTimer); hoverHideTimer = null; const tid = el.dataset.tabId || tabId; const card = $('tab-hover-card');
 const alreadyVisible = Boolean(card && !card.hidden); if (alreadyVisible && hoverCardTabId === tid) return;
 if (alreadyVisible) {
 showTabHoverCard(tid, el);
@@ -668,18 +678,22 @@ showTabHoverCard(tid, el);
 }); el.addEventListener('mouseleave', () => scheduleHideTabHoverCard(75));
 if (!isVertical) {
 el.addEventListener('dragstart', (e) => {
-hideTabHoverCard(); dragTabId = tab.id; el.classList.add('is-dragging');
+hideTabHoverCard(); dragTabId = tabId; el.classList.add('is-dragging');
 if (e.dataTransfer) {
 e.dataTransfer.effectAllowed = 'move';
-try { e.dataTransfer.setData('text/plain', tab.id); } catch {} }
+try { e.dataTransfer.setData('text/plain', tabId); } catch {} }
 cancelSplitDropHover(); });
 el.addEventListener('dragover', (e) => {
-if (!dragTabId || dragTabId === tab.id) return; e.preventDefault(); if (e.dataTransfer) e.dataTransfer.dropEffect = 'move';
+if (!dragTabId || dragTabId === tabId) return;
+const srcTab = (appState?.tabs || []).find((x) => x.id === dragTabId); const cur = liveTab();
+if (Boolean(srcTab?.pinned) !== Boolean(cur.pinned)) return;
+e.preventDefault(); if (e.dataTransfer) e.dataTransfer.dropEffect = 'move';
 cancelSplitDropHover(); const rect = el.getBoundingClientRect(); const after = e.clientX > rect.left + rect.width / 2; el.classList.toggle('is-drag-over-before', !after);
 el.classList.toggle('is-drag-over-after', after); }); el.addEventListener('dragleave', () => { el.classList.remove('is-drag-over', 'is-drag-over-before', 'is-drag-over-after'); });
 el.addEventListener('drop', (e) => {
 e.preventDefault(); e.stopPropagation(); const pos = el.classList.contains('is-drag-over-after') ? 'after' : 'before'; const srcId = dragTabId; dragTabId = null; clearTabDragIndicators();
-cancelSplitDropHover(); if (srcId && srcId !== tab.id) api.reorderTab(srcId, tab.id, pos); });
+cancelSplitDropHover(); const srcTab = (appState?.tabs || []).find((x) => x.id === srcId); const cur = liveTab();
+if (srcId && srcId !== tabId && Boolean(srcTab?.pinned) === Boolean(cur.pinned)) api.reorderTab(srcId, tabId, pos); });
 el.addEventListener('dragend', () => { dragTabId = null; clearTabDragIndicators(); cancelSplitDropHover(); }); }
 return el; }
 let lastVerticalStructSig = ''; let lastLocationDisplayKey = ''; let atmoRectsDirty = true;
@@ -1333,9 +1347,15 @@ btn.addEventListener('mouseenter', () => {
 const hadSub = Boolean(subEl && !subEl.hidden); if (subEl) subEl.hidden = true; menuEl.querySelectorAll('.is-sub-open').forEach((n) => n.classList.remove('is-sub-open')); if (hadSub) scheduleOverlayMirror();
 }); btn.addEventListener('click', () => { if (!a.disabled) { closePopups(); a.fn(); } }); }
 menuEl.appendChild(btn); } }
+function positionPopupMenu(menu, x, y) {
+const vw = window.innerWidth || 1280; const vh = window.innerHeight || 800;
+const mw = menu.offsetWidth || 220; const mh = menu.offsetHeight || 160;
+const rawX = x + mw <= vw - 8 ? x : x - mw; const rawY = y + mh <= vh - 8 ? y : y - mh;
+menu.style.left = `${Math.max(8, Math.min(Math.max(8, vw - mw - 8), Math.round(rawX)))}px`;
+menu.style.top = `${Math.max(8, Math.min(Math.max(8, vh - mh - 8), Math.round(rawY)))}px`; }
 function openContextMenu(actions, x, y, opts = {}) {
 closePopups('tab-menu'); const menu = $('tab-menu'); const sub = $('tab-submenu'); zenSideContextOpen = Boolean(opts.fromSidebar); renderIconMenuItems(menu, sub, actions); menu.hidden = false;
-menu.style.left = `${Math.max(8, Math.min(window.innerWidth - menu.offsetWidth - 8, x))}px`; menu.style.top = `${Math.max(8, Math.min(window.innerHeight - menu.offsetHeight - 8, y))}px`;
+positionPopupMenu(menu, x, y);
 scheduleOverlayMirror(); }
 function openBookmarkContextMenu(bm, x, y) {
 if (!bm) return;
@@ -1479,7 +1499,7 @@ icon: 'closeOther', label: 'Close tabs below', fn: () => {
 if (typeof api.closeTabsToRight === 'function') { api.closeTabsToRight(tab.id); return; }
 closeTabsList(tabs.filter((t, i) => i > idx && !t.pinned).map((t) => t.id)); }, }] : []), { sep: true },
 { icon: 'history', label: 'Reopen closed tab', disabled: !hasClosedTabs, kbd: 'Ctrl+Shift+T', fn: () => api.restoreRecentlyClosed() }, ]; renderIconMenuItems(menu, sub, actions); menu.hidden = false;
-menu.style.left = `${Math.max(8, Math.min(window.innerWidth - menu.offsetWidth - 8, x))}px`; menu.style.top = `${Math.max(8, Math.min(window.innerHeight - menu.offsetHeight - 8, y))}px`;
+positionPopupMenu(menu, x, y);
 scheduleOverlayMirror(); }
 function openWindowContextMenu(x, y) {
 closePopups('window-menu'); const menu = $('window-menu'); const p = getAppearance(); const ic = menuIconHtml;
@@ -1490,7 +1510,7 @@ menu.innerHTML = ` <button class="h-menu-item" data-wm-cmd="new-tab" type="butto
 <button class="h-menu-item" data-wm-cmd="toggle-bm" type="button">${ic(p.bookmarksBar ? 'check' : '')}<span class="h-menu-text">Show bookmarks bar</span><kbd>Ctrl+Shift+B</kbd></button>
 <div class="h-menu-sep"></div><button class="h-menu-item" data-wm-cmd="customize" type="button">${ic('edit')}<span class="h-menu-text">Customize Helium</span></button>
 <button class="h-menu-item" data-wm-cmd="task-manager" type="button">${ic('tableChart')}<span class="h-menu-text">Task Manager</span><kbd>Shift+Esc</kbd></button> `;
-menu.hidden = false; menu.style.left = `${Math.max(8, Math.min(window.innerWidth - menu.offsetWidth - 8, x))}px`; menu.style.top = `${Math.max(8, Math.min(window.innerHeight - menu.offsetHeight - 8, y))}px`;
+menu.hidden = false; positionPopupMenu(menu, x, y);
 menu.querySelectorAll('[data-wm-cmd]').forEach((btn) => {
 btn.addEventListener('click', () => {
 const c = btn.dataset.wmCmd; closePopups(); if (c === 'new-tab') api.createTab('helium://newtab'); else if (c === 'reopen-tab') api.restoreRecentlyClosed();
@@ -1952,7 +1972,13 @@ const nextTabId = curTab ? curTab.id : null; const nextUrl = curTab ? curTab.url
 if (nextTabId !== lastActiveTabId || nextUrl !== lastActiveUrl) {
 lastActiveTabId = nextTabId; lastActiveUrl = nextUrl; $('location-bar').classList.remove('is-focused', 'has-input'); $('omnibox-input').value = '';
 closeOmnibox(); hideStatusBubble(); }
-applyStateToDom(); syncRemoteViewClass(); renderVerticalStrip();
+applyStateToDom();
+if (state && Array.isArray(state.tabs)) {
+for (const t of state.tabs) {
+if (t.pinned) { if (t.pinnedUrl) pinnedUrls.set(t.id, t.pinnedUrl); else if (!pinnedUrls.has(t.id)) pinnedUrls.set(t.id, t.url); }
+else { pinnedUrls.delete(t.id); }
+} }
+syncRemoteViewClass(); renderVerticalStrip();
 if (overlayMirrorActive && root.classList.contains('is-vertical-hover-expanded')) scheduleOverlayMirror();
 const nextMax = Boolean(state && state.maximized); const nextFs = Boolean(state && (state.fullscreen || state.htmlFullscreen));
 const windowGeometryChanged = (lastWindowMaximized !== null && nextMax !== lastWindowMaximized) || (lastWindowFullscreen !== null && nextFs !== lastWindowFullscreen); lastWindowMaximized = nextMax;
@@ -2324,17 +2350,17 @@ $('split-pane-end').style.flex = `${1 - ratio} 1 0`; reportElectronViewport(true
 if (!splitDragCtx) return; const { split } = splitDragCtx; splitDragCtx = null; setSplitViewState(split.leftTabId, split.rightTabId, split.ratio, split.vertical); reportElectronViewport(true); }, });
 $('split-resizer').addEventListener('contextmenu', (e) => {
 e.preventDefault(); const split = getSplitState(); if (!split) return; closePopups('split-menu'); const menu = $('split-menu'); renderIconMenuItems(menu, null, buildSplitTabMenuItems(split));
-menu.hidden = false; menu.style.left = `${Math.max(8, Math.min(window.innerWidth - menu.offsetWidth - 8, e.clientX))}px`;
-menu.style.top = `${Math.max(8, Math.min(window.innerHeight - menu.offsetHeight - 8, e.clientY))}px`; scheduleOverlayMirror(); });
+menu.hidden = false; positionPopupMenu(menu, e.clientX, e.clientY); scheduleOverlayMirror(); });
+const isDraggedTabPinned = () => Boolean(dragTabId && (appState?.tabs || []).find((t) => t.id === dragTabId)?.pinned);
 const wireDropTarget = (el, side) => {
 el.addEventListener('dragover', (e) => {
-if (!dragTabId) return; e.preventDefault(); el.classList.add('is-hot'); }); el.addEventListener('dragleave', () => el.classList.remove('is-hot'));
+if (!dragTabId || isDraggedTabPinned()) return; e.preventDefault(); el.classList.add('is-hot'); }); el.addEventListener('dragleave', () => el.classList.remove('is-hot'));
 el.addEventListener('drop', (e) => {
-e.preventDefault(); const droppedId = dragTabId; dragTabId = null; clearTabDragIndicators();
-cancelSplitDropHover(); const cur = getActiveTab(); if (!droppedId || !cur || droppedId === cur.id) return; if (side === 'start') setSplitViewState(droppedId, cur.id, 0.5, false);
+e.preventDefault(); const droppedId = dragTabId; const wasPinned = isDraggedTabPinned(); dragTabId = null; clearTabDragIndicators();
+cancelSplitDropHover(); const cur = getActiveTab(); if (!droppedId || wasPinned || !cur || droppedId === cur.id) return; if (side === 'start') setSplitViewState(droppedId, cur.id, 0.5, false);
 else setSplitViewState(cur.id, droppedId, 0.5, false); }); }; wireDropTarget($('split-drop-start'), 'start'); wireDropTarget($('split-drop-end'), 'end');
 $('contents-frame').addEventListener('dragover', (e) => {
-if (!dragTabId) return; const rect = $('contents-frame').getBoundingClientRect(); const edgePx = Math.min(180, rect.width * 0.16); const relX = e.clientX - rect.left;
+if (!dragTabId || isDraggedTabPinned()) return; const rect = $('contents-frame').getBoundingClientRect(); const edgePx = Math.min(180, rect.width * 0.16); const relX = e.clientX - rect.left;
 if (relX <= edgePx) {
 e.preventDefault(); scheduleSplitDropForEdge('start');
 } else if (relX >= rect.width - edgePx) {
@@ -2345,8 +2371,15 @@ if (!dragTabId) return; cancelSplitDropHover();
 if (!e.target.closest('.h-vtab')) {
 e.preventDefault(); if (e.dataTransfer) e.dataTransfer.dropEffect = 'move'; } });
 $('vertical-sidebar').addEventListener('drop', (e) => {
-if (!dragTabId || e.target.closest('.h-vtab')) return; e.preventDefault(); const srcId = dragTabId; dragTabId = null;
-clearTabDragIndicators(); cancelSplitDropHover(); const unpinned = (appState?.tabs || []).filter((t) => !t.pinned); const last = unpinned[unpinned.length - 1];
+if (!dragTabId || e.target.closest('.h-vtab') || e.target.closest('.h-tab')) return; e.preventDefault(); const srcId = dragTabId; dragTabId = null;
+clearTabDragIndicators(); cancelSplitDropHover();
+const srcTab = (appState?.tabs || []).find((t) => t.id === srcId);
+if (srcTab?.pinned) {
+const pinned = (appState?.tabs || []).filter((t) => t.pinned); const lastPin = pinned[pinned.length - 1];
+if (lastPin && lastPin.id !== srcId) api.reorderTab(srcId, lastPin.id, 'after');
+return;
+}
+const unpinned = (appState?.tabs || []).filter((t) => !t.pinned); const last = unpinned[unpinned.length - 1];
 if (last && last.id !== srcId) api.reorderTab(srcId, last.id, 'after'); });
 const handleHoverUrl = (e) => {
 const target = e.target && e.target.closest && e.target.closest('a[href], [data-nav], .h-bm-btn'); if (!target) return;
@@ -2476,7 +2509,7 @@ else if (e.key === 'F5' || (mod && k === 'r')) { e.preventDefault(); api.reload(
 else if (e.key === 'F11') { e.preventDefault(); runMenuCmd('fullscreen'); }
 else if (e.altKey && e.key === 'ArrowLeft') { e.preventDefault(); api.goBack(); }
 else if (e.altKey && e.key === 'ArrowRight') { e.preventDefault(); api.goForward(); }
-else if ((mod && k === 'l') || (e.altKey && k === 'd')) { e.preventDefault(); openZenTop(); locInput.focus(); }
+else if ((mod && !e.shiftKey && k === 'l') || (e.altKey && k === 'd')) { e.preventDefault(); openZenTop(); locInput.focus(); }
 else if (mod && !e.shiftKey && k === 't') { e.preventDefault(); api.createTab('helium://newtab'); }
 else if (mod && e.shiftKey && k === 't') { e.preventDefault(); api.restoreRecentlyClosed(); }
 else if (mod && !e.shiftKey && k === 'n') { e.preventDefault(); api.openNewWindow?.({ incognito: false }); }
@@ -2558,11 +2591,11 @@ closeAppSubmenu();
 for (const sid of ['tab-submenu', 'window-submenu']) { const se = $(sid); if (se && !se.hidden) se.hidden = true; }
 document.querySelectorAll('.is-sub-open').forEach((n) => n.classList.remove('is-sub-open')); scheduleOverlayMirror();
 return; }
-if (!ev.ovId) return; const el = document.querySelector(`[data-ov-id="${CSS.escape(ev.ovId)}"]`); if (!el) return;
+if (!ev.ovId) return; const el = ovMirrorNodes.get(ev.ovId); if (!el || !el.isConnected) return;
 if (ev.type === 'tab-activate') {
 const tid = el.dataset.tabId;
 if (tid) {
-vTabList.querySelectorAll('.h-vtab').forEach((t) => { const s = t.dataset.tabId === tid; t.classList.toggle('is-active', s); t.setAttribute('aria-selected', String(s)); });
+document.querySelectorAll('#vertical-pinned .h-tab, #vertical-tabstrip .h-vtab').forEach((t) => { const s = t.dataset.tabId === tid; t.classList.toggle('is-active', s); t.setAttribute('aria-selected', String(s)); });
 api.activateTab(tid);
 }
 } else if (ev.type === 'input' || ev.type === 'change') {
@@ -2580,8 +2613,10 @@ el.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true
 scheduleOverlayMirror(); });
 if (api.onOverlayMirrorDismiss) api.onOverlayMirrorDismiss(() => {
 overlayMirrorActive = false; overlaySidebarHovered = false; overlayZenTopHovered = false;
+lastOverlayPayloadKey = ''; ovMirrorNodes.clear();
 root.classList.remove('is-vertical-hover-expanded', 'is-zen-top-open');
-closePopups(); closeOmnibox(); closeModal();
+suppressOverlayMirrorSync = true;
+try { closePopups(); closeOmnibox(); closeModal(); } finally { suppressOverlayMirrorSync = false; }
 }); }
 function keyIsDigit(k) { return k >= '1' && k <= '9'; }
 bindEvents(); api.getState().then(render); })();
