@@ -45,16 +45,18 @@ class WindowController {
       onState: opts.onState || (() => {}), onClosed: opts.onClosed || (() => {}), onPrivateClose: opts.onPrivateClose || null, onNormalClose: opts.onNormalClose || null,
       stateProvider: opts.stateProvider || (() => ({})), onTabStateSaved: opts.onTabStateSaved || (() => {}),
       stealthEnabled: Boolean(opts.stealthEnabled), stealthCoverUrl: opts.stealthCoverUrl?.trim?.() || STEALTH_COVER_URL,
-      onHideToTray: typeof opts.onHideToTray === 'function' ? opts.onHideToTray : null, isQuitting: typeof opts.isQuitting === 'function' ? opts.isQuitting : () => false,
+      onHideToTray: typeof opts.onHideToTray === 'function' ? opts.onHideToTray : null,
+      _canHideToTray: typeof opts.canHideToTray === 'function' ? opts.canHideToTray : null,
+      isQuitting: typeof opts.isQuitting === 'function' ? opts.isQuitting : () => false,
       onStealthWindowOpen: typeof opts.onStealthWindowOpen === 'function' ? opts.onStealthWindowOpen : null, isDarkTheme: typeof opts.isDarkTheme === 'function' ? opts.isDarkTheme : () => false,
       isProxyReady: typeof opts.isProxyReady === 'function' ? opts.isProxyReady : () => true,
       whenProxyReady: typeof opts.whenProxyReady === 'function' ? opts.whenProxyReady : () => Promise.resolve(true),
       preconnect: typeof opts.preconnect === 'function' ? opts.preconnect : null,
       _isOwnedFocusActive: typeof opts.isOwnedFocusActive === 'function' ? opts.isOwnedFocusActive : null,
       nativeDialogDepth: 0, ownedFocusGraceUntil: 0,
-      viewFactory: opts.viewFactory, stealthCover: false, stealthDark: null, stealthBg: null, lastTitleBarOverlayKey: '', stealthCoverView: null, stealthCoverAttached: false,
+      viewFactory: opts.viewFactory, stealthCover: false, screenLocked: false, stealthCoverLoaded: false, stealthDark: null, stealthBg: null, lastTitleBarOverlayKey: '', stealthCoverView: null, stealthCoverAttached: false,
       stealthFocusGuardTimer: null, stealthPrewarmTimer: null, stealthSettleTimer: null, hasBeenFocused: Boolean(opts.browserWindow.isFocused?.()),
-      hiddenToTray: false, revealGeneration: 0, revealTimer: null, revealInFlight: false, closed: false, closeRequested: false, closeSnapshot: null,
+      hiddenToTray: false, revealGeneration: 0, revealTimer: null, _revealCleanup: null, revealInFlight: false, closed: false, closeRequested: false, closeSnapshot: null,
       normalClosePending: false, active: true, htmlFullscreen: false, maximized: Boolean(opts.browserWindow.isMaximized?.()),
       fullscreen: Boolean(opts.browserWindow.isFullScreen?.()), _browserFullscreen: Boolean(opts.browserWindow.isFullScreen?.()), _htmlForcedWindowFs: false, windowName: '', sidePanelOpen: false, sidePanelView: 'bookmarks', zenMode: false,
       secondaryViewport: null, viewportVersion: -1, focusTarget: 'shell', findOverlayOpen: false,
@@ -69,11 +71,13 @@ class WindowController {
       ownerId: opts.id, container: bw.contentView, sessionPartition: opts.sessionPartition || 'persist:main', privateMode: isPriv,
       normalizeUrl: opts.normalizeUrl, newTabUrl: opts.newTabUrl, onState: () => this.emitState(), onWindowShouldClose: () => this.close(),
       onFocusShell: () => this.focusShell(), onFocusRemote: (t) => this.focusRemote(t),
-      onFindShortcut: () => this.shellWebContents?.send?.('tabs:find-shortcut'),
+      onFindShortcut: () => { this.focusShell(); this.shellWebContents?.send?.('tabs:find-shortcut'); },
       onEnsureOverlayOnTop: () => this.overlayController?.ensureOnTop?.(),
       onShortcut: opts.onShortcut ? (t, c) => opts.onShortcut(this, t, c) : null,
       closeWindowWithLastTab: true, recentlyClosedLimit: 25, onVisit: opts.onVisit || (() => {}), onVisitTitle: opts.onVisitTitle || null, onPopup: opts.onPopup || (() => {}),
-      onWindowOpen: opts.onWindowOpen || null, onExternalProtocol: opts.onExternalProtocol || null, isTabBusy: opts.isTabBusy || (() => false),
+      onWindowOpen: opts.onWindowOpen || null, onExternalProtocol: opts.onExternalProtocol || null,
+      allowsUrl: opts.allowsUrl || null, onConfirmBeforeUnload: opts.onConfirmBeforeUnload || null,
+      isTabBusy: opts.isTabBusy || (() => false),
       onContextMenu: ({ tab, params, webContents }) => opts.onContextMenu?.(this, tab, params, webContents),
       keepOneTab: Boolean(opts.keepOneTab), deferLocalViews: Boolean(opts.deferLocalViews), onTabStateSaved: (t, s) => this.onTabStateSaved?.(t, s),
       isFullscreen: () => this.isAnyFullscreen(),
@@ -116,7 +120,21 @@ class WindowController {
       if (i.type === 'keyDown' && primaryModifierPressed(i)) { const a = zoomActionForInput(i); if (a) { e.preventDefault?.(); this.tabs.zoomActive(a); } }
     });
     bw.on?.('app-command', (e, c) => { if (!this.stealthCover) { if (c === 'browser-backward') { e.preventDefault?.(); this.tabs.goBack(); } else if (c === 'browser-forward') { e.preventDefault?.(); this.tabs.goForward(); } } });
-    bw.on?.('focus', () => { this.active = true; this.hasBeenFocused = true; this.hiddenToTray = false; this.syncStealthFocusGuard(); this.syncTitleBarOverlay(); if (this.stealthCover && this.stealthCoverView && !this.stealthCoverView.webContents?.isDestroyed?.()) { try { this.stealthCoverView.webContents.focus?.(); } catch {} } this.emitState(); });
+    bw.on?.('focus', () => {
+      this.active = true; this.hasBeenFocused = true; this.hiddenToTray = false;
+      if (this.screenLocked) {
+        this.handleScreenUnlock('focus');
+        this.syncTitleBarOverlay();
+        if (this.stealthCover && this.stealthCoverView && !this.stealthCoverView.webContents?.isDestroyed?.()) { try { this.stealthCoverView.webContents.focus?.(); } catch {} }
+        return;
+      }
+      this.syncStealthFocusGuard(); this.syncTitleBarOverlay();
+      if (!this.screenLocked && !this.closed && !this.hiddenToTray && !this.revealInFlight && this.stealthEnabled && bw.getOpacity?.() < 1) {
+        this.revealAfterPaint({ waitForCover: true });
+      }
+      if (this.stealthCover && this.stealthCoverView && !this.stealthCoverView.webContents?.isDestroyed?.()) { try { this.stealthCoverView.webContents.focus?.(); } catch {} }
+      this.emitState();
+    });
     bw.on?.('blur', () => {
       this.active = false; this.syncTitleBarOverlay();
       if (this.stealthEnabled && !this.stealthCover && !this.closed && !this.isQuitting() && !bw.isFocused?.() && !this.isOwnedFocusActive()) {
@@ -124,9 +142,14 @@ class WindowController {
       }
       this.emitState();
     });
-    bw.on?.('minimize', (e) => { if (this.closed || this.isQuitting()) return; if (this.onHideToTray) { e?.preventDefault?.(); this.hideToTray('minimize'); } else if (this.stealthEnabled && !this.stealthCover) this.enterStealthCover('minimize'); });
+    bw.on?.('minimize', (e) => { if (this.closed || this.isQuitting()) return; if (this.shouldHideToTray('minimize')) { e?.preventDefault?.(); this.hideToTray('minimize'); } else if (this.stealthEnabled && !this.stealthCover) this.enterStealthCover('minimize'); });
+    bw.on?.('restore', () => {
+      if (!this.closed && !this.screenLocked && !this.hiddenToTray && !this.revealInFlight && this.stealthEnabled && bw.getOpacity?.() < 1) {
+        this.revealAfterPaint({ waitForCover: true });
+      }
+    });
     bw.on?.('hide', () => { if (!this.closed && !this.isQuitting() && this.stealthEnabled && !this.stealthCover) this.enterStealthCover('hide'); });
-    bw.on?.('show', () => { if (!this.closed && !this.revealInFlight && this.stealthEnabled && bw.getOpacity?.() < 1) this.revealAfterPaint(); });
+    bw.on?.('show', () => { if (!this.closed && !this.revealInFlight && !this.screenLocked && this.stealthEnabled && bw.getOpacity?.() < 1) this.revealAfterPaint(); });
     const syncShellResize = () => {
       if (this.closed || this.browserWindow.isDestroyed?.() || this.browserWindow.isMinimized?.()) return;
       const nextShell = this.measureShellViewport();
@@ -174,11 +197,18 @@ class WindowController {
       this.permissionManager?.clearOwner?.(this.id); this.overlayController?.destroy?.(); this.atmosphereOverlay?.destroy?.(); this.tabs.destroyAll(); this.onClosed(this);
     });
     bw.on?.('close', (e) => {
-      if (!this.closed && !this.closeRequested && !this.isQuitting() && this.onHideToTray) { e?.preventDefault?.(); this.hideToTray('close'); return; }
+      if (!this.closed && !this.closeRequested && !this.isQuitting() && this.shouldHideToTray('close')) { e?.preventDefault?.(); this.hideToTray('close'); return; }
+      if (!this.closed && !this.closeRequested && !this.isQuitting() && e && typeof e.preventDefault === 'function' && (this.privateMode ? this.onPrivateClose : this.onNormalClose)) {
+        e.preventDefault(); this.close(); return;
+      }
       if (!this.closed && !this.privateMode && !this.closeSnapshot) this.closeSnapshot = this.captureCloseSnapshot();
       this.onTabStateSaved?.(null, null); this.permissionManager?.clearOwner?.(this.id);
     });
-    if (this.stealthEnabled) { if (opts.startInStealthCover) this.enterStealthCover('startup'); this.syncStealthFocusGuard(); }
+    if (this.stealthEnabled) {
+      if (opts.startInStealthCover) this.enterStealthCover('startup');
+      else this.scheduleStealthPrewarm();
+      this.syncStealthFocusGuard();
+    }
     this.syncTitleBarOverlay();
   }
 
@@ -227,9 +257,15 @@ class WindowController {
   }
 
   stopStealthTimers() {
+    if (this._revealCleanup) { try { this._revealCleanup(); } catch {} this._revealCleanup = null; }
     for (const k of ['stealthFocusGuardTimer', 'stealthPrewarmTimer', 'stealthSettleTimer', 'revealTimer']) { if (this[k]) { clearTimeout(this[k]); clearInterval(this[k]); this[k] = null; } }
   }
-  cancelPendingReveal() { this.revealGeneration += 1; this.revealInFlight = false; if (this.revealTimer) { clearTimeout(this.revealTimer); this.revealTimer = null; } }
+  cancelPendingReveal() {
+    this.revealGeneration += 1; this.revealInFlight = false;
+    if (this._revealCleanup) { try { this._revealCleanup(); } catch {} this._revealCleanup = null; }
+    if (this.revealTimer) { clearTimeout(this.revealTimer); this.revealTimer = null; }
+  }
+  shouldHideToTray(reason = 'close') { return Boolean(this.onHideToTray && !this.closed && !this.isQuitting() && (this._canHideToTray ? this._canHideToTray(this, reason) : true)); }
 
   syncStealthFocusGuard() {
     const want = Boolean(this.stealthEnabled && !this.stealthCover && !this.closed && !this.hiddenToTray && this.hasBeenFocused);
@@ -251,13 +287,27 @@ class WindowController {
     if (this.closed) return null;
     if (this.stealthCoverView && !this.stealthCoverView.webContents?.isDestroyed?.()) return this.stealthCoverView;
     const view = this.viewFactory({ stealthCover: true }); if (!view) return null;
-    this.stealthCoverView = view; this.stealthCoverAttached = false;
+    this.stealthCoverView = view; this.stealthCoverAttached = false; this.stealthCoverLoaded = false;
+    const bg = this.stealthBg || (this.effectiveStealthDark() ? '#212121' : '#ffffff');
+    try { view.setBackgroundColor?.(bg); } catch {}
     try { view.setVisible?.(false); } catch {}
     const wc = view.webContents;
+    const markLoaded = () => { if (this.stealthCoverView === view) this.stealthCoverLoaded = true; };
+    wc?.on?.('dom-ready', markLoaded);
+    wc?.on?.('did-finish-load', markLoaded);
+    wc?.on?.('did-fail-load', markLoaded);
+    wc?.on?.('render-process-gone', (_e, details = {}) => {
+      if (this.stealthCoverView !== view || details?.reason === 'clean-exit') return;
+      this.destroyStealthCoverView();
+      if (!this.closed && this.stealthCover) {
+        const next = this.mountStealthCoverTopmost();
+        if (next && !this.screenLocked && this.browserWindow.isFocused?.()) { try { next.webContents?.focus?.(); } catch {} }
+      }
+    });
     wc?.on?.('before-input-event', (e, i = {}) => { if (this.stealthEnabled && isStealthToggleInput(i)) { e.preventDefault?.(); this.toggleStealthCover('shortcut'); } });
     wc?.setWindowOpenHandler?.((d) => this.onStealthWindowOpen?.(this, d, view) || { action: 'deny' });
     const startCoverLoad = () => {
-      if (this.closed || wc?.isDestroyed?.()) return;
+      if (this.closed || this.stealthCoverView !== view || wc?.isDestroyed?.()) return;
       try { this.preconnect?.(this.stealthCoverUrl); } catch {}
       try { Promise.resolve(wc?.loadURL?.(this.stealthCoverUrl)).catch(() => {}); } catch {}
     };
@@ -266,7 +316,7 @@ class WindowController {
     return view;
   }
   destroyStealthCoverView() {
-    const v = this.stealthCoverView; this.stealthCoverView = null; this.stealthCoverAttached = false;
+    const v = this.stealthCoverView; this.stealthCoverView = null; this.stealthCoverAttached = false; this.stealthCoverLoaded = false;
     if (!v) return;
     try { this.browserWindow.contentView?.removeChildView?.(v); v.setVisible?.(false); if (!v.webContents?.isDestroyed?.()) { v.webContents?.close?.(); v.webContents?.destroy?.(); } } catch {}
   }
@@ -290,6 +340,10 @@ class WindowController {
     if (n === this.stealthDark && nextBg === this.stealthBg) return false;
     this.stealthDark = n;
     this.stealthBg = nextBg;
+    if (this.stealthCoverView) {
+      const bg = this.stealthBg || (this.effectiveStealthDark() ? '#212121' : '#ffffff');
+      try { this.stealthCoverView.setBackgroundColor?.(bg); } catch {}
+    }
     this.syncTitleBarOverlay();
     this.emitState({ immediate: true });
     return true;
@@ -304,23 +358,63 @@ class WindowController {
     return v;
   }
 
-  enterStealthCover() {
+  enterStealthCover(reason = 'manual') {
     if (this.closed) return false;
+    const isLock = reason === 'lock-screen' || reason === 'suspend';
+    const shouldMask = reason === 'blur' || reason === 'focus-guard' || reason === 'minimize' || reason === 'hide';
+    this.cancelPendingReveal();
+    if (isLock) {
+      this.screenLocked = true;
+      try { this.browserWindow.setOpacity?.(0); } catch {}
+    } else if (!this.stealthCover && shouldMask) {
+      try { this.browserWindow.setOpacity?.(0); } catch {}
+    }
     if (this.stealthSettleTimer) { clearTimeout(this.stealthSettleTimer); this.stealthSettleTimer = null; }
+    const wasStealth = this.stealthCover;
     this.stealthCover = true; this.syncStealthFocusGuard(); this.syncTitleBarOverlay();
     this.syncAtmosphereSuppression();
     try { this.overlayController?.dismiss?.(); } catch {}
     this.tabs.setViewsSuppressed(true);
     const v = this.mountStealthCoverTopmost();
     try { v?.webContents?.setBackgroundThrottling?.(false); } catch {}
-    if (v && this.browserWindow.isFocused?.()) { try { v.webContents?.focus?.(); } catch {} }
+    if (v && !this.screenLocked && this.browserWindow.isFocused?.()) { try { v.webContents?.focus?.(); } catch {} }
     try { this.browserWindow.setTitle?.('ChatGPT'); } catch {}
-    this.emitState({ immediate: true }); return true;
+    this.emitState({ immediate: true });
+    if (!wasStealth && shouldMask && !this.screenLocked && !this.hiddenToTray
+      && reason !== 'minimize' && reason !== 'hide' && reason !== 'tray') {
+      this.revealAfterPaint({ waitForCover: true });
+    }
+    return true;
+  }
+
+  handleScreenUnlock(_reason = 'unlock-screen') {
+    if (this.closed || !this.stealthEnabled) return false;
+    this.screenLocked = false;
+    if (this.hiddenToTray) return true;
+    if (!this.stealthCover) this.enterStealthCover('unlock-screen');
+    else {
+      this.tabs.setViewsSuppressed(true);
+      this.mountStealthCoverTopmost();
+      this.updateStealthCoverBounds();
+      this.emitState({ immediate: true });
+    }
+    try { this.stealthCoverView?.webContents?.invalidate?.(); } catch {}
+    try { this.shellWebContents?.invalidate?.(); } catch {}
+    try { if (this.browserWindow.getOpacity?.() === 0) this.browserWindow.setOpacity(STEALTH_MASK_OPACITY); } catch {}
+    this.revealAfterPaint({ waitForCover: true });
+    return true;
   }
 
   exitStealthCover() {
     if (this.closed || !this.stealthCover) return false;
     this.stealthCover = false;
+    if (this.screenLocked) {
+      this.screenLocked = false;
+      this.cancelPendingReveal();
+    }
+    if (!this.hiddenToTray && !this.screenLocked) {
+      try { if (this.browserWindow.getOpacity?.() < 1) this.browserWindow.setOpacity?.(1); } catch {}
+    }
     if (this.htmlFullscreen && !this.browserWindow.isFullScreen?.()) this.htmlFullscreen = false;
     this.syncStealthFocusGuard(); this.syncTitleBarOverlay();
     this.syncAtmosphereSuppression();
@@ -371,6 +465,11 @@ class WindowController {
   }
   prepareForTrayReveal() {
     if (this.closed) return false;
+    if (this.screenLocked) {
+      this.cancelPendingReveal();
+      try { this.browserWindow.setOpacity?.(0); } catch {}
+      return false;
+    }
     this.cancelPendingReveal();
     if (!this.stealthEnabled) return true;
     try { this.browserWindow.setOpacity?.(STEALTH_MASK_OPACITY); } catch {}
@@ -378,23 +477,57 @@ class WindowController {
     else { this.tabs.setViewsSuppressed(true); this.mountStealthCoverTopmost(); this.emitState({ immediate: true }); }
     this.revealInFlight = true; return true;
   }
-  revealAfterPaint() {
-    if (this.closed) return false;
+  revealAfterPaint({ waitForCover = false } = {}) {
+    if (this.closed || this.screenLocked) return false;
     if (!this.stealthEnabled || typeof this.browserWindow.setOpacity !== 'function') { this.revealInFlight = false; return true; }
     const gen = ++this.revealGeneration; this.revealInFlight = true;
-    try { if (this.browserWindow.getOpacity?.() === 0) this.browserWindow.setOpacity(STEALTH_MASK_OPACITY); } catch {}
-    const finish = () => { if (gen !== this.revealGeneration) return; this.revealInFlight = false; if (this.revealTimer) { clearTimeout(this.revealTimer); this.revealTimer = null; } if (!this.closed && !this.hiddenToTray && !this.browserWindow.isDestroyed?.()) { try { this.browserWindow.setOpacity(1); } catch {} } };
-    this.revealTimer = setTimeout(finish, 90); this.revealTimer.unref?.();
-    const wc = this.stealthCoverView?.webContents || this.shellWebContents;
-    if (wc && !wc.isDestroyed?.() && typeof wc.executeJavaScript === 'function') Promise.resolve(wc.executeJavaScript('new Promise((r)=>requestAnimationFrame(()=>requestAnimationFrame(r)))')).then(finish, finish);
-    else setTimeout(finish, 16);
+    const finish = () => {
+      if (gen !== this.revealGeneration) return;
+      if (this._revealCleanup) { try { this._revealCleanup(); } catch {} this._revealCleanup = null; }
+      this.revealInFlight = false;
+      if (this.revealTimer) { clearTimeout(this.revealTimer); this.revealTimer = null; }
+      if (!this.closed && !this.hiddenToTray && !this.screenLocked && !this.browserWindow.isDestroyed?.()) { try { this.browserWindow.setOpacity(1); } catch {} }
+    };
+    const startFrameWait = () => {
+      if (gen !== this.revealGeneration || this.closed || this.screenLocked) return;
+      if (this.revealTimer) { clearTimeout(this.revealTimer); this.revealTimer = null; }
+      try { if (this.browserWindow.getOpacity?.() === 0) this.browserWindow.setOpacity(STEALTH_MASK_OPACITY); } catch {}
+      this.revealTimer = setTimeout(finish, 90); this.revealTimer.unref?.();
+      const coverWc = this.stealthCoverView?.webContents;
+      const shellWc = this.shellWebContents;
+      const waits = [];
+      if (coverWc && !coverWc.isDestroyed?.() && typeof coverWc.executeJavaScript === 'function') {
+        waits.push(coverWc.executeJavaScript('new Promise((r)=>requestAnimationFrame(()=>requestAnimationFrame(r)))'));
+      }
+      if (waitForCover && shellWc && shellWc !== coverWc && !shellWc.isDestroyed?.() && typeof shellWc.executeJavaScript === 'function') {
+        waits.push(shellWc.executeJavaScript('new Promise((r)=>requestAnimationFrame(()=>requestAnimationFrame(r)))'));
+      } else if (!waits.length && shellWc && !shellWc.isDestroyed?.() && typeof shellWc.executeJavaScript === 'function') {
+        waits.push(shellWc.executeJavaScript('new Promise((r)=>requestAnimationFrame(()=>requestAnimationFrame(r)))'));
+      }
+      if (waits.length === 1) Promise.resolve(waits[0]).then(finish, finish);
+      else if (waits.length > 1) Promise.all(waits).then(finish, finish);
+      else setTimeout(finish, 16);
+    };
+    if (waitForCover && this.stealthCoverView && !this.stealthCoverLoaded) {
+      const coverWc = this.stealthCoverView.webContents;
+      if (coverWc && !coverWc.isDestroyed?.() && typeof coverWc.once === 'function') {
+        const events = ['dom-ready', 'did-finish-load', 'did-fail-load'];
+        const onReady = () => { if (gen !== this.revealGeneration) return; if (this._revealCleanup) { this._revealCleanup(); this._revealCleanup = null; } startFrameWait(); };
+        this._revealCleanup = () => { events.forEach((ev) => coverWc.removeListener?.(ev, onReady)); };
+        events.forEach((ev) => coverWc.once(ev, onReady));
+        this.revealTimer = setTimeout(onReady, 350); this.revealTimer.unref?.();
+        return true;
+      }
+    }
+    if (!waitForCover) { try { if (this.browserWindow.getOpacity?.() === 0) this.browserWindow.setOpacity(STEALTH_MASK_OPACITY); } catch {} }
+    startFrameWait();
     return true;
   }
 
   createTab(u = '', a = true, o = {}) { return this.tabs.createTab(u, a, o); }
   duplicateTab(id, a = true) { return this.tabs.duplicateTab(id, a); }
   activateTab(id) { return this.tabs.activateTab(id); }
-  closeTab(id) { return this.tabs.closeTab(id); }
+  closeTab(id, opts) { return this.tabs.closeTab(id, opts); }
   restoreRecentlyClosed(u = '') { return this.tabs.restoreRecentlyClosed(u); }
   restoreClosedTab(id) { return this.tabs.restoreClosedTab(id); }
   navigate(i) { return this.tabs.navigateActive(i); }
@@ -435,8 +568,8 @@ class WindowController {
     return this.viewport;
   }
 
-  focusAddress() { this.shellWebContents?.send?.('shell:focus-address'); return true; }
-  minimize() { if (this.onHideToTray && !this.closed && !this.isQuitting()) return this.hideToTray('minimize'); this.browserWindow.minimize?.(); return true; }
+  focusAddress() { this.focusShell(); this.shellWebContents?.send?.('shell:focus-address'); return true; }
+  minimize() { if (this.shouldHideToTray('minimize')) return this.hideToTray('minimize'); this.browserWindow.minimize?.(); return true; }
   toggleMaximize() { if (this.maximized) { this.browserWindow.unmaximize?.(); this.maximized = false; } else { this.browserWindow.maximize?.(); this.maximized = true; } return true; }
   toggleFullscreen() {
     const next = !this.isAnyFullscreen();
@@ -470,7 +603,7 @@ class WindowController {
   }
   close() {
     if (this.closed) return false;
-    if (this.onHideToTray && !this.isQuitting()) return this.hideToTray('close');
+    if (this.shouldHideToTray('close')) return this.hideToTray('close');
     if (this.privateMode && typeof this.onPrivateClose === 'function') return this.onPrivateClose(this);
     if (!this.privateMode && typeof this.onNormalClose === 'function') return this.onNormalClose(this);
     return this.finalizeClose();

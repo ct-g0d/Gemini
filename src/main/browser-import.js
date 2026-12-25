@@ -17,6 +17,12 @@ const BROWSER_SOURCES = Object.freeze({
     darwin: ['Microsoft Edge', 'Default', 'Bookmarks'],
     linux: ['microsoft-edge', 'Default', 'Bookmarks'],
   }),
+  brave: Object.freeze({
+    label: 'Brave',
+    win: ['BraveSoftware', 'Brave-Browser', 'User Data', 'Default', 'Bookmarks'],
+    darwin: ['BraveSoftware', 'Brave-Browser', 'Default', 'Bookmarks'],
+    linux: ['BraveSoftware', 'Brave-Browser', 'Default', 'Bookmarks'],
+  }),
 });
 
 function baseDir(platform = process.platform, env = process.env) {
@@ -31,7 +37,7 @@ function baseDir(platform = process.platform, env = process.env) {
 }
 
 function resolveBrowserBookmarkFile(browser, { platform = process.platform, env = process.env } = {}) {
-  const source = BROWSER_SOURCES[browser];
+  const source = BROWSER_SOURCES[String(browser || '').trim().toLowerCase()];
   if (!source) return null;
   const base = baseDir(platform, env);
   const key = platform === 'win32' ? 'win' : platform;
@@ -74,14 +80,15 @@ function chromeJsonToNodes(parsed) {
 }
 
 function readBrowserBookmarks(browser, { fsModule = fs, platform = process.platform, env = process.env } = {}) {
-  if (!BROWSER_SOURCES[browser]) {
+  const browserKey = String(browser || '').trim().toLowerCase();
+  if (!BROWSER_SOURCES[browserKey]) {
     const error = new Error(`Unsupported browser: ${browser}`);
     error.code = 'UNSUPPORTED_BROWSER';
     throw error;
   }
-  const file = resolveBrowserBookmarkFile(browser, { platform, env });
+  const file = resolveBrowserBookmarkFile(browserKey, { platform, env });
   if (!file) {
-    const error = new Error(`Cannot locate ${BROWSER_SOURCES[browser].label} data on this system.`);
+    const error = new Error(`Cannot locate ${BROWSER_SOURCES[browserKey].label} data on this system.`);
     error.code = 'BROWSER_NOT_FOUND';
     throw error;
   }
@@ -92,7 +99,7 @@ function readBrowserBookmarks(browser, { fsModule = fs, platform = process.platf
     stats = null;
   }
   if (!stats || !stats.isFile()) {
-    const error = new Error(`未找到${BROWSER_SOURCES[browser].label}的书签（仅支持默认用户）。可用“导入”选择导出的 HTML 文件。`);
+    const error = new Error(`No ${BROWSER_SOURCES[browserKey].label} bookmarks found (default profile only). Use Import to select an exported HTML file.`);
     error.code = 'BROWSER_NOT_FOUND';
     throw error;
   }
@@ -109,7 +116,7 @@ function readBrowserBookmarks(browser, { fsModule = fs, platform = process.platf
     error.code = 'BOOKMARK_IMPORT_READ_FAILED';
     throw error;
   }
-  return { file, nodes: chromeJsonToNodes(parsed), label: BROWSER_SOURCES[browser].label };
+  return { file, nodes: chromeJsonToNodes(parsed), label: BROWSER_SOURCES[browserKey].label };
 }
 
 module.exports = {

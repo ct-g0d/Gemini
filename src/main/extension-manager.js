@@ -119,7 +119,8 @@ class ExtensionManager {
   }
   list() {
     return this.records.map((r) => ({
-      key: r.key, name: r.manifest.name, version: r.manifest.version,
+      id: r.key, key: r.key, name: r.manifest.name, version: r.manifest.version,
+      desc: r.manifest.description || r.description || '',
       enabled: r.enabled, error: r.error, popup: Boolean((r.manifest.action || r.manifest.browser_action)?.default_popup),
     }));
   }

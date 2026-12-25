@@ -62,7 +62,8 @@ function registerPasswordIpc({ ipcMain, appController, safeStorage, filePath }) 
       const id = event.sender.id;
       event.sender.once('destroyed', () => pending.delete(id));
     }
-    owner.overlay.show({ surfaceType: 'permission', payload: { passwordOffer: { token, origin, username: creds.username }, anchor: { x: owner.browserWindow.getContentSize()[0] - 60, y: 83, width: 0, height: 0 } } });
+    const shown = owner.overlay?.show?.({ surfaceType: 'permission', payload: { passwordOffer: { token, origin, username: creds.username }, anchor: { x: owner.browserWindow.getContentSize()[0] - 60, y: 83, width: 0, height: 0 } } });
+    if (!shown) { pending.delete(event.sender.id); return false; }
     return true;
   });
   ipcMain.handle('passwords:decision', async (event, { token, save } = {}) => {
@@ -96,7 +97,7 @@ function registerPasswordIpc({ ipcMain, appController, safeStorage, filePath }) 
     const owner = ownerFor(event), records = await read(), { dialog } = require('electron');
     owner.beginNativeDialog?.();
     let res;
-    try { res = await dialog.showSaveDialog(owner.browserWindow, { title: '导出密码', defaultPath: 'chatgpt-passwords.csv', filters: [{ name: 'CSV 文件', extensions: ['csv'] }] }); }
+    try { res = await dialog.showSaveDialog(owner.browserWindow, { title: 'Export passwords', defaultPath: 'chatgpt-passwords.csv', filters: [{ name: 'CSV files', extensions: ['csv'] }] }); }
     finally { owner.endNativeDialog?.(); }
     const { canceled, filePath: outPath } = res;
     if (canceled || !outPath) return false;
@@ -108,7 +109,7 @@ function registerPasswordIpc({ ipcMain, appController, safeStorage, filePath }) 
     const owner = ownerFor(event), { dialog } = require('electron');
     owner.beginNativeDialog?.();
     let res;
-    try { res = await dialog.showOpenDialog(owner.browserWindow, { title: '导入密码', filters: [{ name: 'CSV 文件', extensions: ['csv'] }, { name: '所有文件', extensions: ['*'] }], properties: ['openFile'] }); }
+    try { res = await dialog.showOpenDialog(owner.browserWindow, { title: 'Import passwords', filters: [{ name: 'CSV files', extensions: ['csv'] }, { name: 'All files', extensions: ['*'] }], properties: ['openFile'] }); }
     finally { owner.endNativeDialog?.(); }
     const { canceled, filePaths } = res;
     if (canceled || !filePaths?.length) return { imported: false, count: 0 };

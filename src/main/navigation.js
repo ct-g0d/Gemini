@@ -54,7 +54,15 @@ function classifyNavigation(input = '', opts = {}) {
       return r ? (r.section ? { kind: 'local', page: r.page, section: r.section, url: r.url } : { kind: 'local', page: r.page, url: r.url }) : { kind: 'blocked', reason: `unsupported-scheme:${scheme}` };
     }
     if (scheme === 'file:') {
-      try { const p = new URL(v); if (p.protocol !== 'file:' || p.username || p.password || p.port) throw 0; return { kind: 'file', url: pathToFileURL(path.normalize(fileURLToPath(p))).href }; } catch { return { kind: 'blocked', reason: 'invalid-file-url' }; }
+      try {
+        const p = new URL(v);
+        if (p.protocol !== 'file:' || p.username || p.password || p.port) throw 0;
+        return { kind: 'file', url: `${pathToFileURL(path.normalize(fileURLToPath(p))).href}${p.search || ''}${p.hash || ''}` };
+      } catch { return { kind: 'blocked', reason: 'invalid-file-url' }; }
+    }
+    if (scheme === 'view-source:') {
+      const inner = v.slice('view-source:'.length);
+      return isHttpUrl(inner) ? { kind: 'url', url: `view-source:${inner}` } : { kind: 'blocked', reason: 'invalid-view-source' };
     }
     if (BLOCKED_SCHEMES.has(scheme)) return { kind: 'blocked', reason: `blocked-scheme:${scheme}` };
     if (scheme !== 'http:' && scheme !== 'https:') return { kind: 'blocked', reason: `unsupported-scheme:${scheme}` };

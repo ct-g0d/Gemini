@@ -192,9 +192,10 @@ class OverlayController {
     };
     this.applyViewBounds(view, this.viewBounds(vp));
     this.sendState();
+    const focusRequested = this.state.focus && Boolean(payload?.focusSelector) && payload?.focusToken !== prevState?.payload?.focusToken;
     if (this.loaded) {
       if (reattach) this.schedulePaintReveal(this.version, this.state.focus);
-      else view.setVisible?.(true);
+      else { view.setVisible?.(true); if (focusRequested) view.webContents?.focus?.(); }
     }
     this.onState(this);
     return { nonce: this.nonce, state: this.getState() };

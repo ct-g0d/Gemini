@@ -733,6 +733,7 @@ body.stealth-dark .stealth-icon { filter: invert(1); }
 body.stealth-cover { background: var(--stealth-bg, #ffffff); }
 body.stealth-cover.stealth-dark { background: var(--stealth-bg, #212121); }
 body.stealth-cover #browser-view, body.stealth-cover header, body.stealth-cover [data-t3plus-owned] { display: none !important; }
+html.is-booting #browser-view, html.is-booting #stealth-bar { display: none !important; }
 body.native-titlebar .window-controls { width: 138px; flex-shrink: 0; -webkit-app-region: no-drag; }
 body.native-titlebar .window-controls .h-win-btn { display: none !important; }
 html.is-instant-reveal, html.is-instant-reveal .h-top-container::before, html.is-instant-reveal .h-main-area::before, html.is-instant-reveal .h-main-area::after, html.is-instant-reveal .h-vertical-sidebar::before, html.is-instant-reveal .h-main-area, html.is-instant-reveal .h-vertical-sidebar, html.is-instant-reveal .h-contents-area, html.is-instant-reveal .h-contents-frame { transition: none !important; }

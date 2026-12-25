@@ -300,8 +300,20 @@ return ` <button type="button" class="he-row he-row--clickable" ${actionAttr}><d
 ${trailing === 'chevron' ? `<span class="he-row-icon" style="width:18px;height:18px;">${ICONS.chevronRight}</span>` : ''}
 ${trailing === 'external' ? `<span class="he-row-icon" style="width:16px;height:16px;">${ICONS.openInNew}</span>` : ''} </div></button> `;
 }
+function captureFocusState(root) {
+const ae = document.activeElement; if (!ae || !root || !root.contains(ae) || !ae.id) return null;
+const snap = { id: ae.id, start: null, end: null, dir: null };
+try { if (typeof ae.selectionStart === 'number') { snap.start = ae.selectionStart; snap.end = ae.selectionEnd; snap.dir = ae.selectionDirection || 'none'; } } catch {}
+return snap; }
+function restoreFocusState(root, snap) {
+if (!snap || !snap.id || !root) return; const el = root.querySelector(`#${CSS.escape(snap.id)}`); if (!el) return;
+try { el.focus({ preventScroll: true }); } catch { try { el.focus(); } catch {} }
+if (snap.start !== null && typeof el.setSelectionRange === 'function') { try { el.setSelectionRange(snap.start, snap.end, snap.dir || undefined); } catch {} } }
 const uiState = { settingsQuery: '', shortcutsQuery: '', servicesOriginDraft: null, servicesOriginInvalid: false, noiseInputDraft: '', lastSettingsRouteKey: '', lastSettingsScrollTop: 0,
-bmFolder: 'bar', bmExpanded: new Set(['bar', 'other']), bmQuery: '', spSubView: 'main', };
+bmFolder: 'bar', bmExpanded: new Set(['bar', 'other']), bmQuery: '', bmScrollTop: 0, spSubView: 'main',
+histQuery: '', histViewMode: 'date', histSelectedIds: new Set(), histScrollTop: 0, histRemoteResults: null, histSearchSeq: 0, lastHistRev: -1,
+dlQuery: '', dlScrollTop: 0, extQuery: '', extScrollTop: 0,
+pwQuery: '', passwordsList: [], passwordsLoaded: false, passwordsLoading: false, passwordsError: '', passwordsSeq: 0, passwordsIncognito: null, };
 function renderIncognitoNtp(container, state) {
 ensureWebUiStyles(); if (!container) return;
 if (!state || state.incognito !== false) { document.documentElement?.setAttribute('data-incognito', 'true'); }
@@ -321,6 +333,7 @@ document.body.appendChild(bd); if (onMount) onMount(bd, close);
 return close; }
 const SETTINGS_MENU = [ { id: 'people',         label: 'Profiles',                icon: ICONS.people },
 { id: 'appearance',     label: 'Appearance and behavior', icon: ICONS.appearance }, { id: 'privacy',        label: 'Privacy and security',    icon: ICONS.privacy },
+{ id: 'passwords',      label: 'Passwords',               icon: ICONS.lock },
 { id: 'performance',    label: 'Performance',             icon: ICONS.performance }, { id: 'search',         label: 'Search engine',           icon: ICONS.search },
 { id: 'onStartup',      label: 'On startup',              icon: ICONS.onStartup }, { sep: true },
 { id: 'languages',      label: 'Languages',               icon: ICONS.languages }, { id: 'downloads',      label: 'Downloads',               icon: ICONS.downloads },
@@ -334,6 +347,7 @@ if (h === 'people' || h === 'containers' || h === 'manageprofile') { const mappe
 if (h === 'appearance' || h === 'toolbar' || h === 'fonts') { return { section: 'appearance', sub: h === 'appearance' ? sub : h }; }
 if (h === 'privacy' || h === 'security' || h === 'services' || h === 'noise' || h === 'sitesettings' || h === 'cleardata' || h === 'cookies') {
 const mapped = h === 'privacy' ? sub : (h === 'cookies' ? 'sitesettings' : h); return { section: 'privacy', sub: mapped }; }
+if (h === 'passwords') return { section: 'passwords', sub };
 if (h === 'performance') return { section: 'performance', sub }; if (h === 'search' || h === 'searchengines') return { section: 'search', sub: h === 'searchengines' ? 'engines' : sub };
 if (h === 'onstartup' || h === 'startup') return { section: 'onStartup', sub }; if (h === 'languages') return { section: 'languages', sub };
 if (h === 'downloads') return { section: 'downloads', sub }; if (h === 'accessibility') return { section: 'accessibility', sub };
@@ -488,9 +502,35 @@ ${profileAvatarMarkup({ name: activeProf.name, color: activeProf.color, avatar: 
 <button type="button" class="he-btn he-btn--danger" id="he-manage-prof-delete" ${profiles.length <= 1 ? 'disabled' : ''}>Delete profile</button></div></div> `; } function buildPrivacyMain() { return `
 <section class="he-section"><h2 class="he-section-title">Privacy and security</h2><div class="he-card">
 ${linkRowHtml({ icon: ICONS.trash, label: 'Delete browsing data', sub: 'Delete history, downloads, cookies, and cache', actionAttr: 'data-nav-sub="privacy/clearData"', })}
+${linkRowHtml({ icon: ICONS.lock, label: 'Passwords', sub: 'View, remove, import, or export saved logins', actionAttr: 'data-nav-sub="passwords"', })}
 ${linkRowHtml({ icon: ICONS.lock, label: 'Network and security', sub: 'Manage what privacy signals are sent with your browsing traffic', actionAttr: 'data-nav-sub="privacy/security"', })}
 ${linkRowHtml({ icon: ICONS.tune, label: 'Site settings', sub: 'Controls what information sites can use and show (location, camera, pop-ups, and more)', actionAttr: 'data-nav-sub="privacy/siteSettings"', })}
-</div></section> `; } function buildPrivacySecuritySubpage() { return ` <div class="he-subpage-header"><div class="he-subpage-left">
+</div></section> `; } function buildPasswordRowsHtml() {
+const q = uiState.pwQuery.trim().toLowerCase(); const isIncog = Boolean(appState.incognito);
+const all = Array.isArray(uiState.passwordsList) ? uiState.passwordsList : [];
+const filtered = all.filter((p) => !q || String(p.origin || '').toLowerCase().includes(q) || String(p.username || '').toLowerCase().includes(q));
+if (isIncog) {
+return '<div class="he-row"><span class="he-row-sub">Saved passwords are unavailable in Incognito.</span></div>';
+} else if (uiState.passwordsLoading && !uiState.passwordsLoaded) {
+return '<div class="he-row"><span class="he-row-sub">Loading saved passwords…</span></div>';
+} else if (uiState.passwordsError) {
+return `<div class="he-row"><span class="he-row-sub">${esc(uiState.passwordsError)}</span></div>`;
+} else if (!filtered.length) {
+return `<div class="he-row"><span class="he-row-sub">${q ? `No passwords match "${esc(uiState.pwQuery)}".` : 'No saved passwords.'}</span></div>`;
+}
+return filtered.map((p) => `<div class="he-row he-row--compact"><div class="he-row-start"><span class="he-row-icon">${ICONS.lock}</span>
+<div class="he-row-text"><div class="he-row-label">${esc(p.origin || 'Unknown site')}</div><div class="he-row-sub">${esc(p.username || '(no username)')}</div></div></div>
+<div class="he-row-end"><button type="button" class="he-btn he-btn--sm he-btn--danger" data-pw-remove="${esc(p.id)}">Remove</button></div></div>`).join('');
+}
+function buildPasswordsSection() {
+const isIncog = Boolean(appState.incognito);
+return `<section class="he-section"><div style="display:flex;align-items:center;justify-content:space-between;gap:12px;margin:0 0 8px 2px;flex-wrap:wrap;">
+<h2 class="he-section-title" style="margin:0;">Passwords</h2><div style="display:flex;gap:8px;align-items:center;">
+<button type="button" class="he-btn he-btn--sm he-btn--neutral" id="he-pw-refresh" ${isIncog ? 'disabled' : ''}>Refresh</button>
+<button type="button" class="he-btn he-btn--sm he-btn--neutral" id="he-pw-import" ${isIncog ? 'disabled' : ''}>Import</button>
+<button type="button" class="he-btn he-btn--sm he-btn--neutral" id="he-pw-export" ${isIncog ? 'disabled' : ''}>Export</button></div></div>
+<div class="he-search-wrap" style="max-width:none;margin-bottom:12px;">${ICONS.search}<input class="he-search-input" id="he-pw-search" placeholder="Search saved passwords" value="${esc(uiState.pwQuery)}" ${isIncog ? 'disabled' : ''} /></div>
+<div class="he-card" id="he-pw-list">${buildPasswordRowsHtml()}</div></section>`; } function buildPrivacySecuritySubpage() { return ` <div class="he-subpage-header"><div class="he-subpage-left">
 <button type="button" class="he-icon-btn" data-nav-sub="privacy" aria-label="Back to Privacy and security">${ICONS.arrowBack}</button><h2 class="he-subpage-title">Network and security</h2></div></div>
 <p class="he-subpage-desc">Manage what privacy signals are allowed in your browser</p><section class="he-section"><h2 class="he-section-title">Privacy signals</h2>
 <p class="he-subpage-desc" style="margin-bottom:8px;">
@@ -500,8 +540,8 @@ ${toggleHtml({ sec: 'privacy', key: 'doNotTrack', checked: pr.doNotTrack, label:
 })} </div></section> `; } function buildPrivacyClearDataSubpage() { const coe = pr.clearOnExit || {}; return ` <div class="he-subpage-header"><div class="he-subpage-left">
 <button type="button" class="he-icon-btn" data-nav-sub="privacy" aria-label="Back to Privacy and security">${ICONS.arrowBack}</button><h2 class="he-subpage-title">Delete browsing data</h2></div></div>
 <p class="he-subpage-desc">Clear saved history, downloads, cookies, and cache</p><section class="he-section"><h2 class="he-section-title">Delete now</h2><div class="he-card"><div class="he-row">
-<div class="he-row-text"><div class="he-row-label">Time range</div></div><select class="he-select" id="he-clear-now-range" aria-label="Time range"><option value="hour">Last hour</option>
-<option value="day">Last 24 hours</option><option value="week">Last 7 days</option><option value="all" selected>All time</option></select></div><label class="he-row he-row--compact" style="cursor:pointer;">
+<div class="he-row-text"><div class="he-row-label">Time range</div></div><select class="he-select" id="he-clear-now-range" aria-label="Time range"><option value="last-hour">Last hour</option>
+<option value="last-24-hours">Last 24 hours</option><option value="last-7-days">Last 7 days</option><option value="all-time" selected>All time</option></select></div><label class="he-row he-row--compact" style="cursor:pointer;">
 <span class="he-row-start"><input type="checkbox" id="he-clear-now-hist" checked /><span class="he-row-label">Browsing history (${(appState.history || []).length} items)</span></span></label>
 <label class="he-row he-row--compact" style="cursor:pointer;">
 <span class="he-row-start"><input type="checkbox" id="he-clear-now-dl" /><span class="he-row-label">Download history (${(appState.downloads || []).length} items)</span></span></label>
@@ -510,7 +550,7 @@ ${toggleHtml({ sec: 'privacy', key: 'doNotTrack', checked: pr.doNotTrack, label:
 <label class="he-row he-row--compact" style="cursor:pointer;">
 <span class="he-row-start"><input type="checkbox" id="he-clear-now-cache" checked /><span class="he-row-label">Cached images and files</span></span></label>
 <div class="he-row he-row--compact" style="justify-content:flex-end;"><button type="button" class="he-btn he-btn--primary" id="he-clear-now-submit">Delete data</button></div></div></section>
-`; } function buildPrivacySiteSettingsSubpage() { const perms = pr.sitePermissions || {}; const permItems = [
+`; } function buildPrivacySiteSettingsSubpage() { const sp = s.sitePermissions || {}; const legacyPerms = pr.sitePermissions || {}; const permItems = [
 { key: 'location',      label: 'Location',              allowLabel: 'Sites can ask for your location', blockLabel: 'Don\'t allow sites to see your location' },
 { key: 'camera',        label: 'Camera',                allowLabel: 'Sites can ask to use your camera', blockLabel: 'Don\'t allow sites to use your camera' },
 { key: 'microphone',    label: 'Microphone',            allowLabel: 'Sites can ask to use your microphone', blockLabel: 'Don\'t allow sites to use your microphone' },
@@ -522,10 +562,11 @@ ${toggleHtml({ sec: 'privacy', key: 'doNotTrack', checked: pr.doNotTrack, label:
 ${toggleHtml({ sec: 'privacy', key: 'blockThirdPartyCookies', checked: pr.blockThirdPartyCookies, label: 'Block third-party cookies', sub: 'Prevent cross-site tracking cookies across all websites', })}
 ${linkRowHtml({ label: 'Cookies and site data', sub: 'View active site origins and inspect or clear site data', actionAttr: 'data-open-modal="site-cookies"', })} </div></section><section class="he-section">
 <h2 class="he-section-title">Permissions</h2><div class="he-card"> ${permItems.map((pm) => {
-const cur = perms[pm.key] || (pm.key === 'javascript' ? 'allow' : pm.key === 'popups' ? 'block' : 'ask');
+const rawCur = pm.key === 'popups' ? legacyPerms[pm.key] : (sp[pm.key] ?? legacyPerms[pm.key]);
+const cur = pm.key === 'popups' ? (rawCur || 'block') : (rawCur === 'allow' ? 'allow-always' : (rawCur || 'ask'));
 return ` <div class="he-row"><div class="he-row-text"><div class="he-row-label">${esc(pm.label)}</div><div class="he-row-sub">${cur === 'block' ? esc(pm.blockLabel) : esc(pm.allowLabel)}</div></div>
 <select class="he-select" aria-label="${esc(pm.label)}" data-site-perm="${esc(pm.key)}">
-${pm.key !== 'javascript' && pm.key !== 'popups' ? `<option value="ask" ${cur === 'ask' ? 'selected' : ''}>Ask before accessing</option>` : ''} <option value="allow" ${cur === 'allow' ? 'selected' : ''}>Allow</option>
+${pm.key !== 'popups' ? `<option value="ask" ${cur === 'ask' ? 'selected' : ''}>Ask before accessing</option><option value="allow-always" ${cur === 'allow-always' ? 'selected' : ''}>Allow</option>` : `<option value="allow" ${cur === 'allow' ? 'selected' : ''}>Allow</option>`}
 <option value="block" ${cur === 'block' ? 'selected' : ''}>Block</option></select></div> `;
 }).join('')} </div></section> `; } function buildPerformanceSection() { return ` <section class="he-section"><h2 class="he-section-title">Memory</h2><div class="he-card">
 ${toggleHtml({ sec: 'performance', key: 'memorySaver', checked: pf.memorySaver, label: 'Memory Saver', sub: 'When on, Helium frees up memory from inactive tabs', })}
@@ -535,8 +576,8 @@ ${toggleHtml({ sec: 'performance', key: 'dimHibernatedTabs', checked: pf.dimHibe
 </section><section class="he-section"><h2 class="he-section-title">Speed</h2><div class="he-card">
 ${toggleHtml({ sec: 'performance', key: 'preloadPages', checked: pf.preloadPages, label: 'Preload pages', sub: 'Helium preloads pages that you might visit for faster browsing and searching', })} </div>
 </section>
-`; } function buildSearchSection() { const allowedEngines = ['Google', 'Bing', 'Baidu']; const currentEngine = allowedEngines.includes(sr.defaultEngine) ? sr.defaultEngine : 'Google'; const engineOptions = [
-{ value: 'Google', label: 'Google' }, { value: 'Bing',   label: 'Bing' }, { value: 'Baidu',  label: 'Baidu' }, ]; return ` <section class="he-section"><h2 class="he-section-title">Search engine</h2>
+`; } function buildSearchSection() { const allowedEngines = ['Google', 'Bing', 'Baidu', 'DuckDuckGo', 'Ecosia']; const currentEngine = allowedEngines.includes(sr.defaultEngine) ? sr.defaultEngine : 'Google'; const engineOptions = [
+{ value: 'Google', label: 'Google' }, { value: 'Bing', label: 'Bing' }, { value: 'Baidu', label: 'Baidu' }, { value: 'DuckDuckGo', label: 'DuckDuckGo' }, { value: 'Ecosia', label: 'Ecosia' }, ]; return ` <section class="he-section"><h2 class="he-section-title">Search engine</h2>
 <div class="he-card"> ${selectHtml({ sec: 'search', key: 'defaultEngine', value: currentEngine, label: 'Search engine used in the address bar', options: engineOptions, })} </div></section>
 <section class="he-section"><h2 class="he-section-title">Address bar</h2><div class="he-card"><div class="he-card-subsection">Local suggestions</div>
 ${toggleHtml({ sec: 'search', key: 'localHistory', checked: sr.localHistory !== false, label: 'Show browsing history', indented: true, })}
@@ -625,10 +666,34 @@ ${linkRowHtml({ label: 'Source code on GitHub', actionAttr: 'data-nav-url="https
 <div class="he-row-sub" style="margin-top:4px;">Helium is made possible by the Chromium open source project and ungoogled-chromium.</div>
 </div>
 </section>
-`; } function renderSettingsMainContent(mainEl) { const prevTop = mainEl.scrollTop || 0; const q = uiState.settingsQuery.trim().toLowerCase(); if (q) { const blocks = [
+`; } async function loadPasswords(mainEl, force = false) {
+if (appState.incognito) { uiState.passwordsIncognito = true; uiState.passwordsList = []; uiState.passwordsLoaded = true; uiState.passwordsLoading = false; uiState.passwordsError = ''; return; }
+if (!force && uiState.passwordsLoading) return;
+if (!force && uiState.passwordsLoaded && uiState.passwordsIncognito === false) return;
+const seq = ++uiState.passwordsSeq; uiState.passwordsIncognito = false; uiState.passwordsLoading = true; uiState.passwordsError = '';
+try {
+const res = await api.listPasswords?.();
+if (seq !== uiState.passwordsSeq) return;
+uiState.passwordsList = Array.isArray(res) ? res : (res?.items || res?.passwords || []);
+uiState.passwordsLoaded = true;
+} catch (err) {
+if (seq !== uiState.passwordsSeq) return;
+uiState.passwordsError = String(err?.message || 'Could not load saved passwords.');
+uiState.passwordsLoaded = true;
+} finally {
+if (seq === uiState.passwordsSeq) {
+uiState.passwordsLoading = false;
+if (mainEl && mainEl.isConnected && container.dataset.hePage === 'settings' && (route.section === 'passwords' || uiState.settingsQuery.trim())) {
+(container.__heCtx?.renderMain || renderSettingsMainContent)(mainEl);
+}
+}
+}
+}
+function renderSettingsMainContent(mainEl) { const focusSnap = captureFocusState(mainEl); const prevTop = mainEl.scrollTop || 0; const q = uiState.settingsQuery.trim().toLowerCase(); if (q) { const blocks = [
 { title: 'Profiles',              html: buildPeopleSection() }, { title: 'Layout',                html: buildLayoutSection() }, { title: 'Appearance & Toolbar',  html: buildAppearanceSection() + buildToolbarSubpage() },
 { title: 'Behavior',              html: buildBehaviorSection() },
 { title: 'Privacy and security',  html: buildPrivacyMain() + buildPrivacySecuritySubpage() + buildPrivacySiteSettingsSubpage() + buildPrivacyClearDataSubpage() },
+{ title: 'Passwords',             html: buildPasswordsSection() },
 { title: 'Performance',           html: buildPerformanceSection() }, { title: 'Search engine',         html: buildSearchSection() }, { title: 'On startup',            html: buildOnStartupSection() },
 { title: 'Languages',             html: buildLanguagesSection() }, { title: 'Downloads',             html: buildDownloadsSection() }, { title: 'Accessibility',         html: buildAccessibilitySection() },
 { title: 'System & Shortcuts',    html: buildSystemMain() + buildShortcutsSubpage() }, { title: 'Reset settings',        html: buildResetSection() }, { title: 'About Helium',          html: buildAboutSection() }, ];
@@ -648,12 +713,16 @@ html = route.sub === 'toolbar'
 } else if (route.section === 'privacy') {
 if (route.sub === 'security') html = buildPrivacySecuritySubpage(); else if (route.sub === 'sitesettings') html = buildPrivacySiteSettingsSubpage();
 else if (route.sub === 'cleardata') html = buildPrivacyClearDataSubpage(); else html = buildPrivacyMain();
-} else if (route.section === 'performance') html = buildPerformanceSection(); else if (route.section === 'search') html = buildSearchSection();
+} else if (route.section === 'passwords') html = buildPasswordsSection();
+else if (route.section === 'performance') html = buildPerformanceSection(); else if (route.section === 'search') html = buildSearchSection();
 else if (route.section === 'onStartup') html = buildOnStartupSection(); else if (route.section === 'languages') html = buildLanguagesSection();
 else if (route.section === 'downloads') html = buildDownloadsSection(); else if (route.section === 'accessibility') html = buildAccessibilitySection();
 else if (route.section === 'system') html = route.sub === 'shortcuts' ? buildShortcutsSubpage() : buildSystemMain(); else if (route.section === 'reset') html = buildResetSection();
 else if (route.section === 'about') html = buildAboutSection(); mainEl.innerHTML = `<div class="he-container">${html}</div>`; }
-mainEl.scrollTop = prevTop; wireSettingsInteractions(mainEl); }
+mainEl.scrollTop = prevTop; wireSettingsInteractions(mainEl); restoreFocusState(mainEl, focusSnap);
+if ((route.section === 'passwords' || mainEl.querySelector('#he-pw-search')) && (uiState.passwordsIncognito !== Boolean(appState.incognito) || (!uiState.passwordsLoaded && !uiState.passwordsLoading))) {
+Promise.resolve().then(() => loadPasswords(mainEl));
+} }
 function wireSettingsInteractions(scope) {
 scope.querySelectorAll('[data-vertical-side-choice]').forEach((btn) => {
 btn.addEventListener('click', () => {
@@ -799,7 +868,7 @@ showWebUiDialog({ title: 'Delete browsing data',
 bodyHtml: ` <div class="he-tabs-bar"><button type="button" class="he-tab-btn is-active" data-dbd-tab="now">Delete now</button>
 <button type="button" class="he-tab-btn" data-dbd-tab="exit">Delete on exit</button></div><div id="dbd-pane-now" style="display:flex;flex-direction:column;gap:10px;">
 <label style="display:flex;justify-content:space-between;align-items:center;"><span>Time range</span>
-<select class="he-select" id="dbd-range"><option>Last hour</option><option>Last 24 hours</option><option>Last 7 days</option><option selected>All time</option></select></label>
+<select class="he-select" id="dbd-range"><option value="last-hour">Last hour</option><option value="last-24-hours">Last 24 hours</option><option value="last-7-days">Last 7 days</option><option value="all-time" selected>All time</option></select></label>
 <label class="he-row-start" style="cursor:pointer;"><input type="checkbox" id="dbd-hist" checked /><span>Browsing history (${(appState.history || []).length} items)</span></label>
 <label class="he-row-start" style="cursor:pointer;"><input type="checkbox" id="dbd-dl" /><span>Download history (${(appState.downloads || []).length} items)</span></label>
 <label class="he-row-start" style="cursor:pointer;"><input type="checkbox" id="dbd-ck" checked /><span>Cookies and other site data</span></label>
@@ -816,7 +885,7 @@ t.addEventListener('click', () => {
 activeTab = t.dataset.dbdTab; bd.querySelectorAll('[data-dbd-tab]').forEach((x) => x.classList.toggle('is-active', x === t));
 nowPane.style.display = activeTab === 'now' ? 'flex' : 'none'; exitPane.style.display = activeTab === 'exit' ? 'flex' : 'none'; saveBtn.textContent = activeTab === 'now' ? 'Delete data' : 'Save'; }); });
 saveBtn.addEventListener('click', () => { if (activeTab === 'now') { api.clearBrowsingData({ history: bd.querySelector('#dbd-hist').checked,
-downloads: bd.querySelector('#dbd-dl').checked, cookies: bd.querySelector('#dbd-ck').checked, cache: bd.querySelector('#dbd-cache').checked, });
+downloads: bd.querySelector('#dbd-dl').checked, cookies: bd.querySelector('#dbd-ck').checked, cache: bd.querySelector('#dbd-cache').checked, range: bd.querySelector('#dbd-range')?.value || 'all-time', });
 } else { api.updateSetting('privacy', 'clearOnExit', { history: bd.querySelector('#coe-hist').checked,
 downloads: bd.querySelector('#coe-dl').checked, cookies: bd.querySelector('#coe-ck').checked, cache: bd.querySelector('#coe-cache').checked, });
 showToast('Saved delete-on-exit preferences'); }
@@ -827,12 +896,61 @@ chk.addEventListener('change', () => {
 const nextCoe = { ...(pr.clearOnExit || {}) }; nextCoe[chk.dataset.clearExit] = chk.checked; pr.clearOnExit = nextCoe; api.updateSetting('privacy', 'clearOnExit', nextCoe);
 }); }); const clearNowBtn = scope.querySelector('#he-clear-now-submit');
 if (clearNowBtn) { clearNowBtn.addEventListener('click', () => { api.clearBrowsingData({ history: Boolean(scope.querySelector('#he-clear-now-hist')?.checked),
-downloads: Boolean(scope.querySelector('#he-clear-now-dl')?.checked), cookies: Boolean(scope.querySelector('#he-clear-now-ck')?.checked), cache: Boolean(scope.querySelector('#he-clear-now-cache')?.checked), });
+downloads: Boolean(scope.querySelector('#he-clear-now-dl')?.checked), cookies: Boolean(scope.querySelector('#he-clear-now-ck')?.checked), cache: Boolean(scope.querySelector('#he-clear-now-cache')?.checked),
+range: scope.querySelector('#he-clear-now-range')?.value || 'all-time', });
 }); }
 scope.querySelectorAll('[data-site-perm]').forEach((sel) => {
 sel.addEventListener('change', () => {
-const nextPerms = { ...(pr.sitePermissions || {}) }; nextPerms[sel.dataset.sitePerm] = sel.value; pr.sitePermissions = nextPerms; renderSettingsMainContent(scope);
-api.updateSetting('privacy', 'sitePermissions', nextPerms); }); });
+const key = sel.dataset.sitePerm; const val = sel.value;
+if (key === 'popups') {
+const nextPerms = { ...(pr.sitePermissions || {}), [key]: val }; pr.sitePermissions = nextPerms; renderSettingsMainContent(scope);
+api.updateSetting('privacy', 'sitePermissions', nextPerms);
+} else {
+if (!s.sitePermissions) s.sitePermissions = {}; s.sitePermissions[key] = val; renderSettingsMainContent(scope);
+api.updateSetting('sitePermissions', key, val);
+api.setPermissionDefault?.(key === 'location' ? 'geolocation' : key, val);
+} }); });
+const wirePwRemove = (rootEl) => {
+rootEl.querySelectorAll('[data-pw-remove]').forEach((b) => {
+b.addEventListener('click', async () => {
+try {
+await api.removePassword?.(b.dataset.pwRemove);
+showToast('Password removed');
+await loadPasswords(scope, true);
+} catch (err) { showToast(err?.message || 'Could not remove password'); }
+}); });
+};
+const pwSearch = scope.querySelector('#he-pw-search');
+if (pwSearch) pwSearch.addEventListener('input', () => {
+uiState.pwQuery = pwSearch.value;
+const pwList = scope.querySelector('#he-pw-list');
+if (pwList) { pwList.innerHTML = buildPasswordRowsHtml(); wirePwRemove(pwList); }
+});
+const pwRefresh = scope.querySelector('#he-pw-refresh');
+if (pwRefresh) pwRefresh.addEventListener('click', () => { loadPasswords(scope, true); });
+const pwImport = scope.querySelector('#he-pw-import');
+if (pwImport) pwImport.addEventListener('click', async () => {
+try {
+const res = await api.importPasswords?.();
+if (!res || res.imported === false) {
+if (res?.reason === 'invalid-header') showToast('Import failed: invalid CSV header');
+return;
+}
+if (res.imported === true) {
+showToast(`Imported ${res.count || 0} password(s)`);
+await loadPasswords(scope, true);
+}
+} catch (err) { showToast(err?.message || 'Import failed'); }
+});
+const pwExport = scope.querySelector('#he-pw-export');
+if (pwExport) pwExport.addEventListener('click', async () => {
+try {
+const res = await api.exportPasswords?.();
+if (res === false) return;
+if (res === true || res?.ok === true) showToast('Passwords exported');
+} catch (err) { showToast(err?.message || 'Export failed'); }
+});
+wirePwRemove(scope);
 scope.querySelectorAll('[data-push-mode]').forEach((r) => {
 r.addEventListener('change', () => {
 pr.pushServerMode = r.dataset.pushMode; renderSettingsMainContent(scope); api.updateSetting('privacy', 'pushServerMode', r.dataset.pushMode);
@@ -856,11 +974,11 @@ const noiseInp = scope.querySelector('#he-noise-ex-input'); const noiseAdd = sco
 if (noiseInp) noiseInp.addEventListener('input', () => { uiState.noiseInputDraft = noiseInp.value; });
 if (noiseAdd && noiseInp) {
 const submitNoise = () => {
-const val = noiseInp.value.trim(); if (!val) return; uiState.noiseInputDraft = ''; api.addNoiseException?.({ origin: val, allow: true }); }; noiseAdd.addEventListener('click', submitNoise);
+const val = noiseInp.value.trim(); if (!val) return; uiState.noiseInputDraft = ''; api.addNoiseException?.(val); }; noiseAdd.addEventListener('click', submitNoise);
 noiseInp.addEventListener('keydown', (e) => { if (e.key === 'Enter') submitNoise(); }); }
 scope.querySelectorAll('[data-remove-noise-ex]').forEach((b) => { b.addEventListener('click', () => api.removeNoiseException?.(b.dataset.removeNoiseEx)); });
 const defBtn = scope.querySelector('#he-default-browser-btn');
-if (defBtn) { defBtn.addEventListener('click', () => api.updateSetting('defaultBrowser', 'isDefault', !s.defaultBrowser?.isDefault)); }
+if (defBtn) { defBtn.addEventListener('click', () => { api.defaultBrowser?.('set'); showToast('Opened system default apps settings'); }); }
 scope.querySelectorAll('[data-startup-mode]').forEach((r) => { r.addEventListener('change', () => api.updateSetting('startup', 'mode', r.dataset.startupMode)); });
 scope.querySelectorAll('[data-remove-startup]').forEach((b) => { b.addEventListener('click', () => api.removeStartupPage(Number(b.dataset.removeStartup))); });
 const useCur = scope.querySelector('#he-startup-use-current'); if (useCur) useCur.addEventListener('click', () => api.useCurrentStartupPages());
@@ -903,7 +1021,20 @@ if (captured) api.addShortcutBinding?.(sc.id, captured); close(); }); }, }); });
 }); }
 scope.querySelectorAll('[data-open-modal]').forEach((btn) => { btn.addEventListener('click', () => window.__heliumModal?.(btn.dataset.openModal)); }); }
 const routeKey = `${route.section}:${route.sub}:${uiState.settingsQuery ? 'q' : ''}`;
-if (uiState.lastSettingsRouteKey !== routeKey) { uiState.lastSettingsScrollTop = 0; uiState.lastSettingsRouteKey = routeKey; }
+const routeChanged = uiState.lastSettingsRouteKey !== routeKey;
+if (routeChanged) { uiState.lastSettingsScrollTop = 0; uiState.lastSettingsRouteKey = routeKey; }
+const ctx = container.__heCtx || (container.__heCtx = {});
+ctx.route = route; ctx.api = api; ctx.renderMain = renderSettingsMainContent;
+const existingMain = container.dataset.hePage === 'settings' ? container.querySelector('#he-settings-main') : null;
+if (existingMain) {
+const searchEl = container.querySelector('#he-settings-search'); const clearEl = container.querySelector('#he-settings-search-clear');
+if (clearEl) clearEl.hidden = !uiState.settingsQuery;
+if (searchEl && document.activeElement !== searchEl && searchEl.value !== uiState.settingsQuery) searchEl.value = uiState.settingsQuery;
+container.querySelectorAll('.he-nav-item').forEach((n) => { n.classList.toggle('is-active', !uiState.settingsQuery && n.dataset.navSection === route.section); });
+renderSettingsMainContent(existingMain);
+existingMain.scrollTop = routeChanged ? 0 : (uiState.lastSettingsScrollTop || 0);
+return; }
+container.dataset.hePage = 'settings';
 container.innerHTML = ` <div class="he-shell"><header class="he-toolbar"><h1 class="he-toolbar-title">Settings</h1><div class="he-toolbar-center"><div class="he-search-wrap"> ${ICONS.search}
 <input class="he-search-input" id="he-settings-search" placeholder="Search settings" value="${esc(uiState.settingsQuery)}" />
 <button type="button" class="he-search-clear" id="he-settings-search-clear" aria-label="Clear search" ${uiState.settingsQuery ? '' : 'hidden'}>${ICONS.close}</button></div></div><div class="he-toolbar-actions"></div>
@@ -914,44 +1045,71 @@ const active = !uiState.settingsQuery && item.id === route.section; return `
 const mainEl = container.querySelector('#he-settings-main'); const searchEl = container.querySelector('#he-settings-search'); const clearEl = container.querySelector('#he-settings-search-clear');
 container.querySelectorAll('[data-nav-section]').forEach((btn) => {
 btn.addEventListener('click', () => {
-if (btn.dataset.navHref) { api.navigate(btn.dataset.navHref); return; }
-uiState.settingsQuery = ''; uiState.lastSettingsScrollTop = 0; searchEl.value = ''; clearEl.hidden = true; api.navigate('helium://settings/' + btn.dataset.navSection); }); });
+if (btn.dataset.navHref) { ctx.api.navigate(btn.dataset.navHref); return; }
+uiState.settingsQuery = ''; uiState.lastSettingsScrollTop = 0; searchEl.value = ''; clearEl.hidden = true; ctx.api.navigate('helium://settings/' + btn.dataset.navSection); }); });
 searchEl.addEventListener('input', () => {
 uiState.settingsQuery = searchEl.value; clearEl.hidden = !uiState.settingsQuery;
-container.querySelectorAll('.he-nav-item').forEach((n) => { n.classList.toggle('is-active', !uiState.settingsQuery && n.dataset.navSection === route.section); }); renderSettingsMainContent(mainEl); });
-clearEl.addEventListener('click', () => { uiState.settingsQuery = ''; searchEl.value = ''; clearEl.hidden = true; searchEl.focus(); renderSettingsMainContent(mainEl); });
+container.querySelectorAll('.he-nav-item').forEach((n) => { n.classList.toggle('is-active', !uiState.settingsQuery && n.dataset.navSection === ctx.route.section); }); ctx.renderMain(mainEl); });
+clearEl.addEventListener('click', () => { uiState.settingsQuery = ''; searchEl.value = ''; clearEl.hidden = true; searchEl.focus(); ctx.renderMain(mainEl); });
 mainEl.addEventListener('scroll', () => { uiState.lastSettingsScrollTop = mainEl.scrollTop; });
 renderSettingsMainContent(mainEl); mainEl.scrollTop = uiState.lastSettingsScrollTop || 0; }
 function renderExtensionsApp(container, appState, api, showToast) {
-ensureWebUiStyles(); let query = ''; const exts = appState.extensions || [];
+ensureWebUiStyles(); const exts = appState.extensions || [];
+const ctx = container.__heCtx || (container.__heCtx = {}); ctx.appState = appState; ctx.api = api; ctx.showToast = showToast;
+function renderDevbar(slotEl) {
+if (!slotEl) return;
+if (!ctx.appState.developerMode) { slotEl.innerHTML = ''; return; }
+slotEl.innerHTML = `<div class="he-ext-devbar"><button type="button" class="he-btn he-btn--sm he-btn--neutral" id="he-ext-unpacked">Load unpacked</button>
+<button type="button" class="he-btn he-btn--sm he-btn--neutral" id="he-ext-zip">Load .zip</button><button type="button" class="he-btn he-btn--sm he-btn--neutral" id="he-ext-update">Update</button></div>`;
+slotEl.querySelector('#he-ext-unpacked')?.addEventListener('click', () => {
+if (ctx.api.manageExtension) ctx.api.manageExtension('import-directory').then((r) => { if (r) ctx.showToast('Extension loaded'); }); else window.__heliumModal?.('load-unpacked');
+});
+slotEl.querySelector('#he-ext-zip')?.addEventListener('click', () => { ctx.api.manageExtension?.('import-zip').then((r) => { if (r) ctx.showToast('Extension imported from .zip'); }); });
+slotEl.querySelector('#he-ext-update')?.addEventListener('click', () => { ctx.api.listExtensions?.(); ctx.showToast('Extensions checked; built-in filters active'); }); }
 function renderGrid(mainEl) {
-const q = query.trim().toLowerCase(); const filtered = exts.filter((e) => !q || e.name.toLowerCase().includes(q) || (e.desc || '').toLowerCase().includes(q));
-mainEl.innerHTML = ` <div class="he-container he-container--wide"><div class="he-ext-grid"> ${filtered.map((ext) => ` <article class="he-ext-card"><div class="he-ext-card-main">
-<div class="he-ext-icon-box" title="${ext.builtin ? 'Helium built-in component extension' : ''}"> ${ext.id === 'ext-ubo' ? ICONS.ubo : ICONS.extensions}
+const prevTop = mainEl.scrollTop || uiState.extScrollTop || 0;
+const q = uiState.extQuery.trim().toLowerCase(); const filtered = exts.filter((e) => !q || e.name.toLowerCase().includes(q) || (e.desc || '').toLowerCase().includes(q));
+mainEl.innerHTML = ` <div class="he-container he-container--wide"><div class="he-ext-grid"> ${filtered.map((ext) => {
+const extKey = ext.key || ext.id;
+return ` <article class="he-ext-card"><div class="he-ext-card-main">
+<div class="he-ext-icon-box" title="${ext.builtin ? 'Helium built-in component extension' : ''}"> ${(ext.id === 'ext-ubo' || ext.key === 'ext-ubo') ? ICONS.ubo : ICONS.extensions}
 ${ext.builtin ? `<span class="he-ext-helium-badge" title="Managed by Helium services">${HELIUM_BADGE_STAR}</span>` : ''} </div><div class="he-row-text">
 <div style="display:flex;align-items:baseline;gap:8px;flex-wrap:wrap;"><span class="he-row-label he-row-label--strong" style="font-size:14px;">${esc(ext.name)}</span>
-<span class="he-row-sub" style="margin:0;">${esc(ext.version)}</span></div><div class="he-row-sub" style="margin-top:6px;">${esc(ext.desc)}</div></div></div><div class="he-ext-footer"><div style="display:flex;gap:8px;">
-<button type="button" class="he-btn he-btn--sm" data-ext-details="${esc(ext.id)}">Details</button>
-${ext.builtin ? '' : `<button type="button" class="he-btn he-btn--sm he-btn--danger" data-ext-remove="${esc(ext.id)}">Remove</button>`} </div>
-<button type="button" class="he-switch" role="switch" aria-checked="${ext.enabled}" aria-label="Enable ${esc(ext.name)}" data-ext-toggle="${esc(ext.id)}"></button></div></article> `).join('')} </div></div>
-`; mainEl.querySelectorAll('[data-ext-toggle]').forEach((b) => { b.addEventListener('click', () => api.toggleExtension(b.dataset.extToggle)); }); mainEl.querySelectorAll('[data-ext-remove]').forEach((b) => {
-b.addEventListener('click', () => api.removeExtension(b.dataset.extRemove)); }); mainEl.querySelectorAll('[data-ext-details]').forEach((b) => {
-b.addEventListener('click', () => window.__heliumModal?.('ext-details', { extId: b.dataset.extDetails })); }); } container.innerHTML = ` <div class="he-shell"><header class="he-toolbar">
-<h1 class="he-toolbar-title">Extensions</h1><div class="he-toolbar-center"><div class="he-search-wrap"> ${ICONS.search} <input class="he-search-input" id="he-ext-search" placeholder="Search extensions" />
+<span class="he-row-sub" style="margin:0;">${esc(ext.version)}</span></div><div class="he-row-sub" style="margin-top:6px;">${esc(ext.desc)}</div></div></div><div class="he-ext-footer"><div style="display:flex;gap:8px;flex-wrap:wrap;">
+<button type="button" class="he-btn he-btn--sm" data-ext-details="${esc(extKey)}">Details</button>
+${(ext.popup && ext.enabled && !ext.builtin) ? `<button type="button" class="he-btn he-btn--sm he-btn--neutral" data-ext-popup="${esc(extKey)}">Open popup</button>` : ''}
+${ext.builtin ? '' : `<button type="button" class="he-btn he-btn--sm he-btn--danger" data-ext-remove="${esc(extKey)}">Remove</button>`} </div>
+<button type="button" class="he-switch" role="switch" aria-checked="${ext.enabled}" aria-label="Enable ${esc(ext.name)}" data-ext-toggle="${esc(extKey)}"></button></div></article> `;
+}).join('')} </div></div>
+`; mainEl.scrollTop = prevTop;
+mainEl.querySelectorAll('[data-ext-toggle]').forEach((b) => { b.addEventListener('click', () => ctx.api.toggleExtension(b.dataset.extToggle)); }); mainEl.querySelectorAll('[data-ext-remove]').forEach((b) => {
+b.addEventListener('click', () => ctx.api.removeExtension(b.dataset.extRemove)); }); mainEl.querySelectorAll('[data-ext-details]').forEach((b) => {
+b.addEventListener('click', () => window.__heliumModal?.('ext-details', { extId: b.dataset.extDetails })); });
+mainEl.querySelectorAll('[data-ext-popup]').forEach((b) => {
+b.addEventListener('click', () => ctx.api.manageExtension?.('popup', b.dataset.extPopup)); }); }
+ctx.renderGrid = renderGrid;
+const existingMain = container.dataset.hePage === 'extensions' ? container.querySelector('#he-ext-main') : null;
+if (existingMain) {
+const sw = container.querySelector('#he-dev-mode-sw'); if (sw) sw.setAttribute('aria-checked', String(Boolean(appState.developerMode)));
+const searchEl = container.querySelector('#he-ext-search');
+if (searchEl && document.activeElement !== searchEl && searchEl.value !== uiState.extQuery) searchEl.value = uiState.extQuery;
+const slotEl = container.querySelector('#he-ext-devbar-slot');
+if (slotEl && slotEl.dataset.devMode !== String(Boolean(appState.developerMode))) { slotEl.dataset.devMode = String(Boolean(appState.developerMode)); renderDevbar(slotEl); }
+renderGrid(existingMain); return; }
+container.dataset.hePage = 'extensions';
+container.innerHTML = ` <div class="he-shell"><header class="he-toolbar">
+<h1 class="he-toolbar-title">Extensions</h1><div class="he-toolbar-center"><div class="he-search-wrap"> ${ICONS.search} <input class="he-search-input" id="he-ext-search" placeholder="Search extensions" value="${esc(uiState.extQuery)}" />
 </div></div><div class="he-toolbar-actions"><span style="font-size:13px;color:var(--he-muted);">Developer mode</span>
 <button type="button" class="he-switch" id="he-dev-mode-sw" role="switch" aria-checked="${Boolean(appState.developerMode)}" aria-label="Developer mode"></button></div></header>
-${appState.developerMode ? ` <div class="he-ext-devbar"><button type="button" class="he-btn he-btn--sm he-btn--neutral" id="he-ext-unpacked">Load unpacked</button>
-<button type="button" class="he-btn he-btn--sm he-btn--neutral" id="he-ext-zip">Load .zip</button><button type="button" class="he-btn he-btn--sm he-btn--neutral" id="he-ext-update">Update</button></div> ` : ''}
+<div id="he-ext-devbar-slot" data-dev-mode="${Boolean(appState.developerMode)}"></div>
 <div class="he-body"><nav class="he-nav" aria-label="Extensions sections"><button type="button" class="he-nav-item is-active">${ICONS.extensions}<span>My extensions</span></button>
 <button type="button" class="he-nav-item" id="he-ext-shortcuts-link">${ICONS.keyboard}<span>Keyboard shortcuts</span></button></nav><main class="he-main" id="he-ext-main"></main></div></div> `;
-const mainEl = container.querySelector('#he-ext-main'); container.querySelector('#he-ext-search').addEventListener('input', (e) => { query = e.target.value; renderGrid(mainEl); });
-container.querySelector('#he-dev-mode-sw').addEventListener('click', () => api.setDeveloperMode(!appState.developerMode));
-container.querySelector('#he-ext-shortcuts-link').addEventListener('click', () => api.navigate('helium://settings/system/shortcuts')); const unp = container.querySelector('#he-ext-unpacked');
-if (unp) unp.addEventListener('click', () => {
-if (api.manageExtension) api.manageExtension('import-directory').then((r) => { if (r) showToast('Extension loaded'); }); else window.__heliumModal?.('load-unpacked');
-}); const zipBtn = container.querySelector('#he-ext-zip');
-if (zipBtn) zipBtn.addEventListener('click', () => { api.manageExtension?.('import-zip').then((r) => { if (r) showToast('Extension imported from .zip'); }); });
-const up = container.querySelector('#he-ext-update'); if (up) up.addEventListener('click', () => { api.purgeUblockFilters?.(); showToast('Extensions & filters updated'); });
+const mainEl = container.querySelector('#he-ext-main');
+renderDevbar(container.querySelector('#he-ext-devbar-slot'));
+container.querySelector('#he-ext-search').addEventListener('input', (e) => { uiState.extQuery = e.target.value; ctx.renderGrid(mainEl); });
+container.querySelector('#he-dev-mode-sw').addEventListener('click', () => ctx.api.setDeveloperMode(!ctx.appState.developerMode));
+container.querySelector('#he-ext-shortcuts-link').addEventListener('click', () => ctx.api.navigate('helium://settings/system/shortcuts'));
+mainEl.addEventListener('scroll', () => { uiState.extScrollTop = mainEl.scrollTop; });
 renderGrid(mainEl); }
 function renderBookmarksApp(container, appState, api, showToast, faviconSvgForUrl) {
 ensureWebUiStyles();
@@ -1019,7 +1177,7 @@ row.addEventListener('click', () => { uiState.bmFolder = row.dataset.bmSelectFol
 renderList(navEl, mainEl); }); }); } function renderList(navEl, mainEl) { const q = uiState.bmQuery.trim().toLowerCase(); const activeFolder = folders.find((f) => f.id === uiState.bmFolder) || null;
 const subFolders = q ? [] : (uiState.bmFolder === 'all' ? [] : folders.filter((f) => f.parentId === uiState.bmFolder)); const filtered = bookmarks.filter((b) =>
 (q || uiState.bmFolder === 'all' || b.folder === uiState.bmFolder) && (!q || b.title.toLowerCase().includes(q) || b.url.toLowerCase().includes(q)) );
-const crumbs = q || uiState.bmFolder === 'all' ? [] : folderBreadcrumbs(uiState.bmFolder); mainEl.innerHTML = ` <div class="he-container"><section class="he-section">
+const crumbs = q || uiState.bmFolder === 'all' ? [] : folderBreadcrumbs(uiState.bmFolder); const prevTop = mainEl.scrollTop || uiState.bmScrollTop || 0; mainEl.innerHTML = ` <div class="he-container"><section class="he-section">
 <div class="he-subpage-header" style="margin-bottom:10px;"><div class="he-bm-breadcrumbs"> ${q ? `<span class="he-bm-crumb is-current">Search results for "${esc(uiState.bmQuery)}"</span>`
 : uiState.bmFolder === 'all'
 ? `<span class="he-bm-crumb is-current">All bookmarks</span>`
@@ -1041,8 +1199,8 @@ return ` <div class="he-row he-row--compact"><div class="he-row-start" style="cu
 <button type="button" class="he-btn he-btn--sm he-btn--neutral" data-bm-edit="${esc(b.id)}">Edit</button><button type="button" class="he-btn he-btn--sm he-btn--neutral" data-bm-move="${esc(b.id)}">Move</button>
 <button type="button" class="he-icon-btn" data-bm-del="${esc(b.id)}" aria-label="Remove ${esc(b.title)}" title="Remove">${ICONS.trash}</button></div></div> `;
 }).join('')} ${(!subFolders.length && !filtered.length) ? '<div class="he-row"><span class="he-row-sub">No bookmarks in this folder.</span></div>' : ''} </div></section></div>
-`; mainEl.querySelectorAll('[data-bm-open-folder]').forEach((el) => { el.addEventListener('click', () => { uiState.bmFolder = el.dataset.bmOpenFolder; uiState.bmExpanded.add(uiState.bmFolder); uiState.bmQuery = '';
-renderTree(navEl, mainEl); renderList(navEl, mainEl); }); }); mainEl.querySelectorAll('[data-bm-rename-folder]').forEach((el) => { el.addEventListener('click', () => {
+`; mainEl.scrollTop = prevTop; mainEl.querySelectorAll('[data-bm-open-folder]').forEach((el) => { el.addEventListener('click', () => { uiState.bmFolder = el.dataset.bmOpenFolder; uiState.bmExpanded.add(uiState.bmFolder); uiState.bmQuery = ''; uiState.bmScrollTop = 0; const inp = container.querySelector('#he-bm-search'); if (inp) inp.value = '';
+renderTree(navEl, mainEl); renderList(navEl, mainEl); mainEl.scrollTop = 0; }); }); mainEl.querySelectorAll('[data-bm-rename-folder]').forEach((el) => { el.addEventListener('click', () => {
 const fld = folders.find((f) => f.id === el.dataset.bmRenameFolder); if (fld) openFolderDialog('rename', fld); }); }); mainEl.querySelectorAll('[data-bm-del-folder]').forEach((el) => {
 el.addEventListener('click', () => { const fld = folders.find((f) => f.id === el.dataset.bmDelFolder); if (!fld) return; uiState.bmFolder = fld.parentId || 'other'; api.removeBookmarkFolder?.(fld.id); }); });
 mainEl.querySelector('#he-bm-rename-cur-folder')?.addEventListener('click', () => { if (activeFolder) openFolderDialog('rename', activeFolder); });
@@ -1050,7 +1208,18 @@ mainEl.querySelector('#he-bm-delete-cur-folder')?.addEventListener('click', () =
 mainEl.querySelectorAll('[data-bm-open]').forEach((r) => r.addEventListener('click', () => api.createTab(r.dataset.bmOpen))); mainEl.querySelectorAll('[data-bm-edit]').forEach((b) => { b.addEventListener('click', () => {
 const bm = bookmarks.find((x) => x.id === b.dataset.bmEdit); if (bm) openBookmarkEditor(bm, uiState.bmFolder); }); }); mainEl.querySelectorAll('[data-bm-move]').forEach((b) => { b.addEventListener('click', () => {
 const bm = bookmarks.find((x) => x.id === b.dataset.bmMove); if (bm) openMoveBookmarkDialog(bm); }); });
-mainEl.querySelectorAll('[data-bm-del]').forEach((b) => b.addEventListener('click', () => api.removeBookmark(b.dataset.bmDel))); } container.innerHTML = ` <div class="he-shell"><header class="he-toolbar">
+mainEl.querySelectorAll('[data-bm-del]').forEach((b) => b.addEventListener('click', () => api.removeBookmark(b.dataset.bmDel))); }
+const ctx = container.__heCtx || (container.__heCtx = {});
+ctx.bookmarks = bookmarks; ctx.api = api; ctx.showToast = showToast; ctx.renderTree = renderTree; ctx.renderList = renderList;
+ctx.openFolderDialog = openFolderDialog; ctx.openBookmarkEditor = openBookmarkEditor;
+const existingNav = container.dataset.hePage === 'bookmarks' ? container.querySelector('#he-bm-nav') : null;
+const existingMain = container.dataset.hePage === 'bookmarks' ? container.querySelector('#he-bm-main') : null;
+if (existingNav && existingMain) {
+const searchEl = container.querySelector('#he-bm-search');
+if (searchEl && document.activeElement !== searchEl && searchEl.value !== uiState.bmQuery) searchEl.value = uiState.bmQuery;
+renderTree(existingNav, existingMain); renderList(existingNav, existingMain); return; }
+container.dataset.hePage = 'bookmarks';
+container.innerHTML = ` <div class="he-shell"><header class="he-toolbar">
 <h1 class="he-toolbar-title">Bookmarks</h1><div class="he-toolbar-center"><div class="he-search-wrap"> ${ICONS.search}
 <input class="he-search-input" id="he-bm-search" placeholder="Search bookmarks" value="${esc(uiState.bmQuery)}" /></div></div><div class="he-toolbar-actions">
 <button type="button" class="he-btn he-btn--sm he-btn--neutral" id="he-bm-new-folder">New folder</button><button type="button" class="he-btn he-btn--sm" id="he-bm-add">Add bookmark</button>
@@ -1058,16 +1227,25 @@ mainEl.querySelectorAll('[data-bm-del]').forEach((b) => b.addEventListener('clic
 <button type="button" class="he-btn he-btn--sm he-btn--neutral" id="he-bm-export">Export HTML</button></div></header><div class="he-body"><nav class="he-nav" id="he-bm-nav" aria-label="Bookmark folders"></nav>
 <main class="he-main" id="he-bm-main"></main></div></div> `;
 const navEl = container.querySelector('#he-bm-nav'); const mainEl = container.querySelector('#he-bm-main');
+mainEl.addEventListener('scroll', () => { uiState.bmScrollTop = mainEl.scrollTop; });
 container.querySelector('#he-bm-search').addEventListener('input', (e) => {
-uiState.bmQuery = e.target.value; renderTree(navEl, mainEl); renderList(navEl, mainEl); });
-container.querySelector('#he-bm-new-folder').addEventListener('click', () => { openFolderDialog('create', null, uiState.bmFolder); });
-container.querySelector('#he-bm-add').addEventListener('click', () => { openBookmarkEditor(null, uiState.bmFolder === 'all' ? 'bar' : uiState.bmFolder); });
+uiState.bmQuery = e.target.value; ctx.renderTree(navEl, mainEl); ctx.renderList(navEl, mainEl); });
+container.querySelector('#he-bm-new-folder').addEventListener('click', () => { ctx.openFolderDialog('create', null, uiState.bmFolder); });
+container.querySelector('#he-bm-add').addEventListener('click', () => { ctx.openBookmarkEditor(null, uiState.bmFolder === 'all' ? 'bar' : uiState.bmFolder); });
 container.querySelectorAll('[data-open-modal]').forEach((b) => b.addEventListener('click', () => window.__heliumModal?.(b.dataset.openModal)));
-container.querySelector('#he-bm-export').addEventListener('click', () => {
-const rows = bookmarks.map((b) => `<DT><A HREF="${esc(b.url)}">${esc(b.title)}</A>`).join('\n');
+container.querySelector('#he-bm-export').addEventListener('click', async () => {
+if (ctx.api.exportBookmarks) {
+try {
+const res = await ctx.api.exportBookmarks();
+if (res?.canceled) return;
+ctx.showToast(res?.ok === false ? (res.error || 'Export failed') : 'Exported bookmarks HTML');
+} catch (err) { ctx.showToast(err?.message || 'Export failed'); }
+return;
+}
+const rows = ctx.bookmarks.map((b) => `<DT><A HREF="${esc(b.url)}">${esc(b.title)}</A>`).join('\n');
 const html = `<!DOCTYPE NETSCAPE-Bookmark-file-1>\n<TITLE>Bookmarks</TITLE>\n<H1>Bookmarks</H1>\n<DL><p>\n${rows}\n</DL><p>`; const blob = new Blob([html], { type: 'text/html' });
 const href = URL.createObjectURL(blob); const a = document.createElement('a'); a.href = href; a.download = 'helium-bookmarks.html'; a.click();
-setTimeout(() => URL.revokeObjectURL(href), 1500); showToast('Exported bookmarks HTML'); }); renderTree(navEl, mainEl);
+setTimeout(() => URL.revokeObjectURL(href), 1500); ctx.showToast('Exported bookmarks HTML'); }); renderTree(navEl, mainEl);
 renderList(navEl, mainEl); }
 function formatDayHeading(ts) {
 const dt = new Date(ts); if (Number.isNaN(dt.getTime())) return 'Earlier'; const now = new Date(); const startOf = (d) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
@@ -1089,16 +1267,31 @@ function formatBytesHuman(n) {
 const b = Number(n); if (!Number.isFinite(b) || b <= 0) return ''; if (b >= 1024 ** 3) return `${(b / (1024 ** 3)).toFixed(2)} GB`; if (b >= 1024 ** 2) return `${(b / (1024 ** 2)).toFixed(1)} MB`;
 if (b >= 1024) return `${Math.round(b / 1024)} KB`; return `${Math.round(b)} B`; }
 function renderHistoryApp(container, appState, api, showToast, faviconSvgForUrl) {
-ensureWebUiStyles(); let query = '';
-let viewMode = 'date'; // 'date' | 'group'
-const selectedIds = new Set(); const history = appState.history || [];
+ensureWebUiStyles(); const history = appState.history || []; const selectedIds = uiState.histSelectedIds;
+const ctx = container.__heCtx || (container.__heCtx = {}); ctx.api = api; ctx.showToast = showToast;
+async function runHistorySearch(mainEl, rawQuery) {
+const seq = ++uiState.histSearchSeq; const q = String(rawQuery || '').trim();
+if (!q || !ctx.api.queryHistory) { uiState.histRemoteResults = null; if (mainEl?.isConnected) ctx.renderList(mainEl); return; }
+try {
+const res = await ctx.api.queryHistory(q);
+if (seq !== uiState.histSearchSeq) return;
+uiState.histRemoteResults = Array.isArray(res) ? res : (res?.items || res?.history || []);
+} catch {
+if (seq !== uiState.histSearchSeq) return;
+uiState.histRemoteResults = null;
+}
+if (mainEl?.isConnected) ctx.renderList(mainEl); }
 function renderList(mainEl) {
-const q = query.trim().toLowerCase(); const filtered = history.filter((h) => !q || String(h.title || '').toLowerCase().includes(q) || String(h.url || '').toLowerCase().includes(q));
+const prevTop = mainEl.scrollTop || uiState.histScrollTop || 0;
+const q = uiState.histQuery.trim().toLowerCase();
+const filtered = q
+? (Array.isArray(uiState.histRemoteResults) ? uiState.histRemoteResults : history.filter((h) => String(h.title || '').toLowerCase().includes(q) || String(h.url || '').toLowerCase().includes(q)))
+: history;
 const bulkHtml = selectedIds.size ? ` <div class="he-hist-bulkbar"><span style="font-size:13.5px;font-weight:560;">${selectedIds.size} selected</span><div style="display:flex;gap:8px;">
 <button type="button" class="he-btn he-btn--sm he-btn--neutral" id="he-hist-unselect">Cancel</button><button type="button" class="he-btn he-btn--sm he-btn--danger" id="he-hist-bulk-del">Delete</button></div>
 </div>` : ''; let sectionsHtml = ''; if (!filtered.length) {
 sectionsHtml = `<section class="he-section"><div class="he-card"><div class="he-row"><span class="he-row-sub">${q ? 'No history entries match your search.' : 'Your browsing history is empty.'}</span></div></div></section>`;
-} else if (viewMode === 'group') { const bySite = new Map(); for (const h of filtered) { const site = hostOf(h.url) || 'Other'; if (!bySite.has(site)) bySite.set(site, []); bySite.get(site).push(h); }
+} else if (uiState.histViewMode === 'group') { const bySite = new Map(); for (const h of filtered) { const site = hostOf(h.url) || 'Other'; if (!bySite.has(site)) bySite.set(site, []); bySite.get(site).push(h); }
 sectionsHtml = [...bySite.entries()].map(([site, items]) => ` <section class="he-section"><h2 class="he-section-title">${esc(site)} <span style="opacity:.6;font-weight:450;">(${items.length})</span></h2>
 <div class="he-card"> ${items.map((h) => {
 const checked = selectedIds.has(h.id); const tStr = new Date(h.visitedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
@@ -1114,26 +1307,47 @@ return ` <div class="he-hist-row ${checked ? 'is-selected' : ''}"><input type="c
 <span class="he-hist-time">${esc(tStr)}</span><button type="button" class="he-hist-link" data-hist-open="${esc(h.url)}" title="${esc(h.url)}">
 <span class="he-row-icon">${faviconSvgForUrl ? faviconSvgForUrl(h.url) : ICONS.history}</span><span class="he-hist-title">${esc(cleanHistoryTitle(h))}</span><span class="he-hist-host">${esc(host)}</span></button>
 <button type="button" class="he-icon-btn" data-hist-del="${esc(h.id)}" title="Remove from history" aria-label="Remove from history">${ICONS.close}</button></div>`;
-}).join('')} </div></section> `).join(''); } mainEl.innerHTML = `<div class="he-container">${bulkHtml}${sectionsHtml}</div>`;
-mainEl.querySelectorAll('[data-hist-open]').forEach((r) => r.addEventListener('click', () => api.createTab(r.dataset.histOpen)));
-mainEl.querySelectorAll('[data-hist-del]').forEach((b) => b.addEventListener('click', () => { selectedIds.delete(b.dataset.histDel); api.removeHistoryItem(b.dataset.histDel); }));
+}).join('')} </div></section> `).join(''); } mainEl.innerHTML = `<div class="he-container">${bulkHtml}${sectionsHtml}</div>`; mainEl.scrollTop = prevTop;
+mainEl.querySelectorAll('[data-hist-open]').forEach((r) => r.addEventListener('click', () => ctx.api.createTab(r.dataset.histOpen)));
+mainEl.querySelectorAll('[data-hist-del]').forEach((b) => b.addEventListener('click', async () => {
+selectedIds.delete(b.dataset.histDel); await ctx.api.removeHistoryItem(b.dataset.histDel);
+if (uiState.histQuery.trim()) runHistorySearch(mainEl, uiState.histQuery); }));
 mainEl.querySelectorAll('[data-hist-check]').forEach((cb) => cb.addEventListener('change', () => { if (cb.checked) selectedIds.add(cb.dataset.histCheck); else selectedIds.delete(cb.dataset.histCheck); renderList(mainEl);
 })); mainEl.querySelector('#he-hist-unselect')?.addEventListener('click', () => { selectedIds.clear(); renderList(mainEl); }); mainEl.querySelector('#he-hist-bulk-del')?.addEventListener('click', async () => {
-const ids = [...selectedIds]; selectedIds.clear(); for (const id of ids) await api.removeHistoryItem(id); }); } container.innerHTML = ` <div class="he-shell"><header class="he-toolbar">
-<h1 class="he-toolbar-title">History</h1><div class="he-toolbar-center"><div class="he-search-wrap"> ${ICONS.search} <input class="he-search-input" id="he-hist-search" placeholder="Search history" /></div>
+const ids = [...selectedIds]; selectedIds.clear(); for (const id of ids) await ctx.api.removeHistoryItem(id);
+if (uiState.histQuery.trim()) runHistorySearch(mainEl, uiState.histQuery); else renderList(mainEl); }); }
+ctx.renderList = renderList; ctx.runHistorySearch = runHistorySearch;
+const existingMain = container.dataset.hePage === 'history' ? container.querySelector('#he-hist-main') : null;
+if (existingMain) {
+const searchEl = container.querySelector('#he-hist-search');
+if (searchEl && document.activeElement !== searchEl && searchEl.value !== uiState.histQuery) searchEl.value = uiState.histQuery;
+container.querySelectorAll('[data-hist-view]').forEach((b) => b.classList.toggle('is-active', (b.dataset.histView || 'date') === uiState.histViewMode));
+renderList(existingMain);
+const rev = appState.historyRevision ?? -1;
+if (uiState.histQuery.trim() && rev !== uiState.lastHistRev) { uiState.lastHistRev = rev; runHistorySearch(existingMain, uiState.histQuery); }
+return; }
+uiState.lastHistRev = appState.historyRevision ?? -1;
+container.dataset.hePage = 'history';
+container.innerHTML = ` <div class="he-shell"><header class="he-toolbar">
+<h1 class="he-toolbar-title">History</h1><div class="he-toolbar-center"><div class="he-search-wrap"> ${ICONS.search} <input class="he-search-input" id="he-hist-search" placeholder="Search history" value="${esc(uiState.histQuery)}" /></div>
 </div><div class="he-toolbar-actions"></div></header><div class="he-body"><nav class="he-nav" aria-label="History sections">
-<button type="button" class="he-nav-item is-active" data-hist-view="date">${ICONS.history}<span>By date</span></button>
-<button type="button" class="he-nav-item" data-hist-view="group">${ICONS.globe || ICONS.history}<span>By group</span></button><div class="he-nav-sep"></div>
+<button type="button" class="he-nav-item ${uiState.histViewMode === 'date' ? 'is-active' : ''}" data-hist-view="date">${ICONS.history}<span>By date</span></button>
+<button type="button" class="he-nav-item ${uiState.histViewMode === 'group' ? 'is-active' : ''}" data-hist-view="group">${ICONS.globe || ICONS.history}<span>By group</span></button><div class="he-nav-sep"></div>
 <button type="button" class="he-nav-item" id="he-hist-clear-link">${ICONS.trash}<span>Delete browsing data</span></button></nav><main class="he-main" id="he-hist-main"></main></div></div>
-`; const mainEl = container.querySelector('#he-hist-main'); container.querySelector('#he-hist-search').addEventListener('input', (e) => { query = e.target.value; renderList(mainEl); });
-container.querySelectorAll('[data-hist-view]').forEach((btn) => { btn.addEventListener('click', () => { viewMode = btn.dataset.histView || 'date';
-container.querySelectorAll('[data-hist-view]').forEach((b) => b.classList.toggle('is-active', b === btn)); renderList(mainEl); }); });
-container.querySelector('#he-hist-clear-link').addEventListener('click', () => window.__heliumModal?.('delete-data')); renderList(mainEl); } function renderDownloadsApp(container, appState, api, showToast) {
-ensureWebUiStyles(); let query = ''; const downloads = appState.downloads || []; function renderList(mainEl) { const q = query.trim().toLowerCase(); const filtered = downloads.filter((d) => {
+`; const mainEl = container.querySelector('#he-hist-main');
+mainEl.addEventListener('scroll', () => { uiState.histScrollTop = mainEl.scrollTop; });
+container.querySelector('#he-hist-search').addEventListener('input', (e) => { uiState.histQuery = e.target.value; ctx.runHistorySearch(mainEl, uiState.histQuery); });
+container.querySelectorAll('[data-hist-view]').forEach((btn) => { btn.addEventListener('click', () => { uiState.histViewMode = btn.dataset.histView || 'date';
+container.querySelectorAll('[data-hist-view]').forEach((b) => b.classList.toggle('is-active', b === btn)); ctx.renderList(mainEl); }); });
+container.querySelector('#he-hist-clear-link').addEventListener('click', () => window.__heliumModal?.('delete-data'));
+renderList(mainEl); if (uiState.histQuery.trim()) runHistorySearch(mainEl, uiState.histQuery); } function renderDownloadsApp(container, appState, api, showToast) {
+ensureWebUiStyles(); const downloads = appState.downloads || [];
+const ctx = container.__heCtx || (container.__heCtx = {}); ctx.api = api; ctx.showToast = showToast;
+function renderList(mainEl) { const prevTop = mainEl.scrollTop || uiState.dlScrollTop || 0; const q = uiState.dlQuery.trim().toLowerCase(); const filtered = downloads.filter((d) => {
 const name = String(d.filename || d.fileName || '').toLowerCase(); const url = String(d.url || '').toLowerCase(); return !q || name.includes(q) || url.includes(q); }); mainEl.innerHTML = `
 <div class="he-container"><section class="he-section"><h2 class="he-section-title">Downloads</h2><div class="he-card"> ${filtered.length ? filtered.map((d) => {
 const name = d.filename || d.fileName || 'Download'; const st = String(d.state || '').toLowerCase(); const isDone = st === 'completed' || st === 'complete';
-const isActive = st === 'downloading' || st === 'progressing' || st === 'in-progress' || st === 'paused'; const isFailed = st === 'interrupted' || st === 'cancelled' || st === 'canceled';
+const isActive = st === 'downloading' || st === 'progressing' || st === 'in-progress' || st === 'paused'; const isFailed = st === 'interrupted' || st === 'cancelled' || st === 'canceled' || st === 'failed';
 const sizeStr = d.size || formatBytesHuman(d.totalBytes || d.receivedBytes); const ts = d.updatedAt || d.completedAt || d.startedAt;
 const timeStr = d.time || (ts && !Number.isNaN(new Date(ts).getTime()) ? new Date(ts).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }) : '');
 const statusStr = isDone ? '' : (st === 'paused' ? 'Paused' : isActive ? (d.totalBytes > 0 ? `Downloading ${Math.min(100, Math.round((Number(d.receivedBytes || 0) / Number(d.totalBytes)) * 100))}%` : 'Downloading…') : (st ? st[0].toUpperCase() + st.slice(1) : ''));
@@ -1148,17 +1362,28 @@ ${isActive ? `<button type="button" class="he-btn he-btn--sm he-btn--neutral" da
 ${d.url ? `<button type="button" class="he-btn he-btn--sm he-btn--neutral" data-dl-copy="${esc(d.url)}">Copy link</button>` : ''}
 <button type="button" class="he-icon-btn" data-dl-del="${esc(d.id)}" title="Remove from list" aria-label="Remove download">${ICONS.close}</button></div></div>`;
 }).join('') : '<div class="he-row"><span class="he-row-sub">Files you download appear here.</span></div>'} </div></section></div>
-`; mainEl.querySelectorAll('[data-dl-open]').forEach((b) => b.addEventListener('click', () => api.openDownload?.(b.dataset.dlOpen)));
-mainEl.querySelectorAll('[data-dl-show]').forEach((b) => b.addEventListener('click', () => api.showDownload?.(b.dataset.dlShow)));
-mainEl.querySelectorAll('[data-dl-retry]').forEach((b) => b.addEventListener('click', () => api.retryDownload?.(b.dataset.dlRetry)));
-mainEl.querySelectorAll('[data-dl-act]').forEach((b) => b.addEventListener('click', () => api.downloadAction?.(b.dataset.dlId, b.dataset.dlAct)));
-mainEl.querySelectorAll('[data-dl-copy]').forEach((b) => b.addEventListener('click', () => { api.copyText(b.dataset.dlCopy); showToast('Download URL copied'); }));
-mainEl.querySelectorAll('[data-dl-del]').forEach((b) => b.addEventListener('click', () => api.removeDownloadRecord(b.dataset.dlDel))); } container.innerHTML = ` <div class="he-shell">
+`; mainEl.scrollTop = prevTop;
+mainEl.querySelectorAll('[data-dl-open]').forEach((b) => b.addEventListener('click', () => ctx.api.openDownload?.(b.dataset.dlOpen)));
+mainEl.querySelectorAll('[data-dl-show]').forEach((b) => b.addEventListener('click', () => ctx.api.showDownload?.(b.dataset.dlShow)));
+mainEl.querySelectorAll('[data-dl-retry]').forEach((b) => b.addEventListener('click', () => ctx.api.retryDownload?.(b.dataset.dlRetry)));
+mainEl.querySelectorAll('[data-dl-act]').forEach((b) => b.addEventListener('click', () => ctx.api.downloadAction?.(b.dataset.dlId, b.dataset.dlAct)));
+mainEl.querySelectorAll('[data-dl-copy]').forEach((b) => b.addEventListener('click', () => { ctx.api.copyText(b.dataset.dlCopy); ctx.showToast('Download URL copied'); }));
+mainEl.querySelectorAll('[data-dl-del]').forEach((b) => b.addEventListener('click', () => ctx.api.removeDownloadRecord(b.dataset.dlDel))); }
+ctx.renderList = renderList;
+const existingMain = container.dataset.hePage === 'downloads' ? container.querySelector('#he-dl-main') : null;
+if (existingMain) {
+const searchEl = container.querySelector('#he-dl-search');
+if (searchEl && document.activeElement !== searchEl && searchEl.value !== uiState.dlQuery) searchEl.value = uiState.dlQuery;
+renderList(existingMain); return; }
+container.dataset.hePage = 'downloads';
+container.innerHTML = ` <div class="he-shell">
 <header class="he-toolbar he-toolbar--no-nav"><h1 class="he-toolbar-title">Downloads</h1><div class="he-toolbar-center"><div class="he-search-wrap"> ${ICONS.search}
-<input class="he-search-input" id="he-dl-search" placeholder="Search downloads" /></div></div><div class="he-toolbar-actions">
+<input class="he-search-input" id="he-dl-search" placeholder="Search downloads" value="${esc(uiState.dlQuery)}" /></div></div><div class="he-toolbar-actions">
 <button type="button" class="he-btn he-btn--sm he-btn--neutral" id="he-dl-clear">Clear all</button></div></header><div class="he-body"><main class="he-main" id="he-dl-main"></main></div></div>
-`; const mainEl = container.querySelector('#he-dl-main'); container.querySelector('#he-dl-search').addEventListener('input', (e) => { query = e.target.value; renderList(mainEl); });
-container.querySelector('#he-dl-clear').addEventListener('click', () => api.clearCompletedDownloads()); renderList(mainEl); } function renderSidePanelBody(container, view, appState, api, showToast, faviconSvgForUrl) {
+`; const mainEl = container.querySelector('#he-dl-main');
+mainEl.addEventListener('scroll', () => { uiState.dlScrollTop = mainEl.scrollTop; });
+container.querySelector('#he-dl-search').addEventListener('input', (e) => { uiState.dlQuery = e.target.value; ctx.renderList(mainEl); });
+container.querySelector('#he-dl-clear').addEventListener('click', () => ctx.api.clearCompletedDownloads()); renderList(mainEl); } function renderSidePanelBody(container, view, appState, api, showToast, faviconSvgForUrl) {
 ensureWebUiStyles(); const ap = appState.settings.appearance; if (view === 'bookmarks') { const list = appState.bookmarks || []; container.innerHTML = ` <div class="he-sp-wrap">
 <div class="he-sp-card" style="padding:4px 8px;"> ${list.length ? list.map((b) => ` <div class="he-sp-mini-row" style="cursor:pointer;justify-content:flex-start;gap:10px;" data-sp-open="${esc(b.url)}">
 <span class="he-row-icon" style="width:16px;height:16px;">${faviconSvgForUrl ? faviconSvgForUrl(b.url) : ICONS.bookmarks}</span>

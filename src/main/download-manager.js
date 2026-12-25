@@ -31,6 +31,12 @@ const persistableDownloadUrl = (v) => {
   const t = v.trim(), comma = /^data:/i.test(t) ? t.indexOf(',') : -1;
   return comma !== -1 ? `${t.slice(0, Math.min(comma, 255))},` : t;
 };
+const normalizeMode = (m) => (m === true || m === 'private' || m?.privateMode === true || m?.mode === 'private' ? 'private' : 'normal');
+const normalizeIdArgs = (idOrOpts, modeOrPrivate = 'normal') => (
+  idOrOpts && typeof idOrOpts === 'object'
+    ? { id: idOrOpts.id, mode: normalizeMode(idOrOpts.mode ?? idOrOpts.privateMode ?? modeOrPrivate) }
+    : { id: idOrOpts, mode: normalizeMode(modeOrPrivate) }
+);
 
 class DownloadManager {
   constructor({
@@ -144,7 +150,7 @@ class DownloadManager {
       Object.assign(record, { errorMessage: message, endedAt: nowValue(this.now).toISOString() });
       this.active.delete(record.id);
       this.clearActionPending(record);
-      this.releaseTarget(record.targetPath, record.state !== 'completed');
+      this.releaseTarget(record.targetPath, record.state !== 'completed' && !record._existedBefore);
       const autoDrop = !record.privateMode && record.state === 'completed' && this.settings().downloads?.removeCompleted === 'after-download';
       if (autoDrop) try { this.store?.removeDownload?.(record.id); } catch {}
       else this.persist(record);
@@ -162,7 +168,7 @@ class DownloadManager {
     const retryKey = `${webContents?.id ?? ''}|${url || ''}`, pendingRetry = this.pendingRetries.get(retryKey);
     if (pendingRetry) { previousAttemptId = pendingRetry.previousAttemptId; this.pendingRetries.delete(retryKey); }
     const record = {
-      id: this.crypto.randomUUID(), url: url || persistableDownloadUrl(rawUrl), filename, targetPath, startedAt: nowValue(this.now).toISOString(), endedAt: null,
+      id: this.crypto.randomUUID(), url: url || persistableDownloadUrl(rawUrl), filename, targetPath, savePath: targetPath, startedAt: nowValue(this.now).toISOString(), endedAt: null,
       receivedBytes: 0, totalBytes: finiteBytes(item.getTotalBytes?.()), state: 'starting', dangerCapability: 'unavailable', privateMode: Boolean(privateMode),
       ownerId, notificationOwnerId: ownerId, sourceTabId: sourceTabId || (webContents?.id === undefined ? null : String(webContents.id)),
       sourceDomain: sourceDomain(url || rawUrl), previousAttemptId: typeof previousAttemptId === 'string' ? previousAttemptId : null,
@@ -175,12 +181,33 @@ class DownloadManager {
     try { this.onState(); } catch {}
 
     const finish = (state, msg = null) => this.finishRecord(record, state, msg);
-    const setTarget = (selected = targetPath) => {
+    const setTarget = (selected = targetPath, { explicit = false } = {}) => {
       if (selected !== targetPath) {
         if (typeof selected !== 'string' || !this.path.isAbsolute?.(selected)) return finish('failed', 'The selected save location is invalid.');
         this.releaseTarget(targetPath, true);
-        try { record.targetPath = this.reserveTarget(safeFilename(this.path.basename(selected)), this.path.dirname(selected)); }
-        catch { return finish('failed', 'The selected save location is unavailable.'); }
+        if (explicit) {
+          const dir = this.path.dirname(selected);
+          const exactPath = this.path.join(dir, safeFilename(this.path.basename(selected)));
+          try {
+            if (typeof this.fs.statSync === 'function' && !this.fs.statSync(dir).isDirectory()) throw new Error('Not a directory');
+            let existedBefore = false;
+            if (exactPath !== targetPath) {
+              if (typeof this.fs.existsSync === 'function') existedBefore = Boolean(this.fs.existsSync(exactPath));
+              else if (typeof this.fs.statSync === 'function') { try { this.fs.statSync(exactPath); existedBefore = true; } catch {} }
+            }
+            record._existedBefore = existedBefore;
+            this.reservedTargets.add(exactPath);
+            record.targetPath = exactPath;
+            record.savePath = exactPath;
+            record.filename = this.path.basename(exactPath);
+          } catch { return finish('failed', 'The selected save location is unavailable.'); }
+        } else {
+          try {
+            record.targetPath = this.reserveTarget(safeFilename(this.path.basename(selected)), this.path.dirname(selected));
+            record.savePath = record.targetPath;
+          } catch { return finish('failed', 'The selected save location is unavailable.'); }
+        }
+        this.persist(record);
       }
       try { item.setSavePath?.(record.targetPath); return true; } catch { return finish('failed', 'The download could not be saved.'); }
     };
@@ -203,16 +230,18 @@ class DownloadManager {
       try { item.pause?.(); } catch {}
       const owner = this.ownerResolver?.(webContents) || null;
       this.chooseSavePath(item, targetPath, ownerWindow || owner?.browserWindow || this.resolveOwnerWindow(webContents), owner).then((selected) => {
-        if (selected) { if (setTarget(selected)) try { item.resume?.(); } catch { finish('failed', 'The download could not be resumed.'); } }
+        if (!this.active.has(record.id)) return;
+        if (selected) { if (setTarget(selected, { explicit: true })) try { item.resume?.(); } catch { finish('failed', 'The download could not be resumed.'); } }
         else { try { item.cancel?.(); } catch {} if (this.active.has(record.id)) finish('cancelled', 'The download was cancelled because no save location was selected.'); }
-      }).catch(() => finish('failed', 'The save dialog could not be opened.'));
+      }).catch(() => { if (this.active.has(record.id)) finish('failed', 'The save dialog could not be opened.'); });
     } else setTarget(targetPath);
     return record.id;
   }
 
   recordFor(id, mode = 'normal') {
+    const m = normalizeMode(mode);
     const a = this.active.get(id)?.record;
-    return a && (mode === 'private') === Boolean(a.privateMode) ? a : ((mode === 'private' ? this.privateRecords.get(id) : this.store?.getDownload?.(id)) || null);
+    return a && (m === 'private') === Boolean(a.privateMode) ? a : ((m === 'private' ? this.privateRecords.get(id) : this.store?.getDownload?.(id)) || null);
   }
   summary(r) {
     return r ? {
@@ -224,8 +253,8 @@ class DownloadManager {
       actionPending: r.actionPending ? { action: r.actionPending.action } : null, error: r.errorMessage || null,
     } : null;
   }
-  list(mode = 'normal') { return (mode === 'private' ? [...this.privateRecords.values()] : this.store?.data?.downloads || []).map((r) => this.summary(r)); }
-  getActiveRecords(privateMode = false) { return [...this.active.values()].map((e) => e.record).filter((r) => Boolean(r.privateMode) === Boolean(privateMode) && ACTIVE_STATES.has(r.state)); }
+  list(mode = 'normal') { return (normalizeMode(mode) === 'private' ? [...this.privateRecords.values()] : this.store?.data?.downloads || []).map((r) => this.summary(r)); }
+  getActiveRecords(privateMode = false) { const priv = normalizeMode(privateMode) === 'private'; return [...this.active.values()].map((e) => e.record).filter((r) => Boolean(r.privateMode) === priv && ACTIVE_STATES.has(r.state)); }
   getActivePrivateRecords() { return this.getActiveRecords(true); }
   rehomeOwner(closedOwnerId, nextOwnerId) {
     if (typeof closedOwnerId !== 'string' || typeof nextOwnerId !== 'string' || closedOwnerId === nextOwnerId) return false;
@@ -235,7 +264,8 @@ class DownloadManager {
     return changed;
   }
 
-  async cancelAndWait({ privateMode = false } = {}) {
+  async cancelAndWait(opts = {}) {
+    const privateMode = normalizeMode(opts) === 'private';
     await Promise.all(this.getActiveRecords(privateMode).map((record) => new Promise((resolve) => {
       const { item } = this.active.get(record.id);
       let settled = false, timer = null;
@@ -261,7 +291,10 @@ class DownloadManager {
   }
   async cancelPrivateAndWait() { return this.cancelAndWait({ privateMode: true }); }
 
-  action({ id, action, mode = 'normal' } = {}) {
+  action(idOrOpts, actionArg, modeArg = 'normal') {
+    const { id, action, mode } = (idOrOpts && typeof idOrOpts === 'object')
+      ? { id: idOrOpts.id, action: idOrOpts.action, mode: normalizeMode(idOrOpts.mode ?? idOrOpts.privateMode ?? 'normal') }
+      : { id: idOrOpts, action: actionArg, mode: normalizeMode(modeArg) };
     const active = ['pause', 'resume', 'cancel'].includes(action) ? this.active.get(id) : null;
     if (!active || (mode === 'private') !== Boolean(active.record.privateMode)) return false;
     const { item, record } = active;
@@ -286,7 +319,8 @@ class DownloadManager {
     return true;
   }
 
-  retry({ id, mode = 'normal' } = {}) {
+  retry(idOrOpts, modeArg = 'normal') {
+    const { id, mode } = normalizeIdArgs(idOrOpts, modeArg);
     const record = this.recordFor(id, mode), url = record && RETRYABLE_STATES.has(record.state) && httpUrl(record.url);
     if (!url) return false;
     const webContents = this.runtimeFor(record)?.webContents;
@@ -303,13 +337,15 @@ class DownloadManager {
 
   shellAction(id, mode, method) {
     const record = this.recordFor(id, mode);
-    if (!record || record.state !== 'completed' || !this.path.isAbsolute?.(record.targetPath)) return false;
-    this.shell?.[method]?.(record.targetPath);
+    const fp = record?.targetPath || record?.savePath;
+    if (!record || record.state !== 'completed' || !this.path.isAbsolute?.(fp)) return false;
+    this.shell?.[method]?.(fp);
     return true;
   }
-  open({ id, mode = 'normal' } = {}) { return this.shellAction(id, mode, 'openPath'); }
-  show({ id, mode = 'normal' } = {}) { return this.shellAction(id, mode, 'showItemInFolder'); }
-  removeRecord({ id, mode = 'normal' } = {}) {
+  open(idOrOpts, modeArg = 'normal') { const { id, mode } = normalizeIdArgs(idOrOpts, modeArg); return this.shellAction(id, mode, 'openPath'); }
+  show(idOrOpts, modeArg = 'normal') { const { id, mode } = normalizeIdArgs(idOrOpts, modeArg); return this.shellAction(id, mode, 'showItemInFolder'); }
+  removeRecord(idOrOpts, modeArg = 'normal') {
+    const { id, mode } = normalizeIdArgs(idOrOpts, modeArg);
     const record = this.recordFor(id, mode);
     if (!record || ACTIVE_STATES.has(record.state)) return false;
     const changed = mode === 'private' ? this.privateRecords.delete(id) : Boolean(this.store?.removeDownload?.(id));
@@ -317,8 +353,9 @@ class DownloadManager {
     return changed;
   }
   clearRecords(mode, completedOnly) {
+    const m = normalizeMode(mode);
     let changed = false;
-    if (mode === 'private') {
+    if (m === 'private') {
       for (const [id, r] of this.privateRecords) if (!completedOnly || r.state === 'completed') { this.privateRecords.delete(id); this.runtime.delete(id); changed = true; }
       if (!completedOnly) this.runtime.clear();
     } else changed = Boolean(completedOnly ? this.store?.clearCompletedDownloads?.() : this.store?.clearDownloads?.());
@@ -330,7 +367,7 @@ class DownloadManager {
   clearPrivate() {
     for (const [id, { item, record }] of this.active) if (record.privateMode) {
       try { item.cancel?.(); } catch {}
-      this.releaseTarget(record.targetPath, true);
+      this.releaseTarget(record.targetPath, !record._existedBefore);
       this.active.delete(id); this.runtime.delete(id);
     }
     this.privateRecords.clear(); this.onState();
