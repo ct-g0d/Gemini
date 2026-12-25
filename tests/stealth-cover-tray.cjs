@@ -697,6 +697,43 @@ app.whenReady().then(async () => {
   winCtrl.close();
   assert.equal(winCtrl.closed, false);
 
+  // Direct close (x) while in browser mode -> restoreFromTray must paint stealth cover on shell BEFORE setOpacity(1)
+  controller.restoreFromTray();
+  await new Promise((r) => setTimeout(r, 150));
+  winCtrl.exitStealthCover('shortcut');
+  await new Promise((r) => setTimeout(r, 350));
+  await winCtrl.stealthCoverView.webContents.executeJavaScript(\`document.body.style.backgroundColor = 'rgb(0, 255, 0)'\`);
+  await new Promise((r) => setTimeout(r, 120));
+  const origSetOpacity = winCtrl.browserWindow.setOpacity.bind(winCtrl.browserWindow);
+  let shellRgbAtReveal = null;
+  let shellCapturePromise = null;
+  winCtrl.browserWindow.setOpacity = (v) => {
+    if (v === 1 && !shellCapturePromise) {
+      shellCapturePromise = winCtrl.browserWindow.webContents.capturePage().then((img) => {
+        const sz = img.getSize();
+        const bmp = img.toBitmap();
+        const i = (Math.floor(sz.height * 0.015) * sz.width + Math.floor(sz.width * 0.5)) * 4;
+        shellRgbAtReveal = [bmp[i + 2], bmp[i + 1], bmp[i]];
+      });
+    }
+    origSetOpacity(v);
+  };
+  winCtrl.browserWindow.close();
+  assert.equal(winCtrl.closed, false, 'direct browser-mode close hides to tray');
+  assert.equal(winCtrl.hiddenToTray, true);
+  assert.equal(winCtrl.browserWindow.getOpacity(), 0);
+  await new Promise((r) => setTimeout(r, 400));
+  controller.restoreFromTray();
+  for (let i = 0; i < 30; i++) {
+    if (winCtrl.browserWindow.getOpacity() === 1) break;
+    await new Promise((r) => setTimeout(r, 30));
+  }
+  assert.equal(winCtrl.browserWindow.getOpacity(), 1, 'direct-close tray restore reaches full opacity');
+  if (shellCapturePromise) await shellCapturePromise;
+  winCtrl.browserWindow.setOpacity = origSetOpacity;
+  assert.ok(shellRgbAtReveal && shellRgbAtReveal[1] > 200 && shellRgbAtReveal[0] < 40 && shellRgbAtReveal[2] < 40,
+    'shell has already painted stealth cover (green) at exact moment setOpacity(1) fires after direct browser-mode close; got ' + JSON.stringify(shellRgbAtReveal));
+
   const cookiesAfter = await sessionManager.getNormalSession().cookies.get({ url: ${JSON.stringify(baseUrl)} });
   assert.ok(cookiesAfter.some((c) => c.name === 'auth_token' && c.value === 'keep_me_signed_in'), 'cookies preserved after tray cycles');
 

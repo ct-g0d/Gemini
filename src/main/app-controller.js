@@ -599,7 +599,7 @@ class AppController {
     t.hiddenToTray = false;
     if (mask && t.prepareForTrayReveal?.() === false) return t;
     if (t.browserWindow.isMinimized?.()) t.browserWindow.restore?.();
-    t.browserWindow.show?.(); t.browserWindow.focus?.(); if (mask) t.revealAfterPaint?.(); return t;
+    t.browserWindow.show?.(); t.browserWindow.focus?.(); if (mask) t.revealAfterPaint?.({ waitForCover: true }); return t;
   }
   restoreFromTray() { const t = this.normalWindows.find((c) => !c.closed && c.hiddenToTray) || [...this.windows.values()].find((c) => !c.closed && c.hiddenToTray); return t ? this.revealWindow(t, true) : this.activate(); }
   activate() { const e = this.normalWindows.find((c) => !c.closed) || [...this.windows.values()].find((c) => !c.closed); return e ? this.revealWindow(e, false) : this.createWindow({ mode: 'normal' }); }

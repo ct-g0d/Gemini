@@ -149,7 +149,7 @@ class WindowController {
       }
     });
     bw.on?.('hide', () => { if (!this.closed && !this.isQuitting() && this.stealthEnabled && !this.stealthCover) this.enterStealthCover('hide'); });
-    bw.on?.('show', () => { if (!this.closed && !this.revealInFlight && !this.screenLocked && this.stealthEnabled && bw.getOpacity?.() < 1) this.revealAfterPaint(); });
+    bw.on?.('show', () => { if (!this.closed && !this.revealInFlight && !this.screenLocked && this.stealthEnabled && bw.getOpacity?.() < 1) this.revealAfterPaint({ waitForCover: true }); });
     const syncShellResize = () => {
       if (this.closed || this.browserWindow.isDestroyed?.() || this.browserWindow.isMinimized?.()) return;
       const nextShell = this.measureShellViewport();
@@ -474,7 +474,14 @@ class WindowController {
     if (!this.stealthEnabled) return true;
     try { this.browserWindow.setOpacity?.(STEALTH_MASK_OPACITY); } catch {}
     if (!this.stealthCover) this.enterStealthCover('tray-restore');
-    else { this.tabs.setViewsSuppressed(true); this.mountStealthCoverTopmost(); this.emitState({ immediate: true }); }
+    else {
+      this.tabs.setViewsSuppressed(true);
+      const v = this.mountStealthCoverTopmost();
+      try { v?.webContents?.setBackgroundThrottling?.(false); } catch {}
+      this.emitState({ immediate: true });
+    }
+    try { this.stealthCoverView?.webContents?.invalidate?.(); } catch {}
+    try { this.shellWebContents?.invalidate?.(); } catch {}
     this.revealInFlight = true; return true;
   }
   revealAfterPaint({ waitForCover = false } = {}) {
@@ -492,17 +499,16 @@ class WindowController {
       if (gen !== this.revealGeneration || this.closed || this.screenLocked) return;
       if (this.revealTimer) { clearTimeout(this.revealTimer); this.revealTimer = null; }
       try { if (this.browserWindow.getOpacity?.() === 0) this.browserWindow.setOpacity(STEALTH_MASK_OPACITY); } catch {}
-      this.revealTimer = setTimeout(finish, 90); this.revealTimer.unref?.();
+      this.revealTimer = setTimeout(finish, 135); this.revealTimer.unref?.();
       const coverWc = this.stealthCoverView?.webContents;
       const shellWc = this.shellWebContents;
+      const waitFrames = 'new Promise((r)=>requestAnimationFrame(()=>requestAnimationFrame(()=>requestAnimationFrame(r))))';
       const waits = [];
       if (coverWc && !coverWc.isDestroyed?.() && typeof coverWc.executeJavaScript === 'function') {
-        waits.push(coverWc.executeJavaScript('new Promise((r)=>requestAnimationFrame(()=>requestAnimationFrame(r)))'));
+        waits.push(coverWc.executeJavaScript(waitFrames));
       }
-      if (waitForCover && shellWc && shellWc !== coverWc && !shellWc.isDestroyed?.() && typeof shellWc.executeJavaScript === 'function') {
-        waits.push(shellWc.executeJavaScript('new Promise((r)=>requestAnimationFrame(()=>requestAnimationFrame(r)))'));
-      } else if (!waits.length && shellWc && !shellWc.isDestroyed?.() && typeof shellWc.executeJavaScript === 'function') {
-        waits.push(shellWc.executeJavaScript('new Promise((r)=>requestAnimationFrame(()=>requestAnimationFrame(r)))'));
+      if (shellWc && shellWc !== coverWc && !shellWc.isDestroyed?.() && typeof shellWc.executeJavaScript === 'function') {
+        waits.push(shellWc.executeJavaScript(waitFrames));
       }
       if (waits.length === 1) Promise.resolve(waits[0]).then(finish, finish);
       else if (waits.length > 1) Promise.all(waits).then(finish, finish);
@@ -510,7 +516,7 @@ class WindowController {
     };
     if (waitForCover && this.stealthCoverView && !this.stealthCoverLoaded) {
       const coverWc = this.stealthCoverView.webContents;
-      if (coverWc && !coverWc.isDestroyed?.() && typeof coverWc.once === 'function') {
+      if (coverWc && !coverWc.isDestroyed?.() && typeof coverWc.once === 'function' && typeof coverWc.isLoading === 'function') {
         const events = ['dom-ready', 'did-finish-load', 'did-fail-load'];
         const onReady = () => { if (gen !== this.revealGeneration) return; if (this._revealCleanup) { this._revealCleanup(); this._revealCleanup = null; } startFrameWait(); };
         this._revealCleanup = () => { events.forEach((ev) => coverWc.removeListener?.(ev, onReady)); };
