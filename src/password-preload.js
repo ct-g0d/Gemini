@@ -35,28 +35,6 @@ try {
       },
       args: [authUa, nativeFirefoxUa],
     });
-  } else if (protocol === 'http:' || protocol === 'https:') {
-    const full = [...(process.versions.chrome || '144.0.0.0').split('.'), '0', '0', '0'].slice(0, 4).join('.');
-    const major = full.split('.')[0];
-    const platName = { darwin: 'macOS', linux: 'Linux' }[process.platform] || 'Windows';
-    const platVer = process.platform === 'win32' ? '15.0.0' : '';
-    const mkBrands = v => [{ brand: 'Not?A_Brand', version: v === major ? '99' : '99.0.0.0' }, { brand: 'Google Chrome', version: v }, { brand: 'Chromium', version: v }];
-    contextBridge.executeInMainWorld({
-      func: (brands, fullVersionList, uaFullVersion, platform, platformVersion) => {
-        try {
-          const high = { platformVersion, architecture: 'x86', bitness: '64', model: '', uaFullVersion, fullVersionList, wow64: false };
-          const base = { brands, mobile: false, platform };
-          const data = {
-            ...base,
-            getHighEntropyValues: async hints => (Array.isArray(hints) ? hints : []).reduce((o, k) => (Object.hasOwn(high, k) && (o[k] = high[k]), o), { ...base }),
-            toJSON: () => ({ ...base }),
-          };
-          if (typeof NavigatorUAData !== 'undefined' && NavigatorUAData.prototype) try { Object.setPrototypeOf(data, NavigatorUAData.prototype); } catch {}
-          Object.defineProperty(Navigator.prototype, 'userAgentData', { get: () => data, configurable: true });
-        } catch {}
-      },
-      args: [mkBrands(major), mkBrands(full), full, platName, platVer],
-    });
   }
 } catch {}
 

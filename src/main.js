@@ -330,6 +330,7 @@ function buildControllers() {
     acceptLanguagesProvider: () => browserAcceptLanguages(app.getPreferredSystemLanguages?.()),
     proxySettingsProvider: () => store.getSettingsRaw()?.privacy || {},
     privacySettingsProvider: () => store.getSettingsRaw()?.privacy || {},
+    languagesSettingsProvider: () => store.getSettingsRaw()?.languages || {},
     ublockEnabledProvider: () => store.data?.ublockEnabled !== false,
     onBlockedRequest: (wcId) => {
       store.incrementUblockBlocked();
@@ -384,6 +385,7 @@ function buildControllers() {
   appController.setPopupManager(new PopupManager({
     iconPath: appIconPath(),
     remotePreloadPath: path.join(__dirname, 'password-preload.js'),
+    isDarkTheme: () => preferDarkSurface(),
     onPopupCreated: (popupWc, info) => sessionManager.trackWebContents(popupWc, info?.url || ''),
   }));
   appController.setCertificateManager(new CertificateManager());
@@ -468,6 +470,8 @@ if (!hasSingleInstanceLock) {
     if (stealthEnabled && powerMonitor?.on) {
       powerMonitor.on('lock-screen', () => controller.enterStealthCoverAll?.('lock-screen'));
       powerMonitor.on('suspend', () => controller.enterStealthCoverAll?.('suspend'));
+      powerMonitor.on('unlock-screen', () => controller.handleScreenUnlockAll?.('unlock-screen'));
+      powerMonitor.on('resume', () => controller.handleScreenUnlockAll?.('resume'));
     }
     const gpuCrashTimestamps = [];
     app.on('child-process-gone', (_event, details = {}) => {
@@ -560,7 +564,16 @@ app.on('before-quit', (event) => {
   quitStorageFlushed = true;
   event.preventDefault();
   const finish = () => { try { app.quit(); } catch {} };
-  Promise.race([Promise.all(sessions.map((s) => Promise.resolve(s.flushStorageData?.()).catch(() => {}))), new Promise((r) => setTimeout(r, 1500))]).then(finish, finish);
+  const coe = appController?.store?.getSettingsRaw?.()?.privacy?.clearOnExit || {};
+  const ns = appController?.sessionManager?.normalSession;
+  const clearTasks = [];
+  if (ns && coe.cookies) clearTasks.push(Promise.resolve(ns.clearStorageData?.({ storages: ['cookies', 'localstorage', 'indexdb'] })).catch(() => {}));
+  if (ns && coe.cache) clearTasks.push(Promise.resolve(ns.clearCache?.()).catch(() => {}));
+  const runQuitWork = async () => {
+    if (clearTasks.length) await Promise.all(clearTasks);
+    await Promise.all(sessions.map((s) => Promise.resolve(s.flushStorageData?.()).catch(() => {})));
+  };
+  Promise.race([runQuitWork(), new Promise((r) => setTimeout(r, 1500))]).then(finish, finish);
 });
 
 app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit(); });

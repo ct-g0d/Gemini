@@ -1,5 +1,5 @@
 (function () {
-'use strict'; const api = window.gemini; if (!api) return; let webui = window.HeliumWebUI || null; let webuiLoadPromise = null;
+'use strict'; const api = window.gemini; if (!api) { document.documentElement.classList.remove('is-booting'); return; } let webui = window.HeliumWebUI || null; let webuiLoadPromise = null;
 function ensureWebUI() {
 if (window.HeliumWebUI) { webui = window.HeliumWebUI; return Promise.resolve(webui); }
 if (webuiLoadPromise) return webuiLoadPromise;
@@ -9,8 +9,9 @@ const s = document.createElement('script'); s.src = './webui-pages.js'; s.onload
 const $ = (id) => document.getElementById(id); const root = document.documentElement; const failedFavicons = new Set(); const faviconCache = new Map();
 document.addEventListener('error', (e) => {
 const img = e.target; if (!img || img.tagName !== 'IMG' || !img.classList.contains('h-fav-img')) return; const src = img.getAttribute('src') || ''; if (src) failedFavicons.add(src);
-img.closest('.h-fav-wrap')?.classList.add('is-fallback'); }, true); if (api.isOverlay) return; if (api.nativeTitleBar) document.body.classList.add('native-titlebar');
+img.closest('.h-fav-wrap')?.classList.add('is-fallback'); }, true); if (api.isOverlay) { root.classList.remove('is-booting'); return; } if (api.nativeTitleBar) document.body.classList.add('native-titlebar');
 if (api.startsInStealth) { document.body.classList.add('stealth-cover'); if (window.matchMedia?.('(prefers-color-scheme: dark)').matches) document.body.classList.add('stealth-dark'); const sb = $('stealth-bar'); if (sb) sb.hidden = false; }
+root.classList.remove('is-booting');
 const VEC = {
 tab: [24, '<path d="M4 18h16v-8h-6a0.96 0.96 0 0 1 -0.71 -0.29A0.96 0.96 0 0 1 13 9V6H4Zm0 2c-0.55 0 -1.02 -0.19 -1.41 -0.59A1.94 1.94 0 0 1 2 18V6c0 -0.55 0.2 -1.02 0.59 -1.41C2.98 4.2 3.45 4 4 4h16c0.55 0 1.02 0.2 1.41 0.59c0.39 0.39 0.59 0.86 0.59 1.41v12c0 0.55 -0.19 1.02 -0.59 1.41c-0.39 0.39 -0.86 0.59 -1.41 0.59Zm0 -2V6Z" fill="currentColor"/>'],
 newWindow: [16, '<path d="M3.65 13.73c-0.38 0 -0.71 -0.13 -0.98 -0.4a1.34 1.34 0 0 1 -0.4 -0.98V3.65c0 -0.38 0.13 -0.71 0.4 -0.98c0.27 -0.27 0.6 -0.4 0.98 -0.4h3.29c0.19 0 0.36 0.07 0.49 0.2a0.66 0.66 0 0 1 0.2 0.49a0.67 0.67 0 0 1 -0.2 0.49a0.66 0.66 0 0 1 -0.49 0.2H3.65v8.7h8.7V9.06c0 -0.19 0.07 -0.36 0.2 -0.49a0.66 0.66 0 0 1 0.49 -0.2c0.2 0 0.36 0.07 0.49 0.2a0.66 0.66 0 0 1 0.2 0.49v3.29c0 0.38 -0.13 0.71 -0.4 0.98c-0.27 0.27 -0.6 0.4 -0.98 0.4Zm6.99 -8.37H9.48a0.64 0.64 0 0 1 -0.65 -0.65a0.63 0.63 0 0 1 0.19 -0.46a0.63 0.63 0 0 1 0.46 -0.19h1.15v-1.14c0 -0.18 0.06 -0.34 0.19 -0.46a0.61 0.61 0 0 1 0.46 -0.19a0.63 0.63 0 0 1 0.46 0.19a0.63 0.63 0 0 1 0.19 0.47V4.07h1.15c0.18 0 0.34 0.06 0.47 0.19a0.63 0.63 0 0 1 0.19 0.46a0.64 0.64 0 0 1 -0.65 0.65h-1.15v1.14c0 0.18 -0.06 0.34 -0.19 0.47a0.61 0.61 0 0 1 -0.46 0.19a0.64 0.64 0 0 1 -0.65 -0.65Z" fill="currentColor"/>'],
@@ -100,12 +101,12 @@ const FAVICON_DL = vecSvg(VEC.download); const FAVICON_GLOBE = vecSvg(VEC.globe)
 const NTP_TILES = [ { title: 'Wikipedia',   url: 'https://wikipedia.org' }, { title: 'GitHub',      url: 'https://github.com' }, { title: 'Helium',      url: 'https://helium.computer' },
 { title: 'MDN Docs',    url: 'https://developer.mozilla.org' }, { title: 'Hacker News', url: 'https://news.ycombinator.com' },
 { title: 'NTS Radio',   url: 'https://nts.live/infinite-mixtapes' }, { title: 'Can I use',   url: 'https://caniuse.com/view-transitions' }, { title: 'Settings',    url: 'helium://settings/appearance' },
-]; let appState = null; let omniItems = []; let omniIndex = -1; let omniReqSeq = 0; let lastActiveTabId = null; let lastActiveUrl = null; let dragTabId = null; let tabDrag = null;
+]; let appState = null; let omniItems = []; let omniIndex = -1; let omniReqSeq = 0; let omniForQuery = ''; let omniArrowSelected = false; let omniOriginalInput = ''; let pendingOverlayFocusEl = null; let overlayFocusSeq = 0; let lastActiveTabId = null; let lastActiveUrl = null; let dragTabId = null; let tabDrag = null;
 let pendingRenderState = null; let verticalInitialized = false; let knownVerticalTabIds = new Set(); let lastVerticalRenderSig = ''; let verticalHoverBlockUntil = 0;
 let verticalFloatTimer = null; let splitDropTimer = null; let splitDropPendingSide = null; let toastTimer = null; let zenTopTimer = null; let zenSideTimer = null; let zenWindowTimer = null;
 let zenHoverTimer = null; let zenLastCursor = null; let zenSideContextOpen = false; let overlaySidebarHovered = false; let overlayZenTopHovered = false; let overlayWarmedForEdge = false; let progressTimer = null; let progressResetTimer = null; let lastProgressTabId = null;
 let lastProgressPct = 0; let dlStatePrimed = false; const dlStateById = new Map(); let hasUnseenDownload = false; let dlDonePulseTimer = null; let dlLastBubbleSig = '';
-let lastWindowMaximized = null; let lastWindowFullscreen = null; let findMatches = []; let findCursor = -1; let activeSubmenuKey = null; let heliumLogoSeq = 0; let tempContainerSeq = 0;
+let lastWindowMaximized = null; let lastWindowFullscreen = null; let findMatches = []; let findCursor = -1; let activeSubmenuKey = null; let heliumLogoSeq = 0; let tempContainerSeq = 0; let siteCookiesReqSeq = 0; let wheelZoomAcc = 0; let wheelZoomTimer = 0;
 let customVtabWidth = null;
 try {
 const savedW = Number(localStorage.getItem('helium_vtab_w')); if (savedW >= 160 && savedW <= 400) customVtabWidth = savedW;
@@ -200,6 +201,30 @@ function extractDomain(url) {
 if (!url || url === 'helium://newtab' || url === 'helium://split-view-new-tab') return 'New Tab'; if (url.startsWith('helium://')) return url.split('?')[0];
 try { return new URL(url).hostname.replace(/^www\./, '') || url; } catch { return url; } }
 function extractOrigin(url) { try { return new URL(url).origin; } catch { return ''; } }
+function looksLikeDirectUrl(raw) {
+const q = String(raw || '').trim(); if (!q) return false;
+if (/^(?:[a-z]:[\\/]|\\\\)/i.test(q)) return true;
+if (/^(?:helium|gemini|https?|chrome-extension):\/\//i.test(q) || /^file:\/\//i.test(q) || /^view-source:https?:\/\//i.test(q)) return true;
+if (/\s/.test(q)) return false;
+return /^(?:localhost|127\.\d{1,3}\.\d{1,3}\.\d{1,3}|\[[0-9a-f:]+\]|(?:\d{1,3}\.){3}\d{1,3}|[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+)(?::\d+)?(?:[\/?#][^\s]*)?$/i.test(q); }
+async function readClipboardString() {
+try { if (typeof api.readClipboardText === 'function') { const t = await api.readClipboardText(); if (typeof t === 'string') return t; } } catch {}
+try { return (await navigator.clipboard?.readText?.()) || ''; } catch { return ''; } }
+function noiseOriginOf(ex) { return typeof ex === 'string' ? ex : (ex && typeof ex.origin === 'string' ? ex.origin : ''); }
+function histEntryUrl(e) { return typeof e === 'string' ? e : (e && typeof e.url === 'string' ? e.url : ''); }
+function histEntryTitle(e) { const u = histEntryUrl(e); if (e && typeof e === 'object' && e.title) return e.title; return u.startsWith('helium://') || u.startsWith('gemini://') ? u : extractDomain(u); }
+function stepActiveTab(delta) {
+const tabs = appState?.tabs || []; if (tabs.length < 2) return;
+const curIdx = Math.max(0, tabs.findIndex((t) => t.id === appState.activeTabId));
+api.activateTab(tabs[(curIdx + delta + tabs.length) % tabs.length].id); }
+function closeActiveTabIfAllowed() {
+const t = getActiveTab(); if (!t) return;
+if (t.pinned && appState?.settings?.behavior?.persistentPins !== false) return;
+api.closeTab(t.id); }
+function viewSourceActiveTab() {
+const t = getActiveTab(); const u = String(t?.url || '').trim();
+if (!u || !/^https?:/i.test(u)) return;
+api.createTab(`view-source:${u}`); }
 function isValidFaviconSrc(src) {
 return typeof src === 'string' && src.length > 0 && !failedFavicons.has(src)
 && /^(https?:|data:image\/|file:|chrome-extension:)/i.test(src); }
@@ -412,14 +437,15 @@ if (!raw || raw === 'about:blank' || raw === 'gemini://home' || raw === 'helium:
 if (raw.startsWith('gemini://favorites')) return 'helium://bookmarks'; if (raw.startsWith('gemini://bookmarks')) return 'helium://bookmarks';
 if (raw.startsWith('gemini://history')) return 'helium://history'; if (raw.startsWith('gemini://downloads')) return 'helium://downloads';
 if (raw.startsWith('gemini://extensions')) return 'helium://extensions'; if (raw.startsWith('helium://')) return raw;
-if (/^(https?:|file:|data:|chrome-extension:)/i.test(raw)) return raw; if (lp === 'settings') return 'helium://settings';
+if (/^(https?:|file:|data:|chrome-extension:|view-source:)/i.test(raw)) return raw; if (lp === 'settings') return 'helium://settings';
 if (lp === 'favorites' || lp === 'bookmarks') return 'helium://bookmarks'; if (lp === 'history') return 'helium://history';
 if (lp === 'downloads') return 'helium://downloads'; if (lp === 'extensions') return 'helium://extensions'; if (lp === 'split-view-new-tab') return 'helium://split-view-new-tab'; return 'helium://newtab'; }
 function isRemoteUrl(url) { return /^(https?:|file:)/i.test(String(url || '').trim()); }
+function isNativeWebViewUrl(url) { return /^(https?:|file:|view-source:|chrome-extension:)/i.test(String(url || '').trim()); }
 function hasLiveRemoteView() {
-if (document.body.classList.contains('stealth-cover')) return false; const active = getActiveTab(); if (active && isRemoteUrl(active.url)) return true; const split = getSplitState();
+if (document.body.classList.contains('stealth-cover')) return false; const active = getActiveTab(); if (active && isNativeWebViewUrl(active.url)) return true; const split = getSplitState();
 if (split && Array.isArray(appState?.tabs)) {
-const lt = appState.tabs.find((t) => t.id === split.leftTabId); const rt = appState.tabs.find((t) => t.id === split.rightTabId); if ((lt && isRemoteUrl(lt.url)) || (rt && isRemoteUrl(rt.url))) return true; }
+const lt = appState.tabs.find((t) => t.id === split.leftTabId); const rt = appState.tabs.find((t) => t.id === split.rightTabId); if ((lt && isNativeWebViewUrl(lt.url)) || (rt && isNativeWebViewUrl(rt.url))) return true; }
 return false; }
 function syncRemoteViewClass() {
 const live = hasLiveRemoteView();
@@ -430,7 +456,7 @@ function clearHoverShadowBridge() {
 const card = $('tab-hover-card'); if (!card) return;
 card.classList.remove('is-shell-shadow-bridge'); card.style.clipPath = ''; }
 function dismissOverlayMirror() {
-overlaySyncRaf = 0; lastOverlayPayloadKey = ''; ovMirrorNodes.clear(); clearHoverShadowBridge(); if (!overlayMirrorActive) return;
+overlaySyncRaf = 0; lastOverlayPayloadKey = ''; ovMirrorNodes.clear(); pendingOverlayFocusEl = null; clearHoverShadowBridge(); if (!overlayMirrorActive) return;
 overlayMirrorActive = false; api.dismissOverlay?.('html-mirror'); }
 function computeFloatingSidebarTargetRect() {
 const vSidebar = $('vertical-sidebar'); const mainEl = $('main-area'); const mainRect = mainEl ? mainEl.getBoundingClientRect() : { top: 34, bottom: window.innerHeight };
@@ -509,7 +535,7 @@ if (hoverCard) {
 hoverCard.classList.toggle('is-shell-shadow-bridge', Boolean(hoverShadowClip));
 hoverCard.style.clipPath = hoverShadowClip;
 }
-let seq = 0; let html = ''; const nextMirrorNodes = new Map();
+let seq = 0; let html = ''; const nextMirrorNodes = new Map(); let focusSelector = ''; let focusSelection = null; let focusToken = null;
 const INTERACTIVE_SEL = 'button, a, input, select, textarea, label, [role="menuitem"], [role="option"], [role="radio"], [role="switch"], [role="tab"], [role="button"], .h-vtab, .h-tab, .h-vtab-group-header, [data-sub], [data-has-sub], [data-cmd], [data-wm-cmd], [data-route], [data-nav], [data-action], [data-tab-id], [data-dl-id], [data-ext-toggle], [data-color], [data-bm-id], [data-prof-switch], [data-perm], [data-site-perm], [data-group-id], [data-split], [data-container], [data-close], .h-omni-row, .h-menu-zoom-row';
 for (const el of targets) {
 const isPassive = el === hoverCard || el === toastEl;
@@ -520,6 +546,11 @@ const origInteractive = el.querySelectorAll(INTERACTIVE_SEL); const cloneInterac
 origInteractive.forEach((src, i) => {
 const dst = cloneInteractive[i]; if (!dst) return;
 const ovId = 'ov-' + (seq++); dst.dataset.ovId = ovId; nextMirrorNodes.set(ovId, src);
+if (pendingOverlayFocusEl && src === pendingOverlayFocusEl) {
+focusSelector = `[data-ov-id="${ovId}"]`; focusToken = overlayFocusSeq;
+if (typeof src.selectionStart === 'number') focusSelection = { start: src.selectionStart, end: src.selectionEnd ?? src.selectionStart };
+else if (typeof src.value === 'string') focusSelection = { start: src.value.length, end: src.value.length };
+}
 });
 const origInputs = el.querySelectorAll('input, select, textarea'); const cloneInputs = clone.querySelectorAll('input, select, textarea');
 origInputs.forEach((src, i) => {
@@ -566,11 +597,12 @@ const themeVars = {
 ...(root.style.getPropertyValue('--h-zen-side-top') ? { '--h-zen-side-top': root.style.getPropertyValue('--h-zen-side-top') } : {}),
 };
 ovMirrorNodes.clear(); for (const [k, v] of nextMirrorNodes) ovMirrorNodes.set(k, v);
-const payloadKey = `${boundsMode}|${bounds ? `${bounds.x},${bounds.y},${bounds.width},${bounds.height}` : ''}|${themeAttrs.theme}|${themeAttrs.accent}|${themeAttrs.atmosphere}|${themeAttrs.verticalSide}|${rootClasses.join(',')}|${themeVars['--h-primary'] || ''}|${themeVars['--h-vtab-w'] || ''}|${html}`;
+if (focusSelector) pendingOverlayFocusEl = null;
+const payloadKey = `${boundsMode}|${bounds ? `${bounds.x},${bounds.y},${bounds.width},${bounds.height}` : ''}|${themeAttrs.theme}|${themeAttrs.accent}|${themeAttrs.atmosphere}|${themeAttrs.verticalSide}|${rootClasses.join(',')}|${themeVars['--h-primary'] || ''}|${themeVars['--h-vtab-w'] || ''}|${focusToken ?? ''}|${html}`;
 if (overlayMirrorActive && payloadKey === lastOverlayPayloadKey) return;
 lastOverlayPayloadKey = payloadKey; overlayMirrorActive = true;
-const shouldFocus = !panelEligible && !floatingSidebarOpen;
-api.showOverlay('html-mirror', { html, themeAttrs, themeVars, rootClasses, boundsMode }, bounds, { focus: shouldFocus }); }
+const shouldFocus = Boolean(focusSelector) || (!panelEligible && !floatingSidebarOpen);
+api.showOverlay('html-mirror', { html, themeAttrs, themeVars, rootClasses, boundsMode, ...(focusSelector ? { focusSelector, focusToken, ...(focusSelection ? { focusSelection } : {}) } : {}) }, bounds, { focus: shouldFocus }); }
 function scheduleOverlayMirror() { if (suppressOverlayMirrorSync || overlaySyncRaf) return; overlaySyncRaf = 1; queueMicrotask(syncOverlayMirrorNow); }
 function reportElectronViewport(force = false) {
 if (api.isMock || typeof api.reportViewport !== 'function') return; if (document.body.classList.contains('stealth-cover')) return; const primaryEl = $('viewport') || $('contents-frame'); if (!primaryEl) return;
@@ -800,7 +832,7 @@ lastLocationDisplayKey = dispKey; if (isNtp) display.innerHTML = '<span class="h
 else if (url.startsWith('helium://')) display.innerHTML = `<span class="h-loc-host">${esc(url)}</span>`;
 else {
 try {
-const host = new URL(url).hostname.replace(/^www\./, ''); display.innerHTML = `<span class="h-loc-host">${esc(host)}</span>`;
+const host = new URL(url).hostname.replace(/^www\./, '') || url; display.innerHTML = `<span class="h-loc-host">${esc(host)}</span>`;
 } catch { display.innerHTML = `<span class="h-loc-host">${esc(url)}</span>`; } }
 } }
 const prog = $('location-progress'); const curTabId = tab ? tab.id : null;
@@ -829,17 +861,18 @@ const sig = `${appState.bookmarkRevision || 0}|${barItems.map((b) => `${b.id}:${
 lastBookmarksBarSig = sig; bar.innerHTML = '';
 for (const bm of barItems) {
 const btn = document.createElement('button'); btn.type = 'button'; btn.className = 'h-bm-btn'; btn.title = bm.url; btn.dataset.nav = bm.url; btn.dataset.bmId = bm.id;
-btn.innerHTML = `${faviconSvgForUrl(bm.url, bm.favicon)}<span>${esc(bm.title)}</span>`; btn.addEventListener('mouseenter', () => { if (isRemoteUrl(bm.url)) api.preconnect?.(bm.url); });
+btn.innerHTML = `${faviconSvgForUrl(bm.url, bm.favicon)}<span>${esc(bm.title)}</span>`; btn.addEventListener('mouseenter', () => { if (/^https?:/i.test(String(bm.url || '').trim())) api.preconnect?.(bm.url); });
 btn.addEventListener('click', () => api.navigate(bm.url)); btn.addEventListener('auxclick', (e) => { if (e.button === 1) { e.preventDefault(); e.stopPropagation(); api.createTab(bm.url); } });
 btn.addEventListener('contextmenu', (e) => { e.preventDefault(); e.stopPropagation(); openBookmarkContextMenu(bm, e.clientX, e.clientY); });
 bar.appendChild(btn); } }
 async function renderOmnibox(raw) {
 const reqSeq = ++omniReqSeq; const popup = $('omnibox-popup'); const bar = $('location-bar'); const rawStr = String(raw || ''); syncInputHasValue();
+omniItems = []; omniIndex = -1; omniArrowSelected = false; omniForQuery = rawStr.trim();
 if (!bar.classList.contains('is-focused') && !bar.classList.contains('has-input')) { popup.hidden = true; bar.setAttribute('aria-expanded', 'false'); return; }
-const sr = (appState && appState.settings && appState.settings.search) || {}; const engine = ['Google', 'Bing', 'Baidu'].includes(sr.defaultEngine) ? sr.defaultEngine : 'Google';
+const sr = (appState && appState.settings && appState.settings.search) || {}; const engine = ['Google', 'Bing', 'Baidu', 'DuckDuckGo', 'Ecosia'].includes(sr.defaultEngine) ? sr.defaultEngine : 'Google';
 const q = rawStr.trim(); const items = [];
 if (q) {
-const isUrl = /^(helium|https?):\/\//i.test(q) || (/^[a-z0-9-]+(\.[a-z0-9-]+)+/i.test(q) && !q.includes(' '));
+const isUrl = looksLikeDirectUrl(q);
 items.push({ kind: isUrl ? 'url' : 'search', primary: q, secondary: isUrl ? 'Visit' : `Search with ${engine}`, tag: null, action: () => api.navigate(q) }); }
 if (sr.localBookmarks !== false && appState && Array.isArray(appState.bookmarks)) {
 const ql = q.toLowerCase();
@@ -852,7 +885,8 @@ const hist = await api.queryHistory(q); if (reqSeq !== omniReqSeq) return; if (!
 for (const h of (hist || []).slice(0, 6)) {
 if (items.some((x) => x.secondary === h.url)) continue; items.push({ kind: 'history', primary: h.title, secondary: h.url, tag: null, action: () => api.navigate(h.url) });
 } }
-omniItems = items.slice(0, 7); omniIndex = omniItems.length ? 0 : -1;
+if (reqSeq !== omniReqSeq) return;
+omniItems = items.slice(0, 7); omniIndex = omniItems.length ? 0 : -1; omniForQuery = q; omniArrowSelected = false;
 if (!omniItems.length) { popup.hidden = true; bar.setAttribute('aria-expanded', 'false'); return; }
 popup.innerHTML = '';
 omniItems.forEach((it, idx) => {
@@ -868,15 +902,22 @@ popup.hidden = false; bar.setAttribute('aria-expanded', 'true');
 const topOmni = omniItems[0];
 if (topOmni) {
 const cand = topOmni.kind === 'url' ? (/^https?:\/\//i.test(topOmni.primary) ? topOmni.primary : `https://${topOmni.primary}`) : (isRemoteUrl(topOmni.secondary) ? topOmni.secondary : '');
-if (cand && isRemoteUrl(cand)) api.preconnect?.(cand);
+if (cand && /^https?:/i.test(cand)) api.preconnect?.(cand);
 }
 scheduleOverlayMirror(); }
-function closeOmnibox() { ++omniReqSeq; $('omnibox-popup').hidden = true; $('location-bar').setAttribute('aria-expanded', 'false'); omniItems = []; omniIndex = -1; scheduleOverlayMirror(); }
-function highlightOmniRow() { $('omnibox-popup').querySelectorAll('.h-omni-row').forEach((r, i) => r.classList.toggle('is-selected', i === omniIndex)); scheduleOverlayMirror(); }
+function closeOmnibox() { ++omniReqSeq; $('omnibox-popup').hidden = true; $('location-bar').setAttribute('aria-expanded', 'false'); omniItems = []; omniIndex = -1; omniForQuery = ''; omniArrowSelected = false; scheduleOverlayMirror(); }
+function highlightOmniRow({ preview = false } = {}) {
+$('omnibox-popup').querySelectorAll('.h-omni-row').forEach((r, i) => r.classList.toggle('is-selected', i === omniIndex));
+if (preview && omniIndex >= 0 && omniItems[omniIndex]) {
+const it = omniItems[omniIndex];
+const nextVal = it.kind === 'search' || it.kind === 'url' ? it.primary : (it.secondary || it.primary);
+const inp = $('omnibox-input'); if (inp && nextVal !== undefined) { inp.value = nextVal; syncInputHasValue(); }
+}
+scheduleOverlayMirror(); }
 function renderContentsArea() {
 const activeTab = getActiveTab(); const frame = $('contents-frame'); const pStart = $('split-pane-start'); const pEnd = $('split-pane-end'); const resizer = $('split-resizer');
 const splitBtn = $('btn-split-view'); const split = getSplitState(); const showSplit = Boolean(split && activeTab && (activeTab.id === split.leftTabId || activeTab.id === split.rightTabId));
-if (!showSplit && activeTab && isRemoteUrl(normalizeInternalUrl(activeTab))) {
+if (!showSplit && activeTab && isNativeWebViewUrl(normalizeInternalUrl(activeTab))) {
 const remoteKey = `${activeTab.id}|${activeTab.url || ''}`;
 if (remoteKey === lastRemoteContentsKey && !frame.classList.contains('is-split')) { return; }
 lastRemoteContentsKey = remoteKey;
@@ -903,7 +944,7 @@ function renderViewport(tab, targetEl = $('viewport')) {
 const vp = targetEl; if (!vp) return;
 if (!tab) { vp.innerHTML = ''; vp.classList.remove('is-remote'); return; }
 const url = normalizeInternalUrl(tab);
-if (isRemoteUrl(url)) { vp.classList.add('is-remote'); if (vp.style.zoom) vp.style.zoom = ''; if (vp.childNodes.length) vp.innerHTML = ''; return; }
+if (isNativeWebViewUrl(url)) { vp.classList.add('is-remote'); if (vp.style.zoom) vp.style.zoom = ''; if (vp.childNodes.length) vp.innerHTML = ''; return; }
 vp.classList.remove('is-remote'); vp.style.zoom = ((tab.zoom || 100) / 100).toString();
 if (url.startsWith('helium://settings') || url.startsWith('helium://extensions') || url.startsWith('helium://bookmarks') || url.startsWith('helium://history') || url.startsWith('helium://downloads')) {
 if (url.startsWith('helium://downloads')) clearUnseenDownloads();
@@ -956,7 +997,7 @@ return ` <button type="button" class="h-split-picker-item${hib ? ' is-hibernated
 ${tailContent ? `<span class="h-split-picker-tail">${tailContent}</span>` : ''} </button> `;
 });
 if (q) {
-const looksLikeUrl = /^(helium|https?):\/\//i.test(q) || (/^[a-z0-9-]+(\.[a-z0-9-]+)+(\/.*)?$/i.test(q) && !q.includes(' '));
+const looksLikeUrl = looksLikeDirectUrl(q);
 rows.push(` <button type="button" class="h-split-picker-item" role="option" data-pick-nav="${esc(q)}"><span class="h-split-picker-fav">${vecSvg(looksLikeUrl ? VEC.globe : VEC.search)}</span>
 <span class="h-split-picker-meta"><span class="h-split-picker-name">${looksLikeUrl ? `Open ${esc(q)}` : `Search for “${esc(q)}”`}</span>
 <span class="h-split-picker-domain">${looksLikeUrl ? 'Load in this split pane' : `Search with ${esc(appState?.settings?.search?.defaultEngine || 'Google')}`}</span></span></button> `);
@@ -1003,7 +1044,7 @@ vp.innerHTML = ` <div class="h-ntp"> ${showShortcuts ? `<div class="h-ntp-grid">
 </div>` : ''} <button type="button" class="h-ntp-customize" id="btn-ntp-customize" title="Customize this page" aria-label="Customize this page"> ${vecSvg(VEC.edit)} </button></div> `;
 vp.querySelectorAll('.h-ntp-tile[data-nav]').forEach((b) => {
 const tileUrl = b.dataset.nav; const tile = tiles.find((x) => x.url === tileUrl) || { title: b.querySelector('.h-ntp-tile-title')?.textContent || tileUrl, url: tileUrl };
-b.addEventListener('mouseenter', () => { if (isRemoteUrl(tileUrl)) api.preconnect?.(tileUrl); }); b.addEventListener('click', () => api.navigate(tileUrl));
+b.addEventListener('mouseenter', () => { if (/^https?:/i.test(String(tileUrl || '').trim())) api.preconnect?.(tileUrl); }); b.addEventListener('click', () => api.navigate(tileUrl));
 b.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); api.navigate(tileUrl); } });
 b.addEventListener('auxclick', (e) => { if (e.button === 1) { e.preventDefault(); e.stopPropagation(); api.createTab(tileUrl); } });
 b.addEventListener('contextmenu', (e) => { e.preventDefault(); e.stopPropagation(); openShortcutContextMenu(tile, e.clientX, e.clientY); });
@@ -1062,7 +1103,7 @@ html = `
         <button class="h-menu-item" data-nav="helium://history" type="button">${ic('history')}<span class="h-menu-text">History</span><kbd>Ctrl+H</kbd></button>
         <div class="h-menu-sep"></div>
         <div style="padding:3px 8px;font-size:11px;color:var(--h-text-muted);">Recently closed</div>
-        ${closed.length ? closed.map((c) => `<button class="h-menu-item" data-reopen-url="${esc(c.url)}" type="button"><span class="h-tab-favicon">${faviconSvgForUrl(c.url)}</span><span class="h-menu-text">${esc(c.title)}</span></button>`).join('') : '<div style="padding:4px 8px;font-size:12px;color:var(--h-text-muted);">No recently closed tabs</div>'}
+        ${closed.length ? closed.map((c) => `<button class="h-menu-item" data-reopen-id="${esc(c.id || '')}" data-reopen-url="${esc(c.url)}" type="button"><span class="h-tab-favicon">${faviconSvgForUrl(c.url)}</span><span class="h-menu-text">${esc(c.title)}</span></button>`).join('') : '<div style="padding:4px 8px;font-size:12px;color:var(--h-text-muted);">No recently closed tabs</div>'}
       `;
 } else if (key === 'bookmarks') {
 const bms = (appState && appState.bookmarks) || [];
@@ -1106,7 +1147,7 @@ const left = mr.left - sub.offsetWidth - 4 > 8 ? mr.left - sub.offsetWidth - 4 :
 sub.style.left = `${Math.round(left)}px`; sub.style.top = `${Math.round(top)}px`;
 sub.querySelectorAll('[data-nav]').forEach((b) => b.addEventListener('click', () => { closePopups(); const u = b.dataset.nav; if (u.startsWith('helium://')) openInternalTab(u); else api.navigate(u); }));
 sub.querySelectorAll('[data-cmd]').forEach((b) => b.addEventListener('click', () => { closePopups(); runMenuCmd(b.dataset.cmd); }));
-sub.querySelectorAll('[data-reopen-url]').forEach((b) => b.addEventListener('click', () => { closePopups(); api.restoreRecentlyClosed(b.dataset.reopenUrl); }));
+sub.querySelectorAll('[data-reopen-url]').forEach((b) => b.addEventListener('click', () => { closePopups(); const rid = b.dataset.reopenId; if (rid && typeof api.reopenHistory === 'function') api.reopenHistory(rid, 'tab'); else api.restoreRecentlyClosed(b.dataset.reopenUrl); }));
 sub.querySelectorAll('[data-toggle-grp]').forEach((b) => b.addEventListener('click', () => { closePopups(); const g = appState.groups.find((x) => x.id === b.dataset.toggleGrp); if (g) api.setGroupCollapsed(g.id, !g.collapsed); }));
 sub.querySelectorAll('[data-toast]').forEach((b) => b.addEventListener('click', () => { closePopups(); showToast(b.dataset.toast); })); scheduleOverlayMirror(); }
 function closeAppSubmenu() {
@@ -1114,7 +1155,7 @@ $('app-menu')._cancelSubClose?.(); const wasOpen = Boolean(activeSubmenuKey || !
 $('app-menu').querySelectorAll('[data-sub]').forEach((b) => b.classList.remove('is-sub-open')); if (wasOpen) scheduleOverlayMirror(); }
 function saveActivePageAsHtml() {
 const tab = getActiveTab(); if (!tab) return;
-if (!api.isMock && isRemoteUrl(tab.url) && api.savePage) { api.savePage(); return; }
+if (!api.isMock && isNativeWebViewUrl(tab.url) && api.savePage) { api.savePage(); return; }
 const slug = (tab.title || 'page').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 48) || 'page'; const filename = `${slug}.html`;
 const html = `<!DOCTYPE html><html><head><meta charset="utf-8"><title>${esc(tab.title)}</title></head><body><!-- Saved from ${esc(tab.url)} -->\n${$('viewport').innerHTML}</body></html>`;
 const blob = new Blob([html], { type: 'text/html;charset=utf-8' }); const href = URL.createObjectURL(blob); const a = document.createElement('a'); a.href = href; a.download = filename; a.click();
@@ -1191,10 +1232,13 @@ el.querySelectorAll('[data-nav]').forEach((b) => b.addEventListener('click', () 
 el.querySelectorAll('[data-prof-switch]').forEach((b) => b.addEventListener('click', () => { closePopups(); api.switchProfile?.(b.dataset.profSwitch); }));
 el.querySelector('#prof-bubble-add')?.addEventListener('click', () => { closePopups(); openModal('add-profile'); }); }
 function renderPageInfoBubble(el, subview = pageInfoSubview) {
-pageInfoSubview = subview; const tab = getActiveTab(); const url = (tab && tab.url) || ''; const secure = url.startsWith('https://'); const origin = extractOrigin(url) || url;
+pageInfoSubview = subview; const tab = getActiveTab(); const url = (tab && tab.url) || '';
+const isHttps = url.startsWith('https://'); const isHttp = url.startsWith('http://'); const isFile = url.startsWith('file://');
+const origin = extractOrigin(url) || url;
 const priv = (appState && appState.settings && appState.settings.privacy) || {}; const globalNoise = priv.noiseEnabled !== false;
-const exceptions = Array.isArray(priv.noiseExceptions) ? priv.noiseExceptions : []; const originRule = origin ? exceptions.find((ex) => ex.origin === origin) : null;
-const siteNoiseOn = globalNoise && !(originRule && originRule.allow === true); const chevronSvg = vecSvg(VEC.chevronRight, 'width="16" height="16" style="color:var(--h-text-muted);"');
+const exceptions = Array.isArray(priv.noiseExceptions) ? priv.noiseExceptions : [];
+const originRule = origin ? exceptions.find((ex) => noiseOriginOf(ex) === origin && (typeof ex === 'string' || ex.allow !== false)) : null;
+const siteNoiseOn = globalNoise && !originRule; const chevronSvg = vecSvg(VEC.chevronRight, 'width="16" height="16" style="color:var(--h-text-muted);"');
 if (subview === 'noise') {
 el.innerHTML = ` <div class="h-bubble-head" style="justify-content:flex-start;gap:8px;"><button type="button" class="h-loc-chip" id="pi-back-btn" title="Back" aria-label="Back">${vecSvg(VEC.arrowBack)}</button>
 <div class="h-bubble-title">Fingerprinting protection</div></div><div class="h-menu-sep"></div>
@@ -1205,16 +1249,19 @@ ${globalNoise ? ` <div class="h-bubble-row"><div><div style="font-size:12.5px;fo
 <div class="h-bubble-sub" style="padding:6px 4px;color:var(--h-text-secondary);">Fingerprinting protection is turned off in Helium settings.</div> `}
 <div class="h-menu-sep"></div>
 <button type="button" class="h-btn" style="width:100%;" data-nav="helium://settings/privacy">Manage fingerprinting protection</button>
-`; el.querySelector('#pi-back-btn').addEventListener('click', () => renderPageInfoBubble(el, 'main')); el.querySelector('#pi-site-noise-sw')?.addEventListener('click', () => {
-const nextEx = exceptions.filter((ex) => ex.origin !== origin); if (siteNoiseOn && origin) nextEx.push({ origin, allow: true });
-api.updateSetting('privacy', 'noiseExceptions', nextEx).then(() => renderPageInfoBubble(el, 'noise')); });
+`; el.querySelector('#pi-back-btn').addEventListener('click', () => { renderPageInfoBubble(el, 'main'); scheduleOverlayMirror(); }); el.querySelector('#pi-site-noise-sw')?.addEventListener('click', () => {
+const nextEx = exceptions.filter((ex) => noiseOriginOf(ex) !== origin); if (siteNoiseOn && origin) nextEx.push(origin);
+api.updateSetting('privacy', 'noiseExceptions', nextEx).then(() => { renderPageInfoBubble(el, 'noise'); scheduleOverlayMirror(); }); });
 el.querySelectorAll('[data-nav]').forEach((b) => b.addEventListener('click', () => { closePopups(); openInternalTab(b.dataset.nav); })); return; }
-const drmAllowed = Boolean(priv.protectedContent) || (origin && siteDrmAllow.has(origin)); const shieldIcon = vecSvg( siteNoiseOn ? VEC.shieldCheck : VEC.shieldCross,
-`width="16" height="16" style="flex-shrink:0;color:var(${siteNoiseOn ? '--h-primary' : '--h-text-muted'});"` );
-const drmIcon = vecSvg(VEC.drm, `width="16" height="16" style="flex-shrink:0;color:var(${drmAllowed ? '--h-primary' : '--h-text-muted'});"`); el.innerHTML = `
-<div class="h-bubble-head">
-<div style="min-width:0;">
-<div class="h-bubble-title">${esc(secure ? 'Connection is secure' : 'Helium internal page')}</div>
+const statusTitle = isHttps ? 'Connection is secure' : (isHttp ? 'Connection is not secure' : (isFile ? 'Local file' : 'Helium internal page'));
+const statusIcon = isHttps ? VEC.shieldCheck : (isHttp ? VEC.shieldCross : VEC.info);
+const statusColor = isHttps ? '--h-primary' : (isHttp ? '--h-danger' : '--h-text-secondary');
+const statusSvg = vecSvg(statusIcon, `width="18" height="18" style="flex-shrink:0;color:var(${statusColor});"`);
+el.innerHTML = `
+<div class="h-bubble-head" style="justify-content:flex-start;gap:8px;">
+${statusSvg}
+<div style="min-width:0;flex:1;">
+<div class="h-bubble-title">${esc(statusTitle)}</div>
 <div class="h-bubble-sub" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(url)}</div>
 </div>
 </div>
@@ -1228,9 +1275,12 @@ ${chevronSvg}
 ${chevronSvg}
 </div>
 `; el.querySelector('#pi-cookies-btn').addEventListener('click', () => { closePopups(); openModal('site-cookies'); });
-el.querySelectorAll('[data-nav]').forEach((b) => b.addEventListener('click', () => { closePopups(); openInternalTab(b.dataset.nav); })); } function renderTabSearchBubble(el) { el.innerHTML = `
+el.querySelectorAll('[data-nav]').forEach((b) => b.addEventListener('click', () => { closePopups(); openInternalTab(b.dataset.nav); })); }
+function renderTabSearchBubble(el) { el.innerHTML = `
 <input class="h-input" id="ts-search-input" type="search" placeholder="Search tabs" aria-label="Search open and recently closed tabs" /><div class="h-bubble-list" id="ts-list"></div>
-`; const listEl = el.querySelector('#ts-list'); const searchEl = el.querySelector('#ts-search-input'); const drawList = () => { const q = searchEl.value.trim().toLowerCase();
+`; const listEl = el.querySelector('#ts-list'); const searchEl = el.querySelector('#ts-search-input'); let tsIdx = 0;
+const syncTsSel = () => { const rows = [...listEl.querySelectorAll('[data-ts-tab], [data-ts-reopen]')]; if (!rows.length) { tsIdx = -1; return; } tsIdx = Math.max(0, Math.min(tsIdx, rows.length - 1)); rows.forEach((r, i) => r.classList.toggle('is-sub-open', i === tsIdx)); rows[tsIdx]?.scrollIntoView?.({ block: 'nearest' }); };
+const drawList = () => { const q = searchEl.value.trim().toLowerCase();
 const open = (appState?.tabs || []).filter((t) => !q || (t.title || '').toLowerCase().includes(q) || (t.url || '').toLowerCase().includes(q));
 const closed = (appState?.closedTabs || []).slice().reverse().filter((t) => !q || (t.title || '').toLowerCase().includes(q) || (t.url || '').toLowerCase().includes(q)); listEl.innerHTML = `
 <div style="padding:2px 6px;font-size:11px;font-weight:550;color:var(--h-text-muted);">Open tabs (${open.length})</div>
@@ -1239,11 +1289,20 @@ ${open.length ? open.map((t) => ` <div class="h-menu-item" style="justify-conten
 <button type="button" class="h-loc-chip" style="width:20px;height:20px;" data-ts-close="${esc(t.id)}" title="Close tab">${vecSvg(VEC.close)}</button></div>
 `).join('') : '<div class="h-bubble-sub" style="padding:4px 8px;">No open tabs match</div>'}
 ${closed.length ? `<div class="h-menu-sep"></div><div style="padding:2px 6px;font-size:11px;font-weight:550;color:var(--h-text-muted);">Recently closed</div>` + closed.slice(0, 6).map((c) => `
-<button type="button" class="h-menu-item" data-ts-reopen="${esc(c.url)}"><span class="h-tab-favicon">${faviconSvgForUrl(c.url)}</span><span class="h-menu-text">${esc(c.title || c.url)}</span></button> `).join('') : ''}
+<button type="button" class="h-menu-item" data-ts-reopen-id="${esc(c.id || '')}" data-ts-reopen="${esc(c.url)}"><span class="h-tab-favicon">${faviconSvgForUrl(c.url)}</span><span class="h-menu-text">${esc(c.title || c.url)}</span></button> `).join('') : ''}
 `; listEl.querySelectorAll('[data-ts-tab]').forEach((row) => { row.addEventListener('click', (e) => { if (e.target.closest('[data-ts-close]')) return; closePopups(); api.activateTab(row.dataset.tsTab); }); });
-listEl.querySelectorAll('[data-ts-close]').forEach((btn) => { btn.addEventListener('click', (e) => { e.stopPropagation(); api.closeTab(btn.dataset.tsClose).then(drawList); }); });
-listEl.querySelectorAll('[data-ts-reopen]').forEach((btn) => { btn.addEventListener('click', () => { closePopups(); api.restoreRecentlyClosed(btn.dataset.tsReopen); }); }); }; drawList();
-searchEl.addEventListener('input', drawList); requestAnimationFrame(() => searchEl.focus()); } function formatDownloadBytes(n) { const b = Number(n); if (!Number.isFinite(b) || b <= 0) return '';
+listEl.querySelectorAll('[data-ts-close]').forEach((btn) => { btn.addEventListener('click', (e) => { e.stopPropagation(); api.closeTab(btn.dataset.tsClose).then(() => { drawList(); scheduleOverlayMirror(); }); }); });
+listEl.querySelectorAll('[data-ts-reopen]').forEach((btn) => { btn.addEventListener('click', () => { closePopups(); const rid = btn.dataset.tsReopenId; if (rid && typeof api.reopenHistory === 'function') api.reopenHistory(rid, 'tab'); else api.restoreRecentlyClosed(btn.dataset.tsReopen); }); });
+syncTsSel(); scheduleOverlayMirror(); }; drawList();
+searchEl.addEventListener('input', () => { tsIdx = 0; drawList(); });
+searchEl.addEventListener('keydown', (e) => {
+const rows = [...listEl.querySelectorAll('[data-ts-tab], [data-ts-reopen]')];
+if (e.key === 'ArrowDown' && rows.length) { e.preventDefault(); tsIdx = (tsIdx + 1) % rows.length; syncTsSel(); scheduleOverlayMirror(); }
+else if (e.key === 'ArrowUp' && rows.length) { e.preventDefault(); tsIdx = (tsIdx - 1 + rows.length) % rows.length; syncTsSel(); scheduleOverlayMirror(); }
+else if (e.key === 'Enter' && rows.length) { e.preventDefault(); rows[Math.max(0, tsIdx)]?.click(); }
+});
+if (hasLiveRemoteView()) { pendingOverlayFocusEl = searchEl; overlayFocusSeq += 1; }
+requestAnimationFrame(() => searchEl.focus()); } function formatDownloadBytes(n) { const b = Number(n); if (!Number.isFinite(b) || b <= 0) return '';
 if (b >= 1024 ** 3) return `${(b / (1024 ** 3)).toFixed(2)} GB`; if (b >= 1024 ** 2) return `${(b / (1024 ** 2)).toFixed(1)} MB`; if (b >= 1024) return `${Math.round(b / 1024)} KB`; return `${Math.round(b)} B`; }
 function formatDownloadState(d) { const st = String(d?.state || '').toLowerCase(); if (st === 'completed' || st === 'complete') return 'Completed'; if (st === 'interrupted') return 'Interrupted';
 if (st === 'cancelled' || st === 'canceled') return 'Cancelled'; if (st === 'paused') return 'Paused'; if (st === 'downloading' || st === 'in-progress' || st === 'progressing') {
@@ -1281,7 +1340,7 @@ ${done ? `<button type="button" class="h-dl-bubble-folder" data-dl-show="${esc(d
 </div>
 <div class="h-menu-sep"></div>
 <button type="button" class="h-menu-item" data-nav="helium://downloads">${menuIconHtml('download')}<span class="h-menu-text">Show all downloads</span><kbd>Ctrl+J</kbd></button>
-`; el.querySelector('#dl-clear-btn')?.addEventListener('click', () => { clearUnseenDownloads(); api.clearCompletedDownloads?.().then(() => renderDownloadsBubble(el)); });
+`; el.querySelector('#dl-clear-btn')?.addEventListener('click', () => { clearUnseenDownloads(); api.clearCompletedDownloads?.().then(() => { renderDownloadsBubble(el); scheduleOverlayMirror(); }); });
 el.querySelectorAll('[data-dl-open]').forEach((b) => b.addEventListener('click', () => { clearUnseenDownloads(); closePopups(); api.openDownload?.(b.dataset.dlOpen); }));
 el.querySelectorAll('[data-dl-show]').forEach((b) => b.addEventListener('click', (e) => { e.stopPropagation(); clearUnseenDownloads(); closePopups(); api.showDownload?.(b.dataset.dlShow); }));
 el.querySelectorAll('[data-dl-retry]').forEach((b) => b.addEventListener('click', () => { clearUnseenDownloads(); closePopups(); api.retryDownload?.(b.dataset.dlRetry); }));
@@ -1293,31 +1352,44 @@ ${mediaTabs.length ? mediaTabs.map((t) => ` <div class="h-bubble-row"><div style
 `).join('') : '<div class="h-bubble-sub" style="padding:6px 4px;">No media currently playing</div>'} `;
 el.querySelectorAll('[data-media-tab]').forEach((b) => b.addEventListener('click', () => { closePopups(); api.activateTab(b.dataset.mediaTab); }));
 el.querySelectorAll('[data-media-mute]').forEach((b) => {
-b.addEventListener('click', () => { const t = appState.tabs.find((x) => x.id === b.dataset.mediaMute); if (t) api.muteTab(t.id, !t.muted).then(() => renderMediaBubble(el)); }); }); }
+b.addEventListener('click', () => { const t = appState.tabs.find((x) => x.id === b.dataset.mediaMute); if (t) api.muteTab(t.id, !t.muted).then(() => { renderMediaBubble(el); scheduleOverlayMirror(); }); }); }); }
 function openBookmarkBubble() {
 const tab = getActiveTab();
 if (!tab || tab.url === 'helium://newtab') { showToast('Nothing to bookmark on New Tab'); return; }
-let existing = appState.bookmarks.find((b) => b.url === tab.url);
-if (!existing) { api.saveBookmark({ title: tab.title, url: tab.url, folder: 'bar' }); }
+const existing = appState.bookmarks.find((b) => b.url === tab.url);
 openBubble('bookmark-bubble', $('btn-bookmark-star'), (el) => {
-const bm = appState.bookmarks.find((b) => b.url === tab.url) || { title: tab.title, url: tab.url, folder: 'bar' };
+const pendingSave = !existing ? Promise.resolve(api.saveBookmark({ title: tab.title, url: tab.url, folder: 'bar' })).catch(() => null) : null;
+const bm = existing || { title: tab.title, url: tab.url, folder: 'bar' };
+const resolveCurrentBm = async () => {
+let cur = appState.bookmarks.find((b) => b.url === tab.url) || (existing?.id ? existing : null);
+if (!cur?.id && pendingSave) {
+const saved = await pendingSave;
+cur = (saved?.id ? saved : (saved?.bookmark?.id ? saved.bookmark : null)) || appState.bookmarks.find((b) => b.url === tab.url) || bm;
+}
+return cur || bm;
+};
 el.innerHTML = ` <div class="h-bubble-title">${existing ? 'Edit bookmark' : 'Bookmark added'}</div><div style="display:flex;flex-direction:column;gap:6px;"><label class="h-bubble-sub">Name</label>
 <input class="h-input" id="bm-edit-name" value="${esc(bm.title)}" /><label class="h-bubble-sub">Folder</label><select class="h-select" id="bm-edit-folder">
 ${(appState.bookmarkFolders || [{ id: 'bar', title: 'Bookmarks bar' }, { id: 'other', title: 'Other bookmarks' }]).map((f) => `<option value="${esc(f.id)}" ${(bm.folder || 'bar') === f.id ? 'selected' : ''}>${esc(f.title)}</option>`).join('')}
 </select></div><div style="display:flex;justify-content:flex-end;gap:8px;margin-top:4px;"><button type="button" class="h-btn" id="bm-remove-btn">Remove</button>
 <button type="button" class="h-btn h-btn--primary" id="bm-done-btn">Done</button></div>
-`; el.querySelector('#bm-remove-btn').addEventListener('click', () => { const cur = appState.bookmarks.find((b) => b.url === tab.url); if (cur) api.removeBookmark(cur.id); closePopups(); });
-el.querySelector('#bm-done-btn').addEventListener('click', () => {
-api.saveBookmark({ title: el.querySelector('#bm-edit-name').value.trim() || tab.title, url: tab.url, folder: el.querySelector('#bm-edit-folder').value }); closePopups(); }); }); } function renderExtensionsBubble(el) {
+`; el.querySelector('#bm-remove-btn').addEventListener('click', async () => { closePopups(); const cur = await resolveCurrentBm(); if (cur?.id) api.removeBookmark(cur.id); });
+el.querySelector('#bm-done-btn').addEventListener('click', async () => {
+const nextTitle = el.querySelector('#bm-edit-name').value.trim() || tab.title;
+const nextFolder = el.querySelector('#bm-edit-folder').value;
+closePopups();
+const cur = await resolveCurrentBm();
+api.saveBookmark({ ...(cur?.id ? { id: cur.id } : {}), title: nextTitle, url: tab.url, folder: nextFolder }); }); }); }
+function renderExtensionsBubble(el) {
 el.innerHTML = `
 <div class="h-bubble-head"><span class="h-bubble-title">Extensions</span></div>
-${appState.extensions.map((ext) => ` <div class="h-bubble-row"><div><div style="font-size:12.5px;font-weight:500;">${esc(ext.name)}</div>
+${appState.extensions.map((ext) => { const eid = ext.key || ext.id; return ` <div class="h-bubble-row"><div><div style="font-size:12.5px;font-weight:500;">${esc(ext.name)}</div>
 <div class="h-bubble-sub">${ext.enabled ? (ext.builtin ? 'Enabled · Built-in' : 'Enabled') : 'Disabled'}</div></div>
-<button type="button" class="h-switch" role="switch" aria-checked="${ext.enabled}" data-ext-id="${esc(ext.id)}"></button></div> `).join('')}
+<button type="button" class="h-switch" role="switch" aria-checked="${ext.enabled}" data-ext-id="${esc(eid)}"></button></div> `; }).join('')}
 <div class="h-menu-sep"></div>
 <button type="button" class="h-menu-item" data-nav="helium://extensions"><span class="h-menu-text">Manage extensions</span></button>
 `;
-el.querySelectorAll('[data-ext-id]').forEach((b) => b.addEventListener('click', () => api.toggleExtension(b.dataset.extId).then(() => renderExtensionsBubble(el))));
+el.querySelectorAll('[data-ext-id]').forEach((b) => b.addEventListener('click', () => api.toggleExtension(b.dataset.extId).then(() => { renderExtensionsBubble(el); scheduleOverlayMirror(); })));
 el.querySelector('[data-nav]').addEventListener('click', () => { closePopups(); openInternalTab('helium://extensions'); }); }
 function renderUblockBubble(el) {
 const tab = getActiveTab(); let host = 'this page';
@@ -1333,12 +1405,12 @@ el.innerHTML = `
 <div><div class="h-ubo-num">${appState.ublockBlockedTotal.toLocaleString()}</div><div class="h-ubo-lbl">Since install</div></div>
 </div>
 <div style="display:flex;gap:6px;">
-<button type="button" class="h-btn" style="flex:1;" id="ubo-purge-btn">Update filters</button>
+<button type="button" class="h-btn" style="flex:1;" id="ubo-purge-btn">Filter status</button>
 <button type="button" class="h-btn" style="flex:1;" data-nav="helium://extensions">Dashboard</button>
 </div>
 `;
-el.querySelector('#ubo-power-btn').addEventListener('click', () => api.toggleUblock().then(() => renderUblockBubble(el)));
-el.querySelector('#ubo-purge-btn').addEventListener('click', () => api.purgeUblockFilters?.().then(() => renderUblockBubble(el)));
+el.querySelector('#ubo-power-btn').addEventListener('click', () => api.toggleUblock().then(() => { renderUblockBubble(el); scheduleOverlayMirror(); }));
+el.querySelector('#ubo-purge-btn').addEventListener('click', () => { showToast('Built-in blocklist is active'); scheduleOverlayMirror(); });
 el.querySelector('[data-nav]').addEventListener('click', () => { closePopups(); openInternalTab('helium://extensions'); }); }
 function positionSubmenuBeside(subEl, anchorBtn, parentMenuRect) {
 subEl.hidden = false; const ar = anchorBtn.getBoundingClientRect();
@@ -1404,18 +1476,17 @@ openContextMenu([ { icon: 'tab', label: 'Open in new tab', fn: () => api.createT
 function openHistoryStackMenu(direction, anchorEl) {
 const tab = getActiveTab(); if (!tab || !Array.isArray(tab.history)) return; const curIdx = Number.isInteger(tab.historyIndex) ? tab.historyIndex : 0; const entries = [];
 if (direction === 'back') {
-for (let i = curIdx - 1; i >= 0 && entries.length < 12; i--) { entries.push({ idx: i, url: tab.history[i] }); }
-} else { for (let i = curIdx + 1; i < tab.history.length && entries.length < 12; i++) { entries.push({ idx: i, url: tab.history[i] }); } }
+for (let i = curIdx - 1; i >= 0 && entries.length < 12; i--) { const u = histEntryUrl(tab.history[i]); if (u) entries.push({ idx: i, url: u, label: histEntryTitle(tab.history[i]) }); }
+} else { for (let i = curIdx + 1; i < tab.history.length && entries.length < 12; i++) { const u = histEntryUrl(tab.history[i]); if (u) entries.push({ idx: i, url: u, label: histEntryTitle(tab.history[i]) }); } }
 if (!entries.length) return;
-const actions = entries.map((entry) => {
-const label = entry.url.startsWith('helium://') ? entry.url : extractDomain(entry.url);
-return { iconHtml: `<span class="h-menu-icon">${faviconSvgForUrl(entry.url)}</span>`, label, title: entry.url, fn: () => {
+const actions = entries.map((entry) => ({
+iconHtml: `<span class="h-menu-icon">${faviconSvgForUrl(entry.url)}</span>`, label: entry.label, title: entry.url, fn: () => {
 if (typeof api.goHistoryIndex === 'function') {
 api.goHistoryIndex(entry.idx);
 } else {
 const steps = Math.abs(curIdx - entry.idx); const goFn = direction === 'back' ? api.goBack : api.goForward;
 (async () => { for (let s = 0; s < steps; s++) await goFn(); })(); }
-}, }; }); actions.push({ sep: true }); actions.push({ icon: 'history', label: 'Show full history', kbd: 'Ctrl+H', fn: () => api.navigate('helium://history') }); const r = anchorEl.getBoundingClientRect();
+}, })); actions.push({ sep: true }); actions.push({ icon: 'history', label: 'Show full history', kbd: 'Ctrl+H', fn: () => api.navigate('helium://history') }); const r = anchorEl.getBoundingClientRect();
 openContextMenu(actions, r.left, r.bottom + 4); }
 function openViewportContextMenu(e, paneTab) {
 if (e.target.closest('input, textarea, select, [contenteditable="true"], .h-ntp-tile, .h-split-picker-chip')) return; e.preventDefault(); e.stopPropagation(); const tab = paneTab || getActiveTab();
@@ -1445,15 +1516,45 @@ openContextMenu([ { icon: 'close', label: `Hide ${spec.label}`, fn: () => api.up
 { icon: 'edit', label: 'Customize toolbar', fn: () => api.navigate('helium://settings/appearance') }, { sep: true },
 { icon: p.bookmarksBar ? 'check' : '', label: 'Show bookmarks bar', kbd: 'Ctrl+Shift+B', fn: () => api.updateSetting('appearance', 'bookmarksBar', !p.bookmarksBar) },
 { icon: p.zen ? 'check' : '', label: 'Frameless mode', kbd: 'Alt+Shift+Z', fn: () => api.updateSetting('appearance', 'zen', !p.zen) }, ], x, y); }
-function openLocationBarContextMenu(x, y) {
-const tab = getActiveTab(); const isSpecial = !tab || !tab.url || tab.url === 'helium://newtab' || tab.url === 'helium://split-view-new-tab';
+function openLocationBarContextMenu(x, y, selCtx = null) {
+const tab = getActiveTab(); const locInput = $('omnibox-input');
+const isSpecial = !tab || !tab.url || tab.url === 'helium://newtab' || tab.url === 'helium://split-view-new-tab';
 const isBookmarked = Boolean(tab && appState && appState.bookmarks.some((b) => b.url === tab.url));
-openContextMenu([ { icon: 'contentCopy', label: 'Copy URL', disabled: isSpecial, fn: () => { api.copyText(tab.url); showToast('Copied ' + tab.url); } }, { icon: 'link', label: 'Paste and go', fn: async () => {
-try {
-const text = (await navigator.clipboard?.readText?.())?.trim(); if (text) api.navigate(text); else showToast('Clipboard is empty');
-} catch { showToast('Clipboard access blocked — paste in address bar'); }
-}, }, { sep: true }, { icon: isBookmarked ? 'starFilled' : 'star', label: isBookmarked ? 'Edit bookmark…' : 'Bookmark this tab…', disabled: isSpecial, kbd: 'Ctrl+D', fn: () => openBookmarkBubble() },
-{ icon: 'qrCode', label: 'Create QR code', disabled: isSpecial, fn: () => openModal('qr-code') }, ], x, y); }
+const wasFocused = Boolean(selCtx?.wasFocused);
+const inputVal = wasFocused ? String(selCtx.inputVal ?? locInput?.value ?? '') : '';
+const s0 = wasFocused && Number.isInteger(selCtx?.selStart) ? selCtx.selStart : 0;
+const s1 = wasFocused && Number.isInteger(selCtx?.selEnd) ? selCtx.selEnd : inputVal.length;
+const selectedText = wasFocused ? inputVal.slice(s0, s1) : '';
+const hasSelection = wasFocused && s1 > s0;
+const setInputValueAtSelection = (nextVal, start, end, insertText) => {
+if (!locInput) return;
+locInput.focus();
+const base = wasFocused ? inputVal : '';
+const a = wasFocused ? Math.max(0, Math.min(base.length, start)) : 0;
+const b = wasFocused ? Math.max(a, Math.min(base.length, end)) : base.length;
+const combined = nextVal !== null ? nextVal : (base.slice(0, a) + insertText + base.slice(b));
+locInput.value = combined; omniOriginalInput = combined; syncInputHasValue();
+const caret = nextVal !== null ? combined.length : a + insertText.length;
+try { locInput.setSelectionRange(caret, caret); } catch {}
+locInput.dispatchEvent(new Event('input', { bubbles: true })); };
+const items = [
+...(wasFocused ? [
+{ icon: '', label: 'Cut', disabled: !hasSelection, kbd: 'Ctrl+X', fn: () => { if (!selectedText) return; api.copyText(selectedText); setInputValueAtSelection(null, s0, s1, ''); } },
+] : []),
+{ icon: 'contentCopy', label: 'Copy', disabled: wasFocused ? !inputVal : isSpecial, kbd: 'Ctrl+C', fn: () => { const text = wasFocused ? (hasSelection ? selectedText : inputVal) : tab.url; if (text) { api.copyText(text); showToast('Copied ' + text); } } },
+{ icon: '', label: 'Paste', kbd: 'Ctrl+V', fn: async () => {
+const text = await readClipboardString();
+if (!text) { showToast('Clipboard is empty'); return; }
+setInputValueAtSelection(null, s0, s1, text); } },
+{ icon: 'link', label: 'Paste and go', fn: async () => {
+const text = (await readClipboardString()).trim();
+if (text) api.navigate(text); else showToast('Clipboard is empty'); } },
+{ icon: '', label: 'Select all', disabled: wasFocused ? !inputVal : isSpecial, kbd: 'Ctrl+A', fn: () => { if (!locInput) return; locInput.focus(); if (wasFocused) { locInput.value = inputVal; omniOriginalInput = inputVal; syncInputHasValue(); } locInput.select(); } },
+{ sep: true },
+{ icon: isBookmarked ? 'starFilled' : 'star', label: isBookmarked ? 'Edit bookmark…' : 'Bookmark this tab…', disabled: isSpecial, kbd: 'Ctrl+D', fn: () => openBookmarkBubble() },
+{ icon: 'qrCode', label: 'Create QR code', disabled: isSpecial, fn: () => openModal('qr-code') },
+];
+openContextMenu(items, x, y); }
 const GROUP_COLORS = ['#1A73E8', '#188038', '#D93025', '#E37400', '#9334E6', '#007B83', '#D01884', '#5F6368'];
 function openGroupEditorBubble(group, anchorEl) {
 closePopups('group-editor-bubble'); const el = $('group-editor-bubble'); const p = getAppearance(); zenSideContextOpen = Boolean(p.zen && !p.zenSidebarPinned);
@@ -1478,7 +1579,7 @@ el.querySelector('#grp-add-tab').addEventListener('click', async () => {
 closePopups(); const prevIds = new Set((appState?.tabs || []).map((t) => t.id)); await api.createTab('helium://newtab'); const st = await api.getState();
 const added = st?.tabs?.find((t) => !prevIds.has(t.id)); if (added) api.setTabGroup?.(added.id, group.id);
 }); el.querySelector('#grp-ungroup').addEventListener('click', () => { closePopups(); api.ungroup?.(group.id); });
-el.querySelector('#grp-close').addEventListener('click', () => { closePopups(); api.closeGroup?.(group.id); }); nameIn.focus(); nameIn.select(); scheduleOverlayMirror(); }
+el.querySelector('#grp-close').addEventListener('click', () => { closePopups(); api.closeGroup?.(group.id); }); nameIn.focus(); nameIn.select(); if (hasLiveRemoteView()) { pendingOverlayFocusEl = nameIn; overlayFocusSeq += 1; } scheduleOverlayMirror(); }
 function openSplitToolbarMenu(anchorBtn) {
 const split = getSplitState(); if (!split) return; const menu = $('split-menu'); const opening = menu.hidden;
 closePopups(opening ? 'split-menu' : null); if (!opening) return; renderIconMenuItems(menu, null, buildSplitTabMenuItems(split)); menu.hidden = false;
@@ -1545,7 +1646,7 @@ else if (c === 'task-manager') openModal('task-manager'); }); }); scheduleOverla
 function clearFind() { document.querySelectorAll('.h-find-mark').forEach((m) => m.replaceWith(document.createTextNode(m.textContent || ''))); findMatches = []; findCursor = -1; }
 function runFind(query, step) {
 const q = String(query || '').trim();
-if (!api.isMock && hasLiveRemoteView()) { if (q) api.findInPage(q, { forward: step !== -1, findNext: step !== 0 }); else api.stopFind(); scheduleOverlayMirror(); return; }
+if (!api.isMock && hasLiveRemoteView()) { if (q) api.findInPage(q, { forward: step !== -1, findNext: step !== 0 }); else { $('find-count').textContent = '0/0'; api.stopFind(); } scheduleOverlayMirror(); return; }
 if (step === 0) {
 clearFind();
 if (!q) { $('find-count').textContent = '0/0'; return; }
@@ -1560,7 +1661,7 @@ frag.appendChild(mk); findMatches.push(mk); last = off + m.length; }); if (last 
 findCursor = findMatches.length ? 0 : -1; } else if (findMatches.length) findCursor = (findCursor + step + findMatches.length) % findMatches.length;
 findMatches.forEach((m, i) => m.classList.toggle('is-current', i === findCursor)); if (findCursor >= 0 && findMatches[findCursor]) findMatches[findCursor].scrollIntoView({ block: 'center' });
 $('find-count').textContent = findMatches.length ? `${findCursor + 1}/${findMatches.length}` : '0/0'; }
-function openFind() { $('find-bar').hidden = false; $('find-input').focus(); $('find-input').select(); scheduleOverlayMirror(); }
+function openFind() { $('find-bar').hidden = false; const inp = $('find-input'); inp.focus(); inp.select(); if (hasLiveRemoteView()) { pendingOverlayFocusEl = inp; overlayFocusSeq += 1; } scheduleOverlayMirror(); }
 function closeFind() { $('find-bar').hidden = true; clearFind(); $('find-count').textContent = '0/0'; if (!api.isMock) api.stopFind(); scheduleOverlayMirror(); }
 const ZEN_TRIGGER_PX = 8; const ZEN_LEEWAY_PX = 10; const ZEN_HOVER_EXIT_MS = 90; const ZEN_FAST_EXIT_MS = 35; const ZEN_CURSOR_EXIT_MS = 220;
 function isZenTopLocked() {
@@ -1633,6 +1734,7 @@ function recheckZenFromLastCursor() {
 const p = getAppearance(); if (!p.zen) return; if (zenLastCursor) evaluateZenCursor(zenLastCursor.x, zenLastCursor.y);
 else { closeZenTop(ZEN_HOVER_EXIT_MS); closeZenSide(ZEN_HOVER_EXIT_MS); } }
 function closeModal() {
+siteCookiesReqSeq += 1;
 $('modal-backdrop').hidden = true; $('modal-dialog').innerHTML = '';
 scheduleOverlayMirror(); }
 function buildQrSvg(text) {
@@ -1651,18 +1753,18 @@ if (on) rects.push(`<rect x="${c + 2}" y="${r + 2}" width="1" height="1"/>`); } 
 return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${size + 4} ${size + 4}" width="168" height="168" style="background:#fff;border-radius:8px;border:1px solid var(--h-border);"><g fill="#111">${rects.join('')}</g></svg>`;
 }
 function openModal(type, extra = {}) {
-closePopups(); const bd = $('modal-backdrop'); const dlg = $('modal-dialog'); const tab = getActiveTab();
+closePopups(); siteCookiesReqSeq += 1; const bd = $('modal-backdrop'); const dlg = $('modal-dialog'); const tab = getActiveTab();
 const closeHead = (title) => `<div class="h-modal-head"><h2 class="h-modal-title">${esc(title)}</h2><button type="button" class="h-loc-chip" data-modal-close aria-label="Close">${vecSvg(VEC.close)}</button></div>`;
 if (type === 'delete-data') {
 dlg.innerHTML = ` ${closeHead('Delete browsing data')} <div class="h-modal-body"><div style="display:flex;align-items:center;justify-content:space-between;"><span>Time range</span>
-<select class="h-select" id="md-range"><option>Last hour</option><option>Last 24 hours</option><option>Last 7 days</option><option selected>All time</option></select></div>
+<select class="h-select" id="md-range"><option value="last-hour">Last hour</option><option value="last-24-hours">Last 24 hours</option><option value="last-7-days">Last 7 days</option><option value="all-time" selected>All time</option></select></div>
 <label class="h-check-row"><input type="checkbox" id="md-hist" checked /><div><div>Browsing history</div><div class="h-setting-sub">${(appState.history || []).length} items</div></div></label>
 <label class="h-check-row"><input type="checkbox" id="md-dl" /><div><div>Download history</div><div class="h-setting-sub">${(appState.downloads || []).length} items</div></div></label>
 <label class="h-check-row"><input type="checkbox" id="md-ck" checked /><div><div>Cookies and other site data</div><div class="h-setting-sub">Signs you out of most sites</div></div></label>
 <label class="h-check-row"><input type="checkbox" id="md-cache" checked /><div><div>Cached images and files</div><div class="h-setting-sub">Frees up local storage</div></div></label></div>
 <div class="h-modal-foot"><button type="button" class="h-btn" data-modal-close>Cancel</button><button type="button" class="h-btn h-btn--primary" id="md-confirm">Delete data</button></div> `;
 dlg.querySelector('#md-confirm').addEventListener('click', () => {
-api.clearBrowsingData?.({ history: dlg.querySelector('#md-hist').checked, downloads: dlg.querySelector('#md-dl').checked, cookies: dlg.querySelector('#md-ck').checked, cache: dlg.querySelector('#md-cache').checked });
+api.clearBrowsingData?.({ history: dlg.querySelector('#md-hist').checked, downloads: dlg.querySelector('#md-dl').checked, cookies: dlg.querySelector('#md-ck').checked, cache: dlg.querySelector('#md-cache').checked, range: dlg.querySelector('#md-range').value || 'all-time' });
 closeModal(); });
 } else if (type === 'qr-code') {
 const targetUrl = (tab && tab.url) || 'https://helium.computer'; const svgStr = buildQrSvg(targetUrl);
@@ -1676,18 +1778,50 @@ dlg.innerHTML = ` ${closeHead('Name window')} <div class="h-modal-body"><label c
 <input class="h-input" id="md-win-name" value="${esc(appState.windowName || '')}" placeholder="e.g. Research, Work" /></div>
 <div class="h-modal-foot"><button type="button" class="h-btn" data-modal-close>Cancel</button><button type="button" class="h-btn h-btn--primary" id="md-win-save">Save</button></div>
 `; dlg.querySelector('#md-win-save').addEventListener('click', () => { api.setWindowName?.(dlg.querySelector('#md-win-name').value); closeModal(); showToast('Window name updated'); });
-} else if (type === 'task-manager') { const rows = [ { id: 'sys-browser', name: 'Browser', mem: '142.4 MB', cpu: '1.2%', closable: false },
-{ id: 'sys-gpu', name: 'GPU Process', mem: '96.8 MB', cpu: '2.4%', closable: false },
-...(appState.extensions || []).filter((e) => e.enabled).map((e) => ({ id: e.id, name: `Extension: ${e.name}`, mem: '28.5 MB', cpu: '0.1%', closable: false })),
-...(appState.tabs || []).map((t, i) => ({ id: t.id, name: `Tab: ${t.title}`, mem: `${(48 + ((i * 19) % 74)).toFixed(1)} MB`, cpu: `${(0.2 + ((i * 3) % 9) * 0.3).toFixed(1)}%`, closable: true })), ];
-let selectedId = rows.find((r) => r.closable)?.id || null; const paint = () => { dlg.innerHTML = ` ${closeHead('Task Manager')} <div class="h-modal-body">
+} else if (type === 'task-manager') {
+let metricsList = null; let metricsStatus = typeof api.getAppMetrics === 'function' ? 'loading' : 'unavailable';
+const fmtMem = (kb) => (Number.isFinite(kb) && kb > 0 ? `${(kb / 1024).toFixed(1)} MB` : '—');
+const fmtCpu = (pct) => (Number.isFinite(pct) && pct >= 0 ? `${pct.toFixed(1)}%` : '—');
+const buildRows = () => {
+const list = [];
+const byPid = new Map();
+if (Array.isArray(metricsList)) {
+for (const m of metricsList) {
+if (!m) continue;
+if (Number.isFinite(m.pid)) byPid.set(m.pid, m);
+const mType = String(m.type || 'Process');
+const mName = m.name ? `${mType}: ${m.name}` : (m.pid ? `${mType} (PID ${m.pid})` : mType);
+list.push({ id: `pid-${m.pid || list.length}`, pid: m.pid, name: mName, mem: fmtMem(m.memory?.workingSetSize || m.memory?.privateBytes), cpu: fmtCpu(m.cpu?.percentCPUUsage), closable: false });
+}
+}
+for (const t of appState.tabs || []) {
+const m = Number.isFinite(t.pid) ? byPid.get(t.pid) : null;
+list.push({ id: t.id, name: `Tab: ${t.title || t.url || 'New Tab'}`, mem: m ? fmtMem(m.memory?.workingSetSize || m.memory?.privateBytes) : '—', cpu: m ? fmtCpu(m.cpu?.percentCPUUsage) : '—', closable: true });
+}
+return list; };
+let rows = buildRows(); let selectedId = rows.find((r) => r.closable)?.id || rows[0]?.id || null;
+const paint = () => {
+rows = buildRows();
+if (!rows.some((r) => r.id === selectedId)) selectedId = rows.find((r) => r.closable)?.id || rows[0]?.id || null;
+const note = metricsStatus === 'loading' ? '<div class="h-setting-sub">Loading process metrics…</div>' : (metricsStatus === 'unavailable' ? '<div class="h-setting-sub">Live process metrics unavailable.</div>' : '');
+dlg.innerHTML = ` ${closeHead('Task Manager')} <div class="h-modal-body">${note}
 <table class="h-task-table"><thead><tr><th>Task</th><th>Memory</th><th>CPU</th></tr></thead><tbody>
-${rows.map((r) => `<tr data-tm-id="${esc(r.id)}" class="${r.id === selectedId ? 'is-selected' : ''}" style="cursor:pointer;"><td>${esc(r.name)}</td><td>${r.mem}</td><td>${r.cpu}</td></tr>`).join('')}
+${rows.map((r) => `<tr data-tm-id="${esc(r.id)}" class="${r.id === selectedId ? 'is-selected' : ''}" style="cursor:pointer;"><td>${esc(r.name)}</td><td>${esc(r.mem)}</td><td>${esc(r.cpu)}</td></tr>`).join('')}
 </tbody></table></div>
 <div class="h-modal-foot"><button type="button" class="h-btn" data-modal-close>Close</button><button type="button" class="h-btn h-btn--primary" id="md-tm-end" ${rows.find((r) => r.id === selectedId && r.closable) ? '' : 'disabled'}>End process</button></div>
 `; dlg.querySelectorAll('[data-modal-close]').forEach((b) => b.addEventListener('click', closeModal));
-dlg.querySelectorAll('[data-tm-id]').forEach((tr) => tr.addEventListener('click', () => { selectedId = tr.dataset.tmId; paint(); })); dlg.querySelector('#md-tm-end').addEventListener('click', () => {
-if (selectedId && appState.tabs.some((t) => t.id === selectedId)) { api.closeTab(selectedId).then(() => openModal('task-manager')); } }); }; paint(); } else if (type === 'add-profile') {
+dlg.querySelectorAll('[data-tm-id]').forEach((tr) => tr.addEventListener('click', () => { selectedId = tr.dataset.tmId; paint(); }));
+dlg.querySelector('#md-tm-end').addEventListener('click', () => {
+if (selectedId && appState.tabs.some((t) => t.id === selectedId)) { api.closeTab(selectedId).then(() => openModal('task-manager')); } });
+scheduleOverlayMirror(); };
+paint();
+if (typeof api.getAppMetrics === 'function') {
+Promise.resolve(api.getAppMetrics()).then((res) => {
+if (bd.hidden || !dlg.querySelector('.h-task-table')) return;
+const arr = Array.isArray(res) ? res : (Array.isArray(res?.processes) ? res.processes : (Array.isArray(res?.metrics) ? res.metrics : null));
+metricsList = arr; metricsStatus = arr ? 'ready' : 'unavailable'; paint();
+}).catch(() => { if (!bd.hidden && dlg.querySelector('.h-task-table')) { metricsStatus = 'unavailable'; paint(); } });
+} } else if (type === 'add-profile') {
 const colors = ['#3551D2', '#2E8B57', '#C96A1B', '#9B4DCA', '#BA1A1A']; dlg.innerHTML = ` ${closeHead('Add Helium profile')} <div class="h-modal-body"><label class="h-setting-sub">Profile name</label>
 <input class="h-input" id="md-prof-name" placeholder="e.g. Work, Personal" /><label class="h-setting-sub">Theme color</label>
 <div style="display:flex;gap:8px;">${colors.map((c, i) => `<label style="display:inline-flex;align-items:center;gap:4px;cursor:pointer;"><input type="radio" name="prof-col" value="${c}" ${i === 1 ? 'checked' : ''} /><span class="h-swatch-dot" style="background:${c};width:16px;height:16px;"></span></label>`).join('')}</div>
@@ -1700,13 +1834,22 @@ const colors = ['#3551D2', '#2E8B57', '#C96A1B', '#9B4DCA', '#BA1A1A']; dlg.inne
 </div><div class="h-modal-foot"><button type="button" class="h-btn" data-modal-close>Cancel</button><button type="button" class="h-btn h-btn--primary" id="md-cont-save">Add container</button></div>
 `; dlg.querySelector('#md-cont-save').addEventListener('click', () => { const name = dlg.querySelector('#md-cont-name').value.trim(); if (!name) return;
 const color = dlg.querySelector('input[name="cont-col"]:checked')?.value || '#3551D2'; api.addContainer?.({ name, color }); closeModal(); }); } else if (type === 'import-bookmarks') { dlg.innerHTML = `
-${closeHead('Import bookmarks and settings')} <div class="h-modal-body"><label class="h-setting-sub">Import from</label>
-<select class="h-select" id="md-imp-src"><option>Chrome</option><option>Brave</option><option>Firefox</option><option>Arc</option></select>
-<label class="h-check-row"><input type="checkbox" id="md-imp-bm" checked /><span>Favorites / Bookmarks</span></label>
-<label class="h-check-row"><input type="checkbox" id="md-imp-hi" checked /><span>Browsing history</span></label></div>
+${closeHead('Import bookmarks')} <div class="h-modal-body"><label class="h-setting-sub">Import from</label>
+<select class="h-select" id="md-imp-src"><option value="chrome">Chrome</option><option value="edge">Edge</option><option value="brave">Brave</option><option value="html">HTML file</option></select>
+<div class="h-setting-sub" id="md-imp-hint">Reads bookmarks from the selected browser profile.</div></div>
 <div class="h-modal-foot"><button type="button" class="h-btn" data-modal-close>Cancel</button><button type="button" class="h-btn h-btn--primary" id="md-imp-go">Import</button></div>
-`; dlg.querySelector('#md-imp-go').addEventListener('click', () => {
-api.importBrowserData?.({ source: dlg.querySelector('#md-imp-src').value, bookmarks: dlg.querySelector('#md-imp-bm').checked, history: dlg.querySelector('#md-imp-hi').checked }); closeModal(); });
+`;
+const srcSel = dlg.querySelector('#md-imp-src'); const hintEl = dlg.querySelector('#md-imp-hint');
+srcSel.addEventListener('change', () => { hintEl.textContent = srcSel.value === 'html' ? 'Choose a Netscape HTML bookmarks export file.' : 'Reads bookmarks from the selected browser profile.'; });
+dlg.querySelector('#md-imp-go').addEventListener('click', () => {
+const src = srcSel.value; closeModal();
+if (src === 'html') {
+api.importBookmarks?.().then((r) => { if (r && !r.canceled) showToast(`Imported ${r.imported ?? 0} bookmarks`); }).catch((err) => showToast(`Import failed: ${err?.message || 'error'}`));
+} else if (typeof api.importBrowserBookmarks === 'function') {
+api.importBrowserBookmarks(src).then((r) => { if (r) showToast(`Imported ${r.imported ?? 0} bookmarks`); }).catch((err) => showToast(`Import failed: ${err?.message || 'error'}`));
+} else {
+api.importBrowserData?.({ source: src, bookmarks: true });
+} });
 } else if (type === 'add-startup-page') { dlg.innerHTML = `
 ${closeHead('Add a new startup page')}
 <div class="h-modal-body">
@@ -1743,11 +1886,12 @@ showToast('Proxy settings applied'); }); } else if (type === 'load-unpacked') { 
 <div class="h-modal-foot"><button type="button" class="h-btn" data-modal-close>Cancel</button><button type="button" class="h-btn h-btn--primary" id="md-ex-save">Load</button></div>
 `; dlg.querySelector('#md-ex-save').addEventListener('click', () => { const name = dlg.querySelector('#md-ex-name').value.trim(); if (!name) return;
 api.addExtension?.({ name, version: dlg.querySelector('#md-ex-ver').value.trim() || '1.0.0', desc: dlg.querySelector('#md-ex-desc').value.trim() || 'Local unpacked extension.' }); closeModal(); });
-} else if (type === 'ext-details') { const ext = (appState.extensions || []).find((e) => e.id === extra.extId) || appState.extensions[0]; if (!ext) return; dlg.innerHTML = `
-${closeHead(`${ext.name} — Details`)} <div class="h-modal-body"><div><strong>Version:</strong> ${esc(ext.version)}</div><div class="h-setting-sub">${esc(ext.desc)}</div>
+} else if (type === 'ext-details') { const ext = (appState.extensions || []).find((e) => (e.id && e.id === extra.extId) || (e.key && e.key === extra.extId)) || appState.extensions[0]; if (!ext) return; const extKey = ext.key || ext.id; dlg.innerHTML = `
+${closeHead(`${ext.name} — Details`)} <div class="h-modal-body"><div><strong>Version:</strong> ${esc(ext.version)}</div><div class="h-setting-sub">${esc(ext.desc || '')}</div>
 <div><strong>Status:</strong> ${ext.enabled ? 'Enabled' : 'Disabled'}${ext.builtin ? ' · Shipped with Helium' : ' · Unpacked'}</div><div><strong>Site access:</strong> On all sites</div></div>
-<div class="h-modal-foot"><button type="button" class="h-btn" id="md-ex-tog">${ext.enabled ? 'Disable' : 'Enable'}</button><button type="button" class="h-btn h-btn--primary" data-modal-close>Done</button></div>
-`; dlg.querySelector('#md-ex-tog').addEventListener('click', () => { api.toggleExtension(ext.id).then(() => openModal('ext-details', extra)); }); } else if (type === 'add-bookmark') {
+<div class="h-modal-foot">${ext.popup && ext.enabled && !ext.builtin ? `<button type="button" class="h-btn" id="md-ex-pop">Open popup</button>` : ''}<button type="button" class="h-btn" id="md-ex-tog">${ext.enabled ? 'Disable' : 'Enable'}</button><button type="button" class="h-btn h-btn--primary" data-modal-close>Done</button></div>
+`; dlg.querySelector('#md-ex-pop')?.addEventListener('click', () => api.manageExtension?.('popup', extKey).catch((err) => showToast(err?.message || 'Could not open popup')));
+dlg.querySelector('#md-ex-tog').addEventListener('click', () => { api.toggleExtension(extKey).then(() => openModal('ext-details', extra)); }); } else if (type === 'add-bookmark') {
 const defFolder = extra.folder || 'bar'; dlg.innerHTML = `
 ${closeHead('Add bookmark')}
 <div class="h-modal-body">
@@ -1800,16 +1944,56 @@ const tile = extra.tile; if (!tile) return; dlg.innerHTML = ` ${closeHead('Edit 
 api.updateNtpTile(tile.url, { title, url }); } else { api.removeNtpTile?.(tile.url); api.addNtpTile?.({ title, url }); } closeModal(); }; dlg.querySelector('#md-ent-save').addEventListener('click', saveEditTile);
 dlg.querySelector('#md-ent-del').addEventListener('click', () => { api.removeNtpTile?.(tile.url); closeModal(); showToast('Removed shortcut'); });
 dlg.querySelectorAll('#md-ent-t, #md-ent-u').forEach((inp) => inp.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); saveEditTile(); } })); } else if (type === 'site-cookies') {
-let host = 'helium'; try { host = new URL((tab && tab.url) || '').hostname || 'helium'; } catch {} dlg.innerHTML = ` ${closeHead('Cookies and site data')} <div class="h-modal-body">
-<div class="h-setting-sub">Active origin: <strong>${esc(host)}</strong></div>
-<div class="h-setting-row" style="padding:8px 0;"><div><div>First-party cookies</div><div class="h-setting-sub">session_id, theme_pref, locale, csrf_token</div></div><span class="h-omni-tag">4 cookies</span></div>
-<div class="h-setting-row" style="padding:8px 0;"><div><div>Third-party cookies</div><div class="h-setting-sub">Blocked across all sites by Helium</div></div><span class="h-omni-tag">0 allowed</span></div>
-<div class="h-setting-row" style="padding:8px 0;"><div><div>Local &amp; Cache Storage</div><div class="h-setting-sub">localStorage (18 KB) · Cache API (1.4 MB) · IndexedDB (64 KB)</div></div><span class="h-omni-tag">1.5 MB</span></div>
+const rawUrl = (tab && tab.url) || ''; const origin = extractOrigin(rawUrl); let host = '';
+try { host = new URL(rawUrl).hostname || ''; } catch {}
+const fetchCookies = typeof api.listCookies === 'function' ? api.listCookies : (typeof api.getCookies === 'function' ? api.getCookies : null);
+const cookieMatchesHost = (c) => {
+if (!host) return false;
+const dom = String(c?.domain || '').replace(/^\./, '').toLowerCase(); const h = host.toLowerCase();
+return Boolean(dom && (h === dom || h.endsWith('.' + dom))); };
+const cookieUrlFor = (c) => `${c?.secure ? 'https' : 'http'}://${String(c?.domain || host).replace(/^\./, '')}${c?.path || '/'}`;
+const reqSeq = ++siteCookiesReqSeq;
+let siteCookies = []; let loadState = fetchCookies && host ? 'loading' : (host ? 'unavailable' : 'none');
+const paintCookies = () => {
+if (bd.hidden || reqSeq !== siteCookiesReqSeq) return;
+const body = loadState === 'loading'
+? '<div class="h-setting-sub">Loading cookies…</div>'
+: loadState === 'unavailable'
+? '<div class="h-setting-sub">Cookie inspection is unavailable.</div>'
+: loadState === 'none'
+? '<div class="h-setting-sub">No remote site is active in this tab.</div>'
+: siteCookies.length
+? siteCookies.map((c, i) => `<div class="h-setting-row" style="padding:8px 0;"><div style="min-width:0;flex:1;"><div style="font-size:12.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(c.name || '(unnamed)')}</div><div class="h-setting-sub" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(String(c.domain || host))}${esc(c.path || '/')}${c.secure ? ' · Secure' : ''}${c.httpOnly ? ' · HttpOnly' : ''}</div></div><button type="button" class="h-btn" data-ck-rm="${i}">Remove</button></div>`).join('')
+: '<div class="h-setting-sub">No cookies stored for this site.</div>';
+dlg.innerHTML = ` ${closeHead('Cookies and site data')} <div class="h-modal-body" id="md-cookies-body">
+<div class="h-setting-sub">Active origin: <strong>${esc(origin || host || 'internal page')}</strong> · ${siteCookies.length} cookie${siteCookies.length === 1 ? '' : 's'}</div>
+${body}
+<div class="h-setting-row" style="padding:8px 0;"><div><div>Third-party cookies</div><div class="h-setting-sub">${appState.settings.privacy.blockThirdPartyCookies ? 'Blocked across sites' : 'Allowed'}</div></div></div>
 <div class="h-setting-row" style="padding:8px 0;"><div><div>Helium Noise</div><div class="h-setting-sub">Deterministic per-origin canvas/WebGL/audio noise</div></div><span class="h-omni-tag">${appState.settings.privacy.noiseEnabled ? 'Active' : 'Paused'}</span></div>
-</div><div class="h-modal-foot"><button type="button" class="h-btn" id="md-ck-clr">Clear site data</button><button type="button" class="h-btn h-btn--primary" data-modal-close>Done</button></div> `;
-dlg.querySelector('#md-ck-clr').addEventListener('click', () => { showToast(`Cleared cookies & storage for ${host}`); closeModal(); });
+</div><div class="h-modal-foot"><button type="button" class="h-btn" id="md-ck-clr" ${siteCookies.length ? '' : 'disabled'}>Clear site cookies</button><button type="button" class="h-btn h-btn--primary" data-modal-close>Done</button></div> `;
+dlg.querySelectorAll('[data-modal-close]').forEach((b) => b.addEventListener('click', closeModal));
+dlg.querySelectorAll('[data-ck-rm]').forEach((b) => b.addEventListener('click', async () => {
+const c = siteCookies[Number(b.dataset.ckRm)]; if (!c) return;
+try { await api.removeCookie?.(cookieUrlFor(c), c.name); siteCookies = siteCookies.filter((x) => x !== c); paintCookies(); showToast(`Removed ${c.name}`); } catch { showToast('Failed to remove cookie'); }
+}));
+dlg.querySelector('#md-ck-clr')?.addEventListener('click', async () => {
+const targets = [...siteCookies];
+for (const c of targets) { try { await api.removeCookie?.(cookieUrlFor(c), c.name); } catch {} }
+siteCookies = []; paintCookies(); showToast(`Cleared cookies for ${host}`); });
+scheduleOverlayMirror(); };
+paintCookies();
+if (fetchCookies && host) {
+Promise.resolve(fetchCookies(origin)).then((list) => {
+if (reqSeq !== siteCookiesReqSeq || bd.hidden || !dlg.querySelector('#md-cookies-body')) return;
+siteCookies = (Array.isArray(list) ? list : []).filter(cookieMatchesHost);
+loadState = 'ready'; paintCookies();
+}).catch(() => { if (reqSeq !== siteCookiesReqSeq || bd.hidden || !dlg.querySelector('#md-cookies-body')) return; loadState = 'unavailable'; paintCookies(); });
+}
 } else { return; }
-dlg.querySelectorAll('[data-modal-close]').forEach((b) => b.addEventListener('click', closeModal)); bd.hidden = false; dlg.querySelector('input:not([readonly]), select')?.focus(); scheduleOverlayMirror(); }
+dlg.querySelectorAll('[data-modal-close]').forEach((b) => b.addEventListener('click', closeModal)); bd.hidden = false;
+const firstFocus = dlg.querySelector('input:not([readonly]), select, textarea');
+if (firstFocus) { firstFocus.focus(); if (hasLiveRemoteView()) { pendingOverlayFocusEl = firstFocus; overlayFocusSeq += 1; } }
+scheduleOverlayMirror(); }
 window.__heliumModal = openModal;
 function toggleDevTools() { api.openDevTools?.(); }
 const AMBIENT_ORIGIN_SIGNATURES = [ ['wikipedia.org',       [126, 144, 192]], ['helium.computer',     [98, 122, 234]], ['github.com',          [118, 128, 198]],
@@ -1952,7 +2136,8 @@ function isProgressOnlyDelta(prev, next) {
     || prev.maximized !== next.maximized || prev.fullscreen !== next.fullscreen || prev.htmlFullscreen !== next.htmlFullscreen
     || prev.stealthCover !== next.stealthCover || prev.stealthDark !== next.stealthDark || prev.stealthBg !== next.stealthBg
     || prev.sidePanelOpen !== next.sidePanelOpen || prev.sidePanelView !== next.sidePanelView
-    || prev.ublockBlockedPage !== next.ublockBlockedPage) return false;
+    || prev.ublockBlockedPage !== next.ublockBlockedPage
+    || prev.find?.text !== next.find?.text || prev.find?.activeMatchOrdinal !== next.find?.activeMatchOrdinal || prev.find?.matches !== next.find?.matches) return false;
   if ((prev.splitView?.leftTabId || '') !== (next.splitView?.leftTabId || '') || (prev.splitView?.rightTabId || '') !== (next.splitView?.rightTabId || '')) return false;
   const pt = prev.tabs, nt = next.tabs;
   if (!Array.isArray(pt) || !Array.isArray(nt) || pt.length !== nt.length) return false;
@@ -1987,16 +2172,21 @@ document.body.classList.toggle('stealth-cover', isStealth); document.body.classL
 const stealthBg = (typeof state?.stealthBg === 'string' && /^#[0-9a-f]{6}$/i.test(state.stealthBg)) ? state.stealthBg : '';
 if (stealthBg) document.body.style.setProperty('--stealth-bg', stealthBg); else document.body.style.removeProperty('--stealth-bg');
 const sBar = $('stealth-bar'); if (sBar) sBar.hidden = !isStealth;
-if (isStealth) { closePopups(); closeOmnibox(); closeModal(); dismissOverlayMirror(); applyStateToDom(); syncAtmosphereExperience(); return; }
+if (isStealth) { closePopups(); closeOmnibox(); closeModal(); if (!$('find-bar').hidden) closeFind(); dismissOverlayMirror(); applyStateToDom(); syncAtmosphereExperience(); return; }
 if (wasStealth && !isStealth) { lastViewportKey = ''; }
 if (tabDrag) { pendingRenderState = state; return; }
 if (hoverCardTabId && !(state && Array.isArray(state.tabs) && state.tabs.some((t) => t.id === hoverCardTabId))) { hideTabHoverCard(); }
 const curTab = getActiveTab();
 if (curTab) { hibernatedIds.delete(curTab.id); if (curTab.hibernated) curTab.hibernated = false; }
 const nextTabId = curTab ? curTab.id : null; const nextUrl = curTab ? curTab.url : null;
-if (nextTabId !== lastActiveTabId || nextUrl !== lastActiveUrl) {
+const typingInOmni = document.activeElement === $('omnibox-input') || $('location-bar').classList.contains('is-focused');
+if (nextTabId !== lastActiveTabId) {
 lastActiveTabId = nextTabId; lastActiveUrl = nextUrl; $('location-bar').classList.remove('is-focused', 'has-input'); $('omnibox-input').value = '';
-closeOmnibox(); hideStatusBubble(); }
+closeOmnibox(); hideStatusBubble();
+} else if (nextUrl !== lastActiveUrl) {
+lastActiveUrl = nextUrl; hideStatusBubble();
+if (!typingInOmni) { $('location-bar').classList.remove('is-focused', 'has-input'); $('omnibox-input').value = ''; closeOmnibox(); }
+}
 applyStateToDom();
 if (state && Array.isArray(state.tabs)) {
 for (const t of state.tabs) {
@@ -2009,6 +2199,13 @@ const nextMax = Boolean(state && state.maximized); const nextFs = Boolean(state 
 const windowGeometryChanged = (lastWindowMaximized !== null && nextMax !== lastWindowMaximized) || (lastWindowFullscreen !== null && nextFs !== lastWindowFullscreen); lastWindowMaximized = nextMax;
 lastWindowFullscreen = nextFs; if (windowGeometryChanged) lastViewportKey = ''; renderLocationBar(); syncDownloadIndicator();
 renderBookmarksBar(); renderContentsArea(); syncAtmosphereExperience(); updateAmbientPageGlow();
+if (!$('find-bar').hidden && hasLiveRemoteView()) {
+const f = state?.find;
+if (f && (!f.tabId || !curTab || f.tabId === curTab.id)) {
+const nextCount = f.matches > 0 ? `${f.activeMatchOrdinal || 0}/${f.matches}` : '0/0';
+if ($('find-count').textContent !== nextCount) $('find-count').textContent = nextCount;
+}
+scheduleOverlayMirror(); }
 if (shouldSuppressRevealAnim) { initialRevealDone = true; void root.offsetWidth; requestAnimationFrame(() => requestAnimationFrame(() => { root.classList.remove('is-instant-reveal'); })); }
 if ((wasStealth && !isStealth) || windowGeometryChanged) {
 reportElectronViewport(true); requestAnimationFrame(() => reportElectronViewport(true));
@@ -2019,14 +2216,14 @@ $('btn-back').addEventListener('auxclick', (e) => {
 if (e.button === 1) {
 const t = getActiveTab();
 if (t && Array.isArray(t.history) && t.historyIndex > 0) {
-e.preventDefault(); api.createTab(t.history[t.historyIndex - 1]); } } });
+const u = histEntryUrl(t.history[t.historyIndex - 1]); if (u) { e.preventDefault(); api.createTab(u); } } } });
 $('btn-back').addEventListener('contextmenu', (e) => {
 e.preventDefault(); e.stopPropagation(); openHistoryStackMenu('back', e.currentTarget); }); $('btn-forward').addEventListener('click', () => api.goForward());
 $('btn-forward').addEventListener('auxclick', (e) => {
 if (e.button === 1) {
 const t = getActiveTab();
 if (t && Array.isArray(t.history) && t.historyIndex < t.history.length - 1) {
-e.preventDefault(); api.createTab(t.history[t.historyIndex + 1]); } } });
+const u = histEntryUrl(t.history[t.historyIndex + 1]); if (u) { e.preventDefault(); api.createTab(u); } } } });
 $('btn-forward').addEventListener('contextmenu', (e) => {
 e.preventDefault(); e.stopPropagation(); openHistoryStackMenu('forward', e.currentTarget); }); $('btn-reload').addEventListener('click', () => api.reload());
 $('btn-reload').addEventListener('auxclick', (e) => {
@@ -2433,22 +2630,30 @@ e.preventDefault(); e.stopPropagation(); api.createTab(url); } });
 vSidebar.addEventListener('dblclick', (e) => {
 if (e.target.closest('.h-vtab, .h-tab, .h-vtab-group-header, button, #vertical-resize')) return; api.createTab('helium://newtab'); }); const locBar = $('location-bar'); const locInput = $('omnibox-input');
 locBar.addEventListener('contextmenu', (e) => {
-if (e.target.closest('button') || document.activeElement === locInput) return; e.preventDefault(); e.stopPropagation(); openLocationBarContextMenu(e.clientX, e.clientY); });
+if (e.target.closest('button')) return; e.preventDefault(); e.stopPropagation();
+const wasFocused = document.activeElement === locInput || locBar.classList.contains('is-focused');
+openLocationBarContextMenu(e.clientX, e.clientY, { wasFocused, inputVal: locInput.value, selStart: locInput.selectionStart, selEnd: locInput.selectionEnd }); });
 locBar.addEventListener('click', (e) => { if (e.target.closest('button')) return; if (document.activeElement !== locInput) locInput.focus(); });
 locInput.addEventListener('focus', () => {
-locBar.classList.add('is-focused'); openZenTop(); const t = getActiveTab(); const nu = t ? normalizeInternalUrl(t) : ''; locInput.value = nu && nu !== 'helium://newtab' ? nu : ''; syncInputHasValue();
+locBar.classList.add('is-focused'); openZenTop(); const t = getActiveTab(); const nu = t ? normalizeInternalUrl(t) : ''; locInput.value = nu && nu !== 'helium://newtab' ? nu : ''; omniOriginalInput = locInput.value; syncInputHasValue();
 locInput.select(); renderOmnibox(locInput.value); }); locInput.addEventListener('blur', () => { locBar.classList.remove('is-focused'); closeOmnibox(); renderLocationBar(); recheckZenFromLastCursor(); });
 locInput.addEventListener('input', () => {
+omniOriginalInput = locInput.value; omniArrowSelected = false; omniItems = []; omniIndex = -1;
 syncInputHasValue(); renderOmnibox(locInput.value); triggerAtmosphereType(); });
 locInput.addEventListener('keydown', (e) => {
-if (e.key === 'ArrowDown' && omniItems.length) { e.preventDefault(); omniIndex = (omniIndex + 1) % omniItems.length; highlightOmniRow(); }
-else if (e.key === 'ArrowUp' && omniItems.length) { e.preventDefault(); omniIndex = (omniIndex - 1 + omniItems.length) % omniItems.length; highlightOmniRow(); }
+if (e.key === 'ArrowDown' && omniItems.length) { e.preventDefault(); omniArrowSelected = true; omniIndex = (omniIndex + 1) % omniItems.length; highlightOmniRow({ preview: true }); }
+else if (e.key === 'ArrowUp' && omniItems.length) { e.preventDefault(); omniArrowSelected = true; omniIndex = (omniIndex - 1 + omniItems.length) % omniItems.length; highlightOmniRow({ preview: true }); }
 else if (e.key === 'Escape') {
-e.preventDefault(); locInput.value = ''; syncInputHasValue(); closeOmnibox();
-locInput.blur(); }
+e.preventDefault();
+if (omniArrowSelected && !$('omnibox-popup').hidden) {
+locInput.value = omniOriginalInput; omniArrowSelected = false; syncInputHasValue(); closeOmnibox();
+} else {
+locInput.value = ''; omniOriginalInput = ''; syncInputHasValue(); closeOmnibox(); locInput.blur();
+} }
 else if (e.key === 'Enter') {
 e.preventDefault(); triggerAtmosphereSend(); const raw = locInput.value.trim();
-if (omniIndex >= 0 && omniItems[omniIndex]) { const it = omniItems[omniIndex]; closeOmnibox(); locInput.blur(); it.action(); }
+if (omniArrowSelected && omniIndex >= 0 && omniItems[omniIndex]) { const it = omniItems[omniIndex]; closeOmnibox(); locInput.blur(); it.action(); }
+else if (omniForQuery === raw && omniIndex >= 0 && omniItems[omniIndex]) { const it = omniItems[omniIndex]; closeOmnibox(); locInput.blur(); it.action(); }
 else if (raw) { closeOmnibox(); locInput.blur(); api.navigate(raw); } } });
 document.querySelectorAll('[data-win]').forEach((b) => {
 b.addEventListener('click', () => {
@@ -2530,43 +2735,66 @@ closePopups(); if (!$('find-bar').hidden) closeFind();
 return; }
 if (!$('modal-backdrop').hidden) return;
 if (e.shiftKey && e.key === 'Escape') { e.preventDefault(); openModal('task-manager'); }
-else if (e.key === 'F5' || (mod && k === 'r')) { e.preventDefault(); api.reload(); }
+else if (e.key === 'F3') { e.preventDefault(); if ($('find-bar').hidden) openFind(); else runFind($('find-input').value, e.shiftKey ? -1 : 1); }
+else if (e.key === 'F5' || (mod && !e.altKey && k === 'r')) { e.preventDefault(); api.reload(Boolean(e.shiftKey)); }
+else if (e.key === 'F6') { e.preventDefault(); openZenTop(); locInput.focus(); }
 else if (e.key === 'F11') { e.preventDefault(); runMenuCmd('fullscreen'); }
-else if (e.altKey && e.key === 'ArrowLeft') { e.preventDefault(); api.goBack(); }
-else if (e.altKey && e.key === 'ArrowRight') { e.preventDefault(); api.goForward(); }
-else if ((mod && !e.shiftKey && k === 'l') || (e.altKey && k === 'd')) { e.preventDefault(); openZenTop(); locInput.focus(); }
-else if (mod && !e.shiftKey && k === 't') { e.preventDefault(); api.createTab('helium://newtab'); }
-else if (mod && e.shiftKey && k === 't') { e.preventDefault(); api.restoreRecentlyClosed(); }
-else if (mod && !e.shiftKey && k === 'n') { e.preventDefault(); api.openNewWindow?.({ incognito: false }); }
-else if (mod && e.shiftKey && k === 'n') { e.preventDefault(); api.openNewWindow?.({ incognito: true }); }
-else if (mod && e.shiftKey && k === 'delete') { e.preventDefault(); openModal('delete-data'); }
-else if (mod && e.shiftKey && k === 'i') { e.preventDefault(); toggleDevTools(); }
-else if (mod && e.shiftKey && k === 'c' && appState?.settings?.behavior?.copyPageUrlShortcut !== false) { e.preventDefault(); runMenuCmd('copy-url'); }
-else if (mod && k === 'p') { e.preventDefault(); window.print(); }
-else if (mod && (k === '=' || k === '+')) { e.preventDefault(); api.zoom('in'); }
-else if (mod && k === '-') { e.preventDefault(); api.zoom('out'); }
-else if (mod && k === '0') { e.preventDefault(); api.zoom('reset'); }
-else if (mod && k === 'w') { e.preventDefault(); const t = getActiveTab(); if (t) api.closeTab(t.id); }
-else if (mod && k === 'f') { e.preventDefault(); openFind(); }
-else if (mod && k === 'd') { e.preventDefault(); openBookmarkBubble(); }
-else if (mod && k === 'h') { e.preventDefault(); openInternalTab('helium://history'); }
-else if (mod && k === 'j') { e.preventDefault(); openInternalTab('helium://downloads'); }
-else if (mod && e.shiftKey && k === 'o') { e.preventDefault(); openInternalTab('helium://bookmarks'); }
-else if (mod && e.shiftKey && k === 'b') { e.preventDefault(); api.updateSetting('appearance', 'bookmarksBar', !getAppearance().bookmarksBar); }
-else if (mod && !e.shiftKey && k === 's') {
+else if (e.key === 'F12') { e.preventDefault(); toggleDevTools(); }
+else if (e.altKey && !mod && e.key === 'ArrowLeft') { e.preventDefault(); api.goBack(); }
+else if (e.altKey && !mod && e.key === 'ArrowRight') { e.preventDefault(); api.goForward(); }
+else if (e.altKey && !mod && !e.shiftKey && e.key === 'Home') { e.preventDefault(); api.navigate(getHomeUrl()); }
+else if ((mod && !e.shiftKey && !e.altKey && k === 'l') || (e.altKey && !mod && k === 'd')) { e.preventDefault(); openZenTop(); locInput.focus(); }
+else if (mod && !e.altKey && (e.key === 'Tab')) { e.preventDefault(); stepActiveTab(e.shiftKey ? -1 : 1); }
+else if (mod && !e.altKey && e.key === 'PageUp') { e.preventDefault(); stepActiveTab(-1); }
+else if (mod && !e.altKey && e.key === 'PageDown') { e.preventDefault(); stepActiveTab(1); }
+else if (mod && !e.altKey && e.key === 'F4') { e.preventDefault(); closeActiveTabIfAllowed(); }
+else if (mod && !e.shiftKey && !e.altKey && k === 'u') { e.preventDefault(); viewSourceActiveTab(); }
+else if (mod && !e.shiftKey && !e.altKey && k === 't') { e.preventDefault(); api.createTab('helium://newtab'); }
+else if (mod && e.shiftKey && !e.altKey && k === 't') { e.preventDefault(); api.restoreRecentlyClosed(); }
+else if (mod && !e.shiftKey && !e.altKey && k === 'n') { e.preventDefault(); api.openNewWindow?.({ incognito: false }); }
+else if (mod && e.shiftKey && !e.altKey && k === 'n') { e.preventDefault(); api.openNewWindow?.({ incognito: true }); }
+else if (mod && e.shiftKey && !e.altKey && k === 'delete') { e.preventDefault(); openModal('delete-data'); }
+else if (mod && e.shiftKey && !e.altKey && (k === 'i' || k === 'j')) { e.preventDefault(); toggleDevTools(); }
+else if (mod && e.shiftKey && !e.altKey && k === 'c' && appState?.settings?.behavior?.copyPageUrlShortcut !== false) { e.preventDefault(); runMenuCmd('copy-url'); }
+else if (mod && !e.shiftKey && !e.altKey && k === 'p') { e.preventDefault(); (api.print ? api.print() : window.print()); }
+else if (mod && !e.altKey && (k === '=' || k === '+')) { e.preventDefault(); api.zoom('in'); }
+else if (mod && !e.altKey && k === '-') { e.preventDefault(); api.zoom('out'); }
+else if (mod && !e.altKey && k === '0') { e.preventDefault(); api.zoom('reset'); }
+else if (mod && !e.shiftKey && !e.altKey && k === 'w') { e.preventDefault(); closeActiveTabIfAllowed(); }
+else if (mod && e.shiftKey && !e.altKey && k === 'w') { e.preventDefault(); api.closeWindow(); }
+else if (mod && !e.shiftKey && !e.altKey && k === 'f') { e.preventDefault(); openFind(); }
+else if (mod && !e.shiftKey && !e.altKey && k === 'd') { e.preventDefault(); openBookmarkBubble(); }
+else if (mod && !e.shiftKey && !e.altKey && k === 'h') { e.preventDefault(); openInternalTab('helium://history'); }
+else if (mod && !e.shiftKey && !e.altKey && k === 'j') { e.preventDefault(); openInternalTab('helium://downloads'); }
+else if (mod && e.shiftKey && !e.altKey && k === 'o') { e.preventDefault(); openInternalTab('helium://bookmarks'); }
+else if (mod && e.shiftKey && !e.altKey && k === 'b') { e.preventDefault(); api.updateSetting('appearance', 'bookmarksBar', !getAppearance().bookmarksBar); }
+else if (mod && !e.shiftKey && !e.altKey && k === 's') {
 e.preventDefault();
 if (appState?.settings?.behavior?.verticalCollapseShortcut !== false) {
 toggleSidebarMode();
 } else { saveActivePageAsHtml(); } }
-else if (mod && e.shiftKey && k === 'a') { e.preventDefault(); openBubble('tab-search-bubble', $('btn-tab-search'), renderTabSearchBubble); updateZenRevealLocks(); }
-else if (e.altKey && e.shiftKey && k === 'z') { e.preventDefault(); api.updateSetting('appearance', 'zen', !getAppearance().zen); }
-else if (mod && e.shiftKey && k === 'l') { e.preventDefault(); if (getAppearance().zen) api.updateSetting('appearance', 'zenTopPinned', !getAppearance().zenTopPinned); }
-else if (e.altKey && e.shiftKey && k === 'l') {
+else if (mod && e.shiftKey && !e.altKey && k === 'a') { e.preventDefault(); openBubble('tab-search-bubble', $('btn-tab-search'), renderTabSearchBubble); updateZenRevealLocks(); }
+else if (e.altKey && e.shiftKey && !mod && k === 'z') { e.preventDefault(); api.updateSetting('appearance', 'zen', !getAppearance().zen); }
+else if (mod && e.shiftKey && !e.altKey && k === 'l') { e.preventDefault(); if (getAppearance().zen) api.updateSetting('appearance', 'zenTopPinned', !getAppearance().zenTopPinned); }
+else if (e.altKey && e.shiftKey && !mod && k === 'l') {
 e.preventDefault(); api.updateSetting('appearance', 'verticalSide', getAppearance().verticalSide === 'right' ? 'left' : 'right');
-} else if (keyIsDigit(k) && mod && appState && appState.tabs.length) {
+} else if (keyIsDigit(k) && mod && !e.shiftKey && !e.altKey && appState && appState.tabs.length) {
 e.preventDefault(); const idx = k === '9' ? appState.tabs.length - 1 : Number(k) - 1;
 api.activateTab(appState.tabs[Math.min(idx, appState.tabs.length - 1)].id); }
-}); vSidebar.addEventListener('scroll', hideTabHoverCard, { passive: true });
+});
+document.addEventListener('wheel', (e) => {
+if (!(e.ctrlKey || e.metaKey) || e.altKey || !e.deltaY) return;
+e.preventDefault();
+if (wheelZoomAcc && Math.sign(e.deltaY) !== Math.sign(wheelZoomAcc)) wheelZoomAcc = 0;
+wheelZoomAcc += e.deltaY;
+clearTimeout(wheelZoomTimer);
+wheelZoomTimer = setTimeout(() => { wheelZoomAcc = 0; wheelZoomTimer = 0; }, 200);
+if (Math.abs(wheelZoomAcc) >= 60) {
+const dir = wheelZoomAcc < 0 ? 'in' : 'out';
+wheelZoomAcc = 0;
+api.zoom(dir);
+}
+}, { passive: false }); vSidebar.addEventListener('scroll', hideTabHoverCard, { passive: true });
 $('viewport').addEventListener('scroll', scheduleAmbientGlowFromScroll, { passive: true }); $('viewport-secondary').addEventListener('scroll', scheduleAmbientGlowFromScroll, { passive: true });
 document.addEventListener('visibilitychange', () => syncAtmosphereExperience());
 window.addEventListener('resize', () => {
@@ -2598,7 +2826,12 @@ if (api.onShortcut) api.onShortcut((cmd) => {
 const p = getAppearance(); if (cmd === 'toggle-sidebar') toggleSidebarMode();
 else if (cmd === 'toggle-zen') api.updateSetting('appearance', 'zen', !p.zen); else if (cmd === 'zen-pin-top' && p.zen) api.updateSetting('appearance', 'zenTopPinned', !p.zenTopPinned);
 else if (cmd === 'flip-sidebar') api.updateSetting('appearance', 'verticalSide', p.verticalSide === 'right' ? 'left' : 'right');
-else if (cmd === 'tab-search') openBubble('tab-search-bubble', $('btn-tab-search'), renderTabSearchBubble); else if (cmd === 'copy-url') runMenuCmd('copy-url'); });
+else if (cmd === 'tab-search') openBubble('tab-search-bubble', $('btn-tab-search'), renderTabSearchBubble); else if (cmd === 'copy-url') runMenuCmd('copy-url');
+else if (cmd === 'find-next') { if ($('find-bar').hidden) openFind(); else runFind($('find-input').value, 1); }
+else if (cmd === 'find-prev') { if ($('find-bar').hidden) openFind(); else runFind($('find-input').value, -1); }
+else if (cmd === 'view-source') viewSourceActiveTab();
+else if (cmd === 'home') api.navigate(getHomeUrl());
+else if (cmd === 'save-page') saveActivePageAsHtml(); });
 if (api.onOverlayMirrorEvent) api.onOverlayMirrorEvent((ev) => {
 if (!ev) return;
 if (ev.type === 'sidebar-hover') {
@@ -2615,6 +2848,25 @@ if (ev.type === 'close-submenus') {
 closeAppSubmenu();
 for (const sid of ['tab-submenu', 'window-submenu']) { const se = $(sid); if (se && !se.hidden) se.hidden = true; }
 document.querySelectorAll('.is-sub-open').forEach((n) => n.classList.remove('is-sub-open')); scheduleOverlayMirror();
+return; }
+if (ev.type === 'modal-backdrop-click') {
+if (!$('modal-backdrop').hidden) closeModal();
+return; }
+if (ev.type === 'keydown') {
+if (ev.key === 'Escape') { if (!$('modal-backdrop').hidden) closeModal(); return; }
+if (ev.key === 'F3') { if ($('find-bar').hidden) openFind(); else runFind($('find-input').value, ev.shiftKey ? -1 : 1); return; }
+const target = ev.ovId ? ovMirrorNodes.get(ev.ovId) : null;
+if (target && target.isConnected) {
+if ('value' in target && target.type !== 'checkbox' && target.type !== 'radio' && ev.value !== undefined) target.value = ev.value;
+const ke = new KeyboardEvent('keydown', { key: ev.key, code: ev.code || '', shiftKey: Boolean(ev.shiftKey), ctrlKey: Boolean(ev.ctrlKey), altKey: Boolean(ev.altKey), metaKey: Boolean(ev.metaKey), bubbles: true, cancelable: true });
+target.dispatchEvent(ke);
+if (!ke.defaultPrevented && ev.key === 'Enter' && (target.tagName === 'BUTTON' || target.tagName === 'A' || target.getAttribute('role') === 'menuitem')) { target.click(); }
+} else if (!$('omnibox-popup').hidden && ['Enter', 'ArrowUp', 'ArrowDown'].includes(ev.key)) {
+locInput.dispatchEvent(new KeyboardEvent('keydown', { key: ev.key, code: ev.code || '', shiftKey: Boolean(ev.shiftKey), ctrlKey: Boolean(ev.ctrlKey), altKey: Boolean(ev.altKey), metaKey: Boolean(ev.metaKey), bubbles: true, cancelable: true }));
+} else if (!$('find-bar').hidden && ev.key === 'Enter') {
+runFind($('find-input').value, ev.shiftKey ? -1 : 1);
+}
+if (ev.key !== 'Tab') scheduleOverlayMirror();
 return; }
 if (!ev.ovId) return; const el = ovMirrorNodes.get(ev.ovId); if (!el || !el.isConnected) return;
 if (ev.type === 'tab-activate') {
@@ -2638,10 +2890,10 @@ el.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true
 scheduleOverlayMirror(); });
 if (api.onOverlayMirrorDismiss) api.onOverlayMirrorDismiss(() => {
 overlayMirrorActive = false; overlaySidebarHovered = false; overlayZenTopHovered = false;
-lastOverlayPayloadKey = ''; ovMirrorNodes.clear();
+lastOverlayPayloadKey = ''; ovMirrorNodes.clear(); pendingOverlayFocusEl = null;
 root.classList.remove('is-vertical-hover-expanded', 'is-zen-top-open');
 suppressOverlayMirrorSync = true;
-try { closePopups(); closeOmnibox(); closeModal(); } finally { suppressOverlayMirrorSync = false; }
+try { closePopups(); closeOmnibox(); closeModal(); if (!$('find-bar').hidden) closeFind(); } finally { suppressOverlayMirrorSync = false; }
 }); }
 function keyIsDigit(k) { return k >= '1' && k <= '9'; }
 bindEvents(); api.getState().then(render); })();

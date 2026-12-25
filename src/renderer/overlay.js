@@ -9,7 +9,10 @@
   const esc = (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
   const THEME_VARS = ['--h-primary', '--h-primary-hover', '--h-focus-ring', '--h-accent-soft', '--h-frame', '--h-bar-bg', '--h-bar-bg-hover', '--h-tab-hover', '--h-border', '--h-vtab-w', '--h-zen-side-top'];
   const MANAGED_CLASSES = ['is-vtab-floating', 'is-vertical-hover-expanded', 'is-zen-top-open'];
+  const SCROLLABLE_SEL = '#vertical-sidebar, #omnibox-popup, .h-popup-list, .h-bubble-list, .h-modal, .h-modal-body, .h-menu';
+  const RELAY_KEYS = new Set(['Enter', 'ArrowUp', 'ArrowDown', 'Tab', 'F3']);
   let curNonce = null;
+  let curSurfaceType = null;
   let curBoundsMode = 'viewport';
   let curBounds = null;
   let closeSubTimer = 0;
@@ -18,7 +21,11 @@
   let hasZenTop = false;
   let lastSidebarInside = null;
   let lastZenTopInside = null;
-  let savedSidebarScrollTop = 0;
+  let savedScrollPositions = new Map();
+  let lastAppliedFocusToken = null;
+  let isComposing = false;
+  let pendingMirrorMsg = null;
+  let lastLocalInput = null;
 
   document.addEventListener('error', (e) => {
     const img = e.target;
@@ -26,8 +33,10 @@
   }, true);
 
   const clearOverlay = () => {
-    curNonce = null; curBounds = null; hasFloatingSidebar = false; hasZenTop = false;
-    lastSidebarInside = null; lastZenTopInside = null;
+    curNonce = null; curSurfaceType = null; curBounds = null; hasFloatingSidebar = false; hasZenTop = false;
+    lastSidebarInside = null; lastZenTopInside = null; lastAppliedFocusToken = null;
+    isComposing = false; pendingMirrorMsg = null; lastLocalInput = null;
+    savedScrollPositions.clear();
     for (const c of MANAGED_CLASSES) root.classList.remove(c);
     ovRoot.innerHTML = ''; ovRoot.hidden = true;
   };
@@ -76,7 +85,22 @@
       }));
     } else if (surfaceType === 'sheet') {
       const opts = Array.isArray(payload.options) ? payload.options : [];
-      ovRoot.innerHTML = `<div class="h-modal-backdrop" style="display:flex;"><div class="h-modal" role="dialog" aria-modal="true" style="max-width:440px;"><div class="h-modal-head"><div class="h-modal-title">${esc(payload.title || payload.label || 'Notice')}</div></div><div class="h-modal-body"><p style="margin:0;color:var(--h-text-secondary);line-height:1.5;">${esc(payload.message || '')}</p></div><div class="h-modal-foot">${opts.map((o, i) => `<button type="button" class="h-btn ${i === 0 ? 'h-btn--primary' : ''}" data-sheet-idx="${i}">${esc(o.label)}</button>`).join('')}</div></div></div>`;
+      const displaySources = Array.isArray(payload.displaySources) && payload.displaySources.length ? payload.displaySources : null;
+      if (displaySources) {
+        const srcOpts = opts.filter((o) => o?.action === 'display-capture-source');
+        const footOpts = opts.filter((o) => o?.action !== 'display-capture-source');
+        const thumbById = new Map(displaySources.map((s) => [s.id, s]));
+        const cardsHtml = srcOpts.map((o) => {
+          const idx = opts.indexOf(o);
+          const src = thumbById.get(o?.payload?.sourceId) || {};
+          const thumbUrl = src.thumbnail || src.thumbnailDataUrl || '';
+          const thumb = typeof thumbUrl === 'string' && thumbUrl.startsWith('data:image/') ? `<img src="${esc(thumbUrl)}" alt="" style="width:100%;height:78px;object-fit:cover;border-radius:6px;display:block;margin-bottom:6px;background:#111;" />` : '';
+          return `<button type="button" class="h-btn" data-sheet-idx="${idx}" style="display:flex;flex-direction:column;align-items:stretch;padding:8px;height:auto;text-align:left;">${thumb}<span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12px;">${esc(o.label)}</span></button>`;
+        }).join('');
+        ovRoot.innerHTML = `<div class="h-modal-backdrop" style="display:flex;"><div class="h-modal" role="dialog" aria-modal="true" style="max-width:560px;width:92%;"><div class="h-modal-head"><div class="h-modal-title">${esc(payload.title || payload.label || 'Choose what to share')}</div></div><div class="h-modal-body"><p style="margin:0 0 12px;color:var(--h-text-secondary);line-height:1.5;">${esc(payload.message || '')}</p><div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(148px,1fr));gap:8px;max-height:320px;overflow:auto;">${cardsHtml}</div></div><div class="h-modal-foot">${footOpts.map((o) => `<button type="button" class="h-btn" data-sheet-idx="${opts.indexOf(o)}">${esc(o.label)}</button>`).join('')}</div></div></div>`;
+      } else {
+        ovRoot.innerHTML = `<div class="h-modal-backdrop" style="display:flex;"><div class="h-modal" role="dialog" aria-modal="true" style="max-width:440px;"><div class="h-modal-head"><div class="h-modal-title">${esc(payload.title || payload.label || 'Notice')}</div></div><div class="h-modal-body"><p style="margin:0;color:var(--h-text-secondary);line-height:1.5;">${esc(payload.message || '')}</p></div><div class="h-modal-foot" style="flex-wrap:wrap;">${opts.map((o, i) => `<button type="button" class="h-btn ${i === 0 ? 'h-btn--primary' : ''}" data-sheet-idx="${i}">${esc(o.label)}</button>`).join('')}</div></div></div>`;
+      }
       ovRoot.querySelectorAll('[data-sheet-idx]').forEach((btn) => btn.addEventListener('click', (e) => {
         e.stopPropagation();
         const o = opts[Number(btn.dataset.sheetIdx)];
@@ -132,9 +156,84 @@
     }
   };
 
+  const getScrollKey = (el, idx) => {
+    if (el.id) return `#${el.id}`;
+    const hostId = el.parentElement?.closest?.('[id]')?.id || '';
+    return `${hostId}|${el.className || el.tagName}|${idx}`;
+  };
+  const applyHtmlMirror = (msg) => {
+    const prevScrollables = ovRoot.querySelectorAll(SCROLLABLE_SEL);
+    prevScrollables.forEach((el, i) => {
+      savedScrollPositions.set(getScrollKey(el, i), { top: el.scrollTop || 0, left: el.scrollLeft || 0 });
+    });
+    const ae = document.activeElement;
+    const focusId = ae?.dataset?.ovId || null;
+    const activeDomId = ae?.id || null;
+    const s0 = typeof ae?.selectionStart === 'number' ? ae.selectionStart : null;
+    const s1 = typeof ae?.selectionEnd === 'number' ? ae.selectionEnd : null;
+    const sDir = ae?.selectionDirection || 'none';
+    const prevVal = (ae && 'value' in ae && ae.type !== 'checkbox' && ae.type !== 'radio') ? ae.value : null;
+    ovRoot.innerHTML = `<div class="h-overlay-stage" style="position:fixed;inset:0;">${msg.payload?.html || ''}</div>`;
+    hasFloatingSidebar = Boolean(ovRoot.querySelector('#vertical-sidebar'));
+    hasZenTop = Boolean(ovRoot.querySelector('#top-container'));
+    const nextKeys = new Set();
+    ovRoot.querySelectorAll(SCROLLABLE_SEL).forEach((el, i) => {
+      const key = getScrollKey(el, i);
+      nextKeys.add(key);
+      const saved = savedScrollPositions.get(key);
+      if (saved) {
+        if (saved.top > 0) el.scrollTop = saved.top;
+        if (saved.left > 0) el.scrollLeft = saved.left;
+      }
+      el.addEventListener('scroll', () => {
+        savedScrollPositions.set(key, { top: el.scrollTop || 0, left: el.scrollLeft || 0 });
+      }, { passive: true });
+    });
+    for (const k of [...savedScrollPositions.keys()]) {
+      if (!nextKeys.has(k)) savedScrollPositions.delete(k);
+    }
+    ovRoot.querySelector('#ts-list .is-sub-open')?.scrollIntoView?.({ block: 'nearest' });
+    const wantFocusSel = msg.payload?.focusSelector;
+    const wantFocusToken = msg.payload?.focusToken ?? null;
+    if (wantFocusSel && wantFocusToken !== null && wantFocusToken !== lastAppliedFocusToken) {
+      lastAppliedFocusToken = wantFocusToken;
+      const target = ovRoot.querySelector(wantFocusSel);
+      if (target) {
+        target.focus();
+        const sel = msg.payload?.focusSelection;
+        if (sel && typeof target.setSelectionRange === 'function') {
+          try {
+            const maxLen = typeof target.value === 'string' ? target.value.length : 0;
+            target.setSelectionRange(Math.max(0, Math.min(maxLen, sel.start ?? 0)), Math.max(0, Math.min(maxLen, sel.end ?? sel.start ?? 0)));
+          } catch {}
+        }
+      }
+    } else if (activeDomId || focusId) {
+      const el = (activeDomId && ovRoot.querySelector(`#${CSS.escape(activeDomId)}`))
+        || (focusId && ovRoot.querySelector(`[data-ov-id="${CSS.escape(focusId)}"]`));
+      if (el) {
+        const matchesLocal = lastLocalInput && (lastLocalInput.domId ? el.id === lastLocalInput.domId : (!el.id && el.dataset?.ovId === lastLocalInput.ovId));
+        if (matchesLocal && Date.now() - lastLocalInput.at < 250 && el.value !== lastLocalInput.value) {
+          el.value = lastLocalInput.value;
+        } else if (matchesLocal && el.value === lastLocalInput.value) {
+          lastLocalInput = null;
+        }
+        el.focus();
+        if (s0 !== null && typeof el.setSelectionRange === 'function' && prevVal !== null) {
+          try {
+            const maxLen = typeof el.value === 'string' ? el.value.length : 0;
+            el.setSelectionRange(Math.max(0, Math.min(maxLen, s0)), Math.max(0, Math.min(maxLen, s1 ?? s0)), sDir);
+          } catch {}
+        }
+      }
+    }
+    requestAnimationFrame(() => api.overlayPainted?.(msg.version));
+  };
+
   api.onOverlayState?.((msg) => {
     if (!msg || (!msg.open && !msg.visible)) { clearOverlay(); return; }
     curNonce = msg.nonce || null;
+    curSurfaceType = msg.surfaceType || null;
     curBoundsMode = msg.boundsMode || 'viewport';
     curBounds = msg.bounds || null;
     const attrs = msg.payload?.themeAttrs;
@@ -148,31 +247,31 @@
     ovRoot.hidden = false;
 
     if (msg.surfaceType === 'html-mirror') {
-      const prevSb = ovRoot.querySelector('#vertical-sidebar');
-      if (prevSb) savedSidebarScrollTop = prevSb.scrollTop || 0;
-      const ae = document.activeElement;
-      const focusId = ae?.dataset?.ovId || null;
-      const s0 = typeof ae?.selectionStart === 'number' ? ae.selectionStart : null;
-      const s1 = typeof ae?.selectionEnd === 'number' ? ae.selectionEnd : null;
-      ovRoot.innerHTML = `<div class="h-overlay-stage" style="position:fixed;inset:0;">${msg.payload?.html || ''}</div>`;
-      const nextSb = ovRoot.querySelector('#vertical-sidebar');
-      hasFloatingSidebar = Boolean(nextSb);
-      hasZenTop = Boolean(ovRoot.querySelector('#top-container'));
-      if (nextSb) {
-        if (savedSidebarScrollTop > 0) nextSb.scrollTop = savedSidebarScrollTop;
-        nextSb.addEventListener('scroll', () => { savedSidebarScrollTop = nextSb.scrollTop || 0; }, { passive: true });
+      if (isComposing && document.activeElement?.dataset?.ovId) {
+        pendingMirrorMsg = msg;
+        requestAnimationFrame(() => api.overlayPainted?.(msg.version));
+        return;
       }
-      if (focusId) {
-        const el = ovRoot.querySelector(`[data-ov-id="${CSS.escape(focusId)}"]`);
-        if (el) { el.focus(); if (s0 !== null && typeof el.setSelectionRange === 'function') try { el.setSelectionRange(s0, s1 ?? s0); } catch {} }
-      }
-      requestAnimationFrame(() => api.overlayPainted?.(msg.version));
+      pendingMirrorMsg = null;
+      applyHtmlMirror(msg);
       return;
     }
+    pendingMirrorMsg = null;
+    lastAppliedFocusToken = null;
     hasFloatingSidebar = false;
     hasZenTop = false;
     renderNative(msg);
     requestAnimationFrame(() => api.overlayPainted?.(msg.version));
+  });
+
+  ovRoot.addEventListener('compositionstart', () => { isComposing = true; });
+  ovRoot.addEventListener('compositionend', () => {
+    isComposing = false;
+    if (pendingMirrorMsg && curSurfaceType === 'html-mirror') {
+      const msg = pendingMirrorMsg;
+      pendingMirrorMsg = null;
+      applyHtmlMirror(msg);
+    }
   });
 
   const notifyHoverState = (kind, inside, force = false) => {
@@ -203,7 +302,7 @@
       ...(extra || {}),
     });
   };
-  const isOutsideInteractiveSurface = (target) => !target?.closest?.('.h-menu, .h-bubble, .h-modal, .h-omnibox-popup, .h-find-bar, .h-vertical-sidebar, .h-top-container');
+  const isOutsideInteractiveSurface = (target) => !target?.closest?.('.h-menu, .h-bubble, .h-modal, .h-modal-backdrop, .h-omnibox-popup, .h-find-bar, .h-vertical-sidebar, .h-top-container');
   ovRoot.addEventListener('mousedown', (e) => {
     const t = e.target?.closest?.('[data-ov-id]');
     if (!t) {
@@ -220,6 +319,12 @@
     }
   });
   ovRoot.addEventListener('click', (e) => {
+    if (e.target?.classList?.contains?.('h-modal-backdrop') && curNonce) {
+      e.stopPropagation();
+      api.overlayAction?.(curNonce, 'mirror-event', { type: 'modal-backdrop-click' });
+      return;
+    }
+    lastLocalInput = null;
     const t = e.target?.closest?.('[data-ov-id]');
     if (t) {
       if ((t.classList.contains('h-vtab') || t.classList.contains('h-tab')) && !e.target?.closest?.('button')) return;
@@ -237,7 +342,13 @@
     e.preventDefault();
     if (curBoundsMode !== 'panel' && isOutsideInteractiveSurface(e.target)) api.dismissOverlay?.();
   });
-  ovRoot.addEventListener('input', (e) => relay('input', e));
+  ovRoot.addEventListener('input', (e) => {
+    const t = e.target?.closest?.('[data-ov-id]');
+    if (t && 'value' in t && t.type !== 'checkbox' && t.type !== 'radio') {
+      lastLocalInput = { domId: t.id || null, ovId: t.id ? null : t.dataset.ovId, value: t.value, at: Date.now() };
+    }
+    relay('input', e);
+  });
   ovRoot.addEventListener('change', (e) => relay('change', e));
   ovRoot.addEventListener('mousemove', (e) => {
     if (!curNonce) return;
@@ -283,6 +394,35 @@
     if (hasFloatingSidebar) notifyHoverState('sidebar', false, true);
     if (hasZenTop) notifyHoverState('zen-top', false, true);
   });
-  document.addEventListener('keydown', (e) => { if (e.key === 'Escape') { clearSubTimer(); e.preventDefault(); api.dismissOverlay?.(); } });
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') {
+      clearSubTimer();
+      e.preventDefault();
+      if (curSurfaceType === 'html-mirror' && curNonce && ovRoot.querySelector('.h-modal-backdrop')) {
+        api.overlayAction?.(curNonce, 'mirror-event', { type: 'keydown', key: 'Escape', code: e.code || 'Escape', shiftKey: false, ctrlKey: false, altKey: false, metaKey: false });
+        return;
+      }
+      api.dismissOverlay?.();
+      return;
+    }
+    if (curSurfaceType !== 'html-mirror' || !curNonce || e.isComposing || e.keyCode === 229) return;
+    if (!RELAY_KEYS.has(e.key)) return;
+    const t = e.target?.closest?.('[data-ov-id]') || document.activeElement?.closest?.('[data-ov-id]');
+    if ((t?.tagName === 'SELECT' || e.target?.tagName === 'SELECT') && e.key !== 'F3') return;
+    if (e.key !== 'Tab') e.preventDefault();
+    api.overlayAction?.(curNonce, 'mirror-event', {
+      type: 'keydown',
+      ovId: t?.dataset?.ovId || null,
+      key: e.key,
+      code: e.code || '',
+      shiftKey: Boolean(e.shiftKey),
+      ctrlKey: Boolean(e.ctrlKey),
+      altKey: Boolean(e.altKey),
+      metaKey: Boolean(e.metaKey),
+      value: (t && 'value' in t && t.type !== 'checkbox' && t.type !== 'radio') ? t.value : undefined,
+      selectionStart: typeof t?.selectionStart === 'number' ? t.selectionStart : undefined,
+      selectionEnd: typeof t?.selectionEnd === 'number' ? t.selectionEnd : undefined,
+    });
+  });
   api.overlayReady?.();
 })();

@@ -12,8 +12,8 @@ const bridge = {
   nativeTitleBar: process.argv.includes('--gemini-native-titlebar'),
   getPathForFile: (f) => { try { return webUtils?.getPathForFile?.(f) || f?.path || ''; } catch { return f?.path || ''; } },
 
-  getState: () => inv('app:get-state'), showPage: (p) => inv('shell:show-page', p), setOverlay: (v) => inv('shell:set-overlay', v),
-  copyText: (t) => inv('shell:copy-text', t), setWindowName: (n) => inv('window:set-name', n),
+  getState: () => inv('app:get-state'), getAppMetrics: () => inv('app:metrics'), showPage: (p) => inv('shell:show-page', p), setOverlay: (v) => inv('shell:set-overlay', v),
+  copyText: (t) => inv('shell:copy-text', t), readClipboardText: () => inv('clipboard:read-text'), setWindowName: (n) => inv('window:set-name', n),
   setSidePanel: (open, view) => inv('side-panel:set', { open: Boolean(open), ...(view ? { view } : {}) }),
   reportViewport: (b) => snd('shell:viewport', b),
   preconnect: (u) => snd('shell:preconnect', u),
@@ -67,8 +67,8 @@ const bridge = {
   resetShortcut: (id) => inv('shortcuts:update', { op: 'reset', id }), resetShortcuts: () => inv('shortcuts:update', { op: 'reset-all' }),
   updateProfile: (id, patch) => inv('profile:update', { id, ...patch }),
   addProfile: (p) => inv('profile:add', p), switchProfile: (id) => inv('profile:switch', id), removeProfile: (id) => inv('profile:remove', id),
-  addNoiseException: (origin) => inv('privacy:noise-exception', { origin, remove: false }),
-  removeNoiseException: (origin) => inv('privacy:noise-exception', { origin, remove: true }),
+  addNoiseException: (origin) => inv('privacy:noise-exception', origin && typeof origin === 'object' ? { origin: origin.origin, remove: origin.allow === false } : { origin, remove: false }),
+  removeNoiseException: (origin) => inv('privacy:noise-exception', { origin: origin && typeof origin === 'object' ? origin.origin : origin, remove: true }),
   addDownload: (p) => inv('downloads:add-local', p),
   addExtension: () => inv('extensions:manage', { action: 'import-directory' }),
 

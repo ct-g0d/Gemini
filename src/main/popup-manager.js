@@ -3,6 +3,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
 const { isFileUrl, isHttpUrl } = require('./navigation.js');
+const { ZOOM_FACTORS, primaryModifierPressed, zoomActionForInput } = require('./tab-controller.js');
 
 const DEFAULT_POPUP_WIDTH = 800;
 const DEFAULT_POPUP_HEIGHT = 600;
@@ -51,11 +52,11 @@ function formatPopupTitle(rawTitle, rawUrl) {
   return title ? `${lock}${title}` : (host ? `${lock}${host}` : 'ChatGPT');
 }
 
-function buildPopupOptions(features = {}, { iconPath = null, title = 'ChatGPT' } = {}) {
+function buildPopupOptions(features = {}, { iconPath = null, title = 'ChatGPT', backgroundColor = '#ffffff' } = {}) {
   const options = {
     width: clampInt(features.width, DEFAULT_POPUP_WIDTH, MIN_POPUP_WIDTH, MAX_POPUP_WIDTH),
     height: clampInt(features.height, DEFAULT_POPUP_HEIGHT, MIN_POPUP_HEIGHT, MAX_POPUP_HEIGHT),
-    minWidth: MIN_POPUP_WIDTH, minHeight: MIN_POPUP_HEIGHT, show: false, frame: true, autoHideMenuBar: true, backgroundColor: '#ffffff', title,
+    minWidth: MIN_POPUP_WIDTH, minHeight: MIN_POPUP_HEIGHT, show: false, frame: true, autoHideMenuBar: true, backgroundColor, title,
   };
   if (Number.isFinite(features.x) && Number.isFinite(features.y)) { options.x = Math.round(features.x); options.y = Math.round(features.y); }
   if (typeof iconPath === 'string' && iconPath) options.icon = iconPath;
@@ -63,12 +64,13 @@ function buildPopupOptions(features = {}, { iconPath = null, title = 'ChatGPT' }
 }
 
 class PopupManager {
-  constructor({ createWindow = null, iconPath = null, tempDir = null, remotePreloadPath = null, onPopupCreated = null } = {}) {
+  constructor({ createWindow = null, iconPath = null, tempDir = null, remotePreloadPath = null, onPopupCreated = null, isDarkTheme = null } = {}) {
     Object.assign(this, {
       createWindow: typeof createWindow === 'function' ? createWindow : defaultCreateWindow,
       iconPath, tempDirOverride: tempDir,
       remotePreloadPath: typeof remotePreloadPath === 'string' && remotePreloadPath ? remotePreloadPath : null,
       onPopupCreated: typeof onPopupCreated === 'function' ? onPopupCreated : null,
+      isDarkTheme: typeof isDarkTheme === 'function' ? isDarkTheme : () => false,
       popups: new Map(), byOpener: new Map(), trackedOpeners: new WeakSet(),
     });
   }
@@ -81,35 +83,36 @@ class PopupManager {
     const currentUrl = safe(() => webContents?.getURL?.()) || '';
     if (url && isFileUrl(url) && !isFileUrl(currentUrl)) return { action: 'deny' };
     // Blank/blob popups need a live opener; data URLs trigger direct download.
-    if (hasScheme(url, 'about:') || hasScheme(url, 'blob:')) return this.allowPopup({ owner, webContents, details });
+    if (hasScheme(url, 'about:') || hasScheme(url, 'blob:')) return this.allowPopup({ owner, webContents, details, openTab });
     if (hasScheme(url, 'data:')) { safe(() => webContents?.downloadURL?.(url)); return { action: 'deny' }; }
     if (!isHttpUrl(url)) return { action: 'deny' };
-    if (hasPostBody(details)) return this.allowPopup({ owner, webContents, details });
+    if (hasPostBody(details)) return this.allowPopup({ owner, webContents, details, openTab });
     const openInTab = (activate) => {
       if (typeof openTab !== 'function') return;
       const ref = typeof details?.referrer?.url === 'string' && details.referrer.url ? details.referrer.url : '';
       safe(() => (ref ? openTab(url, activate, { httpReferrer: ref }) : openTab(url, activate)));
     };
     if (disposition === 'background-tab') { openInTab(false); return { action: 'deny' }; }
-    if (disposition === 'new-window' || wantsPopupWindow(parseWindowFeatures(details.features)) || isOAuthOrNamedPopup(details)) return this.allowPopup({ owner, webContents, details });
+    if (disposition === 'new-window' || wantsPopupWindow(parseWindowFeatures(details.features)) || isOAuthOrNamedPopup(details)) return this.allowPopup({ owner, webContents, details, openTab });
     openInTab(true);
     return { action: 'deny' };
   }
 
-  allowPopup({ owner = null, webContents = null, details = {} } = {}) {
+  allowPopup({ owner = null, webContents = null, details = {}, openTab = null } = {}) {
     owner?.noteOwnedFocusHandoff?.(350);
-    const chrome = buildPopupOptions(parseWindowFeatures(details.features), { iconPath: this.iconPath });
+    const backgroundColor = this.isDarkTheme() ? '#111316' : '#ffffff';
+    const chrome = buildPopupOptions(parseWindowFeatures(details.features), { iconPath: this.iconPath, backgroundColor });
     const openerWcId = Number.isInteger(webContents?.id) ? webContents.id : null;
     return {
       action: 'allow',
       createWindow: (electronOptions = {}) => {
         owner?.noteOwnedFocusHandoff?.(350);
-        return this.spawnPopup(electronOptions, chrome, { webContents, openerWcId, initialUrl: details?.url || '' }).webContents;
+        return this.spawnPopup(electronOptions, chrome, { webContents, openerWcId, initialUrl: details?.url || '', owner, openTab }).webContents;
       },
     };
   }
 
-  spawnPopup(electronOptions = {}, chrome = {}, { webContents = null, openerWcId = null, initialUrl = '' } = {}) {
+  spawnPopup(electronOptions = {}, chrome = {}, { webContents = null, openerWcId = null, initialUrl = '', owner = null, openTab = null } = {}) {
     const webPreferences = { ...(electronOptions?.webPreferences || {}), nodeIntegration: false, contextIsolation: true, sandbox: true, webSecurity: true };
     // Popups never host shell bridges; attach only the remote page preload when configured.
     delete webPreferences.preload;
@@ -145,9 +148,71 @@ class PopupManager {
       popupWc?.on?.('page-title-updated', (_e, title) => updateTitle(title, false));
       popupWc?.on?.('did-navigate', () => updateTitle(undefined, true));
       popupWc?.on?.('did-navigate-in-page', () => updateTitle(undefined, true));
+      popupWc?.on?.('before-input-event', (e, input = {}) => {
+        if (!input || input.type !== 'keyDown') return;
+        const mod = primaryModifierPressed(input), shift = Boolean(input.shift), alt = Boolean(input.alt);
+        const k = String(input.key || '').toLowerCase();
+        const zoom = zoomActionForInput(input);
+        if (zoom) {
+          e.preventDefault?.();
+          const cur = Number(safe(() => popupWc.getZoomFactor?.())) || 1;
+          const next = zoom === 'in'
+            ? (ZOOM_FACTORS.find((f) => f > cur + 0.001) || ZOOM_FACTORS.at(-1))
+            : zoom === 'out'
+              ? ([...ZOOM_FACTORS].reverse().find((f) => f < cur - 0.001) || ZOOM_FACTORS[0])
+              : 1;
+          safe(() => popupWc.setZoomFactor?.(next));
+          return;
+        }
+        if (mod && !alt && !shift && k === 'w') { e.preventDefault?.(); safe(() => window?.close?.()); return; }
+        if ((k === 'f5' && !mod && !alt) || (mod && !alt && k === 'r')) {
+          e.preventDefault?.();
+          safe(() => (shift ? popupWc.reloadIgnoringCache?.() : popupWc.reload?.()));
+          return;
+        }
+        if (!input.isAutoRepeat && (k === 'f12' || (mod && !alt && shift && (k === 'i' || k === 'j')))) {
+          e.preventDefault?.();
+          safe(() => (popupWc.isDevToolsOpened?.() ? popupWc.closeDevTools?.() : popupWc.openDevTools?.({ mode: 'detach' })));
+        }
+      });
+      popupWc?.on?.('context-menu', (_e, params = {}) => safe(() => {
+        const { Menu, clipboard } = require('electron');
+        if (!Menu?.buildFromTemplate) return;
+        const items = [];
+        if (params.linkURL && isHttpUrl(params.linkURL)) {
+          if (typeof openTab === 'function') items.push({ label: 'Open link in new tab', click: () => safe(() => openTab(params.linkURL, true)) });
+          items.push({ label: 'Copy link address', click: () => safe(() => clipboard?.writeText?.(params.linkURL)) }, { type: 'separator' });
+        }
+        if (params.mediaType === 'image' && params.srcURL && isHttpUrl(params.srcURL)) {
+          items.push(
+            { label: 'Copy image', click: () => safe(() => popupWc.copyImageAt?.(Math.round(params.x || 0), Math.round(params.y || 0))) },
+            { label: 'Copy image address', click: () => safe(() => clipboard?.writeText?.(params.srcURL)) },
+            { type: 'separator' },
+          );
+        }
+        if (params.isEditable) {
+          items.push(
+            { label: 'Cut', enabled: Boolean(params.editFlags?.canCut), click: () => safe(() => popupWc.cut?.()) },
+            { label: 'Copy', enabled: Boolean(params.editFlags?.canCopy), click: () => safe(() => popupWc.copy?.()) },
+            { label: 'Paste', enabled: Boolean(params.editFlags?.canPaste), click: () => safe(() => popupWc.paste?.()) },
+            { label: 'Select All', enabled: Boolean(params.editFlags?.canSelectAll), click: () => safe(() => popupWc.selectAll?.()) },
+            { type: 'separator' },
+          );
+        } else if (params.selectionText) {
+          items.push({ label: 'Copy', click: () => safe(() => clipboard?.writeText?.(params.selectionText)) }, { type: 'separator' });
+        }
+        items.push(
+          { label: 'Back', enabled: Boolean(safe(() => popupWc.navigationHistory?.canGoBack?.() ?? popupWc.canGoBack?.())), click: () => safe(() => (popupWc.navigationHistory?.goBack || popupWc.goBack)?.call(popupWc.navigationHistory?.goBack ? popupWc.navigationHistory : popupWc)) },
+          { label: 'Forward', enabled: Boolean(safe(() => popupWc.navigationHistory?.canGoForward?.() ?? popupWc.canGoForward?.())), click: () => safe(() => (popupWc.navigationHistory?.goForward || popupWc.goForward)?.call(popupWc.navigationHistory?.goForward ? popupWc.navigationHistory : popupWc)) },
+          { label: 'Reload', click: () => safe(() => popupWc.reload?.()) },
+          { type: 'separator' },
+          { label: 'Inspect', click: () => safe(() => popupWc.openDevTools?.({ mode: 'detach' })) },
+        );
+        Menu.buildFromTemplate(items).popup({ window });
+      }));
     });
     safe(() => popupWc?.setWindowOpenHandler?.((nested) => {
-      const res = safe(() => this.handleWindowOpen({ webContents: popupWc, details: nested || {} }));
+      const res = safe(() => this.handleWindowOpen({ owner, webContents: popupWc, details: nested || {}, openTab }));
       return res?.action === 'allow' || res?.action === 'deny' ? res : { action: 'deny' };
     }));
     safe(() => window?.once?.('ready-to-show', () => safe(() => { if (!downloadTriggered || hasCommittedDocument) window?.show?.(); })));
@@ -163,9 +228,10 @@ class PopupManager {
 
   openUtilityPopup(target, { title = 'ChatGPT', width = DEFAULT_POPUP_WIDTH, height = DEFAULT_POPUP_HEIGHT, session = null, toUrl = (v) => v, onClosed = null } = {}) {
     if (typeof target !== 'string' || !target) return null;
+    const backgroundColor = this.isDarkTheme() ? '#111316' : '#ffffff';
     const window = safe(() => this.spawnPopup(
       session ? { webPreferences: { session } } : {},
-      buildPopupOptions({ width, height }, { iconPath: this.iconPath, title }),
+      buildPopupOptions({ width, height }, { iconPath: this.iconPath, title, backgroundColor }),
       { webContents: null, openerWcId: null },
     ));
     if (!window) return null;

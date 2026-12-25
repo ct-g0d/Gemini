@@ -1,7 +1,9 @@
 const crypto = require('node:crypto');
 
-const PERMISSION_ALLOWLIST = new Set(['media', 'geolocation', 'notifications', 'clipboard-read', 'clipboard-sanitized-write', 'display-capture', 'fullscreen', 'pointerLock', 'keyboardLock']);
-const ALWAYS_ALLOWED = new Set(['microphone', 'camera', 'geolocation', 'notifications']);
+const PERMISSION_ALLOWLIST = new Set(['media', 'geolocation', 'notifications', 'clipboard-read', 'clipboard-sanitized-write', 'display-capture', 'fullscreen', 'pointerLock', 'keyboardLock', 'mediaKeySystem', 'speaker-selection']);
+const ALWAYS_ALLOWED = new Set(['microphone', 'camera', 'geolocation', 'notifications', 'mediaKeySystem', 'speaker-selection']);
+const BLOCK_PERSISTED = new Set([...ALWAYS_ALLOWED]);
+const DELEGABLE_SUBFRAMES = new Set(['media', 'fullscreen', 'mediaKeySystem', 'speaker-selection']);
 const NEVER_PERSISTED = new Set(['clipboard-read', 'clipboard-sanitized-write', 'display-capture', 'fullscreen', 'pointerLock', 'keyboardLock']);
 const KNOWN_CAPABILITIES = new Set([...PERMISSION_ALLOWLIST, ...ALWAYS_ALLOWED]);
 const DECISIONS = new Set(['allow-once', 'allow-always', 'block']);
@@ -9,19 +11,32 @@ const VALID_SETTINGS = new Set(['ask', ...DECISIONS]);
 const ACTIVE_GATED = new Set(['display-capture', 'pointerLock', 'keyboardLock']);
 const FAST_ACTIVE_SUBFRAMES = new Set(['storage-access', 'top-level-storage-access', 'persistent-storage', 'fullscreen']);
 const NAV_EVENTS = ['did-start-navigation', 'did-navigate', 'did-navigate-in-page'];
-const SETTING_BY_CAPABILITY = Object.freeze({ geolocation: 'location', 'display-capture': 'displayCapture', 'clipboard-read': 'clipboardRead', 'clipboard-sanitized-write': 'clipboardRead' });
-const MEDIA_LABELS = { microphone: 'Microphone', camera: 'Camera', geolocation: 'Location', notifications: 'Notifications' };
+const SETTING_BY_CAPABILITY = Object.freeze({ geolocation: 'location', 'display-capture': 'displayCapture', 'clipboard-read': 'clipboardRead', 'clipboard-sanitized-write': 'clipboardRead', 'speaker-selection': 'speakerSelection' });
+const MEDIA_LABELS = { microphone: 'Microphone', camera: 'Camera', geolocation: 'Location', notifications: 'Notifications', mediaKeySystem: 'Protected content', 'speaker-selection': 'Speaker selection' };
 const MEDIA_ALIASES = { __proto__: null, audio: 'audio', microphone: 'audio', mic: 'audio', video: 'video', camera: 'video' };
 
 function normalizeOrigin(value) {
   if (typeof value !== 'string' || value.length > 8192) return null;
   try { const u = new URL(value); return u.protocol === 'file:' ? 'file://' : (u.protocol === 'http:' || u.protocol === 'https:' ? u.origin : null); } catch { return null; }
 }
+function isSecureOrigin(origin = '') {
+  if (typeof origin !== 'string') return false;
+  if (origin.startsWith('https://')) return true;
+  try {
+    const u = new URL(origin);
+    if (u.protocol !== 'http:') return false;
+    const h = u.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+    return h === 'localhost' || h === '::1' || /^127(?:\.\d{1,3}){3}$/.test(h);
+  } catch { return false; }
+}
+const normalizeSettingDecision = (v) => (v === 'allow' ? 'allow-always' : (v === 'deny' ? 'block' : v));
 const pickOrigin = (origin, d) => origin || d?.requestingOrigin || d?.securityOrigin || d?.requestingUrl;
 const hasUserGesture = (d = {}) => d.userGesture === true || d.hasUserGesture === true;
 const isMainFrame = (d = {}) => d.isMainFrame !== false;
 const displaySourceId = (s) => (typeof s?.id === 'string' ? s.id.slice(0, 256) : '');
 const canPersist = (c) => ALWAYS_ALLOWED.has(c) && !NEVER_PERSISTED.has(c);
+const canPersistBlock = (c) => BLOCK_PERSISTED.has(c) && !NEVER_PERSISTED.has(c);
+const requestOriginKey = (request) => (request.requestingOrigin !== request.embeddingOrigin ? `${request.embeddingOrigin}|${request.requestingOrigin}` : request.requestingOrigin);
 
 function mediaTypes(details = {}) {
   let raw = details.mediaTypes ?? details.mediaType;
@@ -68,7 +83,12 @@ class PermissionManager {
     targetSession.setPermissionRequestHandler?.((webContents, permission, cb, details) => {
       Promise.resolve(this.request({ webContents, permission, requestingOrigin: pickOrigin(null, details), embeddingOrigin: details?.embeddingOrigin, details })).then((ok) => cb(Boolean(ok)), () => cb(false));
     });
-    targetSession.setDisplayMediaRequestHandler?.((req, cb) => this.handleDisplayMediaRequest(req).then((s) => (s ? cb({ video: s }) : cb()), () => cb()));
+    targetSession.setDisplayMediaRequestHandler?.((req, cb) => {
+      this.handleDisplayMediaRequest(req).then((s) => {
+        if (!s) return cb();
+        return cb(req?.audioRequested ? { video: s, audio: 'loopback' } : { video: s });
+      }, () => cb());
+    });
     targetSession.setDevicePermissionHandler?.(() => false);
     targetSession.setUSBProtectedClassesHandler?.(() => []);
   }
@@ -78,9 +98,11 @@ class PermissionManager {
     const rawOrigin = pickOrigin(requestingOrigin, details);
     const requesting = normalizeOrigin(rawOrigin);
     const embedding = normalizeOrigin(embeddingOrigin || details.embeddingOrigin || rawOrigin);
-    if (!requesting || !embedding || requesting !== embedding) return null;
-    if ((permission === 'geolocation' || permission === 'notifications') && !requesting.startsWith('https://')) return null;
-    if (!isMainFrame(details) && permission !== 'media' && permission !== 'fullscreen') return null;
+    if (!requesting || !embedding) return null;
+    const allowDelegated = !isMainFrame(details) && DELEGABLE_SUBFRAMES.has(permission);
+    if (requesting !== embedding && !allowDelegated) return null;
+    if ((permission === 'geolocation' || permission === 'notifications') && !isSecureOrigin(requesting)) return null;
+    if (!isMainFrame(details) && !DELEGABLE_SUBFRAMES.has(permission)) return null;
     const capabilities = mediaCapabilities(permission, details);
     if (!capabilities) return null;
     return { permission, capability: capabilities.length === 1 ? capabilities[0] : capabilities.join('+'), capabilities, mediaTypes: permission === 'media' ? mediaTypes(details) : null, requestingOrigin: requesting, embeddingOrigin: embedding, details };
@@ -97,16 +119,22 @@ class PermissionManager {
     return Boolean(tabs && typeof tabs.isActiveWebContents === 'function' && tabs.isActiveWebContents(webContents) && (!Object.hasOwn(details, 'activeTabId') || details.activeTabId === tabs.activeTabId));
   }
   getDecision(origin, capability) { return this.decisions.get(`${origin}|${capability}`) || (!this.privateMode && this.store?.getPermission?.(origin, capability)) || null; }
-  getDefault(capability) { return this.defaults.get(capability) || this.store?.getSettings?.()?.sitePermissions?.[SETTING_BY_CAPABILITY[capability] || capability] || 'ask'; }
+  getDefault(capability) {
+    const key = SETTING_BY_CAPABILITY[capability] || capability;
+    const settings = this.store?.getSettings?.() || {};
+    const raw = this.defaults.get(capability) ?? settings?.sitePermissions?.[key] ?? settings?.privacy?.sitePermissions?.[key] ?? 'ask';
+    return normalizeSettingDecision(raw) || 'ask';
+  }
   isStale(entry, expectedOrigin) { const cur = this.currentOriginFor(entry); return Boolean(cur && cur !== expectedOrigin); }
   getOwnedPending(map, id, ownerId) { const e = map.get(id); return e && (ownerId === null || e.ownerId === ownerId) ? e : null; }
   overlayFor(owner) { const o = owner?.overlay || owner?.overlayController; return o?.show ? o : null; }
 
   evaluate(request, consumeOnce = false) {
-    const resolved = request.capabilities.map((c) => ({ c, fromMem: this.decisions.has(`${request.requestingOrigin}|${c}`), value: this.getDecision(request.requestingOrigin, c) || this.getDefault(c) }));
+    const originKey = requestOriginKey(request);
+    const resolved = request.capabilities.map((c) => ({ c, fromMem: this.decisions.has(`${originKey}|${c}`), value: this.getDecision(originKey, c) || this.getDefault(c) }));
     if (resolved.some((d) => d.value !== 'allow-always' && d.value !== 'allow-once')) return false;
     if (consumeOnce) for (const { c, value, fromMem } of resolved) if (value === 'allow-once') {
-      if (fromMem) this.decisions.delete(`${request.requestingOrigin}|${c}`); else this.defaults.delete(c);
+      if (fromMem) this.decisions.delete(`${originKey}|${c}`); else this.defaults.delete(c);
       this.revision += 1;
     }
     return true;
@@ -166,26 +194,31 @@ class PermissionManager {
     const prepared = this.prepareRequest(opts);
     if ('fast' in prepared) return prepared.fast;
     const { request, owner } = prepared, { webContents } = opts;
-    if (request.capabilities.some((c) => (this.getDecision(request.requestingOrigin, c) || this.getDefault(c)) === 'block')) return false;
+    const originKey = requestOriginKey(request);
+    if (request.capabilities.some((c) => (this.getDecision(originKey, c) || this.getDefault(c)) === 'block')) return false;
     if (this.evaluate(request, true)) return true;
     const promptId = String(this.idFactory()), nowVal = this.now(), ts = nowVal instanceof Date ? nowVal.getTime() : Number(nowVal);
     const deadlineAt = (Number.isFinite(ts) ? ts : Date.now()) + this.promptTimeoutMs;
-    const decision = await new Promise((resolve) => {
+    const { decision, reason } = await new Promise((resolve) => {
       const entry = this.trackPending(this.pending, promptId, {
-        owner, webContents, expectedOrigin: request.requestingOrigin, timeoutValue: 'block',
+        owner, webContents, expectedOrigin: request.embeddingOrigin, timeoutValue: 'block',
         extra: { ...request, cancelled: false, deadlineAt, resolve: (v = 'block', r = 'cancelled') => { entry.cancelled = true; return entry.settle(v, r); } },
-        onSettle: (value, reason) => {
+        onSettle: (value, r) => {
           const final = DECISIONS.has(value) ? value : 'block';
-          this.lastResolution = { id: promptId, ownerId: owner.id || null, reason, decision: final };
+          this.lastResolution = { id: promptId, ownerId: owner.id || null, reason: r, decision: final };
           this.notify();
-          resolve(final);
+          resolve({ decision: final, reason: r });
         },
       });
       Promise.resolve().then(() => this.prompt({ id: promptId, ...request, ownerId: owner.id || null, webContents, privateMode: this.privateMode }))
         .then((d) => { if (d !== undefined) entry.settle(d, DECISIONS.has(d) ? 'prompt' : 'prompt-invalid'); }, () => entry.settle('block', 'prompt-error'));
     });
     if (!DECISIONS.has(decision) || (this.privateMode && decision === 'allow-always')) return false;
-    if (decision === 'allow-always' && request.capabilities.every(canPersist)) {
+    const isMainOrigin = request.requestingOrigin === request.embeddingOrigin;
+    if (!this.privateMode && isMainOrigin && decision === 'allow-always' && request.capabilities.every(canPersist)) {
+      for (const c of request.capabilities) this.store?.setPermission?.(request.requestingOrigin, c, decision);
+      this.notify();
+    } else if (!this.privateMode && isMainOrigin && decision === 'block' && reason === 'responded' && request.capabilities.every(canPersistBlock)) {
       for (const c of request.capabilities) this.store?.setPermission?.(request.requestingOrigin, c, decision);
       this.notify();
     }
@@ -198,10 +231,13 @@ class PermissionManager {
     const names = request.capabilities.map((c) => MEDIA_LABELS[c] || c).join(' and ');
     const options = [
       { label: 'Allow Once', action: 'permission-response', payload: { id: request.id, decision: 'allow-once' } },
-      ...(!this.privateMode && request.capabilities.every(canPersist) ? [{ label: 'Always Allow', action: 'permission-response', payload: { id: request.id, decision: 'allow-always' } }] : []),
+      ...(!this.privateMode && request.requestingOrigin === request.embeddingOrigin && request.capabilities.every(canPersist) ? [{ label: 'Always Allow', action: 'permission-response', payload: { id: request.id, decision: 'allow-always' } }] : []),
       { label: 'Block', action: 'permission-response', payload: { id: request.id, decision: 'block' } },
     ];
-    return overlay.show({ surfaceType: 'permission', payload: { id: request.id, label: 'Permission request', title: `${names} requested`, message: `${request.requestingOrigin} is requesting access to ${names.toLocaleLowerCase()}.`, origin: request.requestingOrigin, capabilities: request.capabilities, options } }) ? undefined : 'block';
+    const originLabel = request.embeddingOrigin && request.embeddingOrigin !== request.requestingOrigin
+      ? `${request.requestingOrigin} (embedded in ${request.embeddingOrigin})`
+      : request.requestingOrigin;
+    return overlay.show({ surfaceType: 'permission', payload: { id: request.id, label: 'Permission request', title: `${names} requested`, message: `${originLabel} is requesting access to ${names.toLocaleLowerCase()}.`, origin: request.requestingOrigin, capabilities: request.capabilities, options } }) ? undefined : 'block';
   }
 
   canSet(c, d) { return typeof c === 'string' && KNOWN_CAPABILITIES.has(c) && VALID_SETTINGS.has(d) && (d !== 'allow-always' || (canPersist(c) && !this.privateMode)); }
@@ -209,8 +245,13 @@ class PermissionManager {
     const origin = normalizeOrigin(originValue);
     if (!origin || !this.canSet(capability, decision)) return false;
     const key = `${origin}|${capability}`;
-    if (decision === 'allow-always') { this.decisions.delete(key); this.store?.setPermission?.(origin, capability, decision); }
-    else if (decision === 'ask') this.decisions.delete(key); else this.decisions.set(key, decision);
+    if (decision === 'allow-always' || (decision === 'block' && canPersistBlock(capability) && !this.privateMode)) {
+      this.decisions.delete(key);
+      if (!this.privateMode) this.store?.setPermission?.(origin, capability, decision);
+    } else if (decision === 'ask') {
+      this.decisions.delete(key);
+      if (!this.privateMode) this.store?.setPermission?.(origin, capability, null);
+    } else this.decisions.set(key, decision);
     this.notify();
     return true;
   }
@@ -222,7 +263,15 @@ class PermissionManager {
     this.notify();
     return true;
   }
-  setDefault(capability, decision) { if (!this.canSet(capability, decision)) return false; this.defaults.set(capability, decision); this.notify(); return true; }
+  setDefault(capability, decision) {
+    if (!this.canSet(capability, decision)) return false;
+    this.defaults.set(capability, decision);
+    if (!this.privateMode && this.store?.updateSetting) {
+      try { this.store.updateSetting('sitePermissions', SETTING_BY_CAPABILITY[capability] || capability, decision); } catch {}
+    }
+    this.notify();
+    return true;
+  }
   settleDisplay(id, value = null) { return this.pendingDisplay.get(id)?.settle(value) || false; }
   clearMatching(predicate, pendingReason) {
     let cleared = false;
@@ -239,9 +288,13 @@ class PermissionManager {
     for (const [key, decision] of this.decisions) { const sep = key.indexOf('|'); (origins[key.slice(0, sep)] ||= {})[key.slice(sep + 1)] = decision; }
     return { origins, pending: this.getPendingState() };
   }
+  dismiss(id, ownerId = null) {
+    const p = this.getOwnedPending(this.pending, id, ownerId);
+    return p ? p.resolve('block', 'dismissed') : false;
+  }
   respond(id, decision, ownerId = null) {
     const p = DECISIONS.has(decision) ? this.getOwnedPending(this.pending, id, ownerId) : null;
-    return p ? (this.isStale(p, p.requestingOrigin) ? (p.resolve('block', 'stale-origin'), false) : p.resolve(decision, 'responded')) : false;
+    return p ? (this.isStale(p, p.embeddingOrigin || p.requestingOrigin) ? (p.resolve('block', 'stale-origin'), false) : p.resolve(decision, 'responded')) : false;
   }
   cancelDisplayCapture(id, ownerId = null) { return this.getOwnedPending(this.pendingDisplay, id, ownerId) ? this.settleDisplay(id, null) : false; }
   respondDisplayCapture(id, sourceId, ownerId = null) {
@@ -268,7 +321,11 @@ class PermissionManager {
     const requestId = String(this.idFactory());
     let entry;
     const selected = new Promise((resolve) => { entry = this.trackPending(this.pendingDisplay, requestId, { owner, webContents, expectedOrigin: origin, timeoutValue: null, extra: { origin, resolve }, onSettle: resolve }); });
-    const shown = overlay.show({ surfaceType: 'sheet', payload: { label: 'Choose what to share', title: 'Choose a screen or window', message: `${origin} can share only the source you select.`, requestId, displaySources: payloadSources, options: payloadSources.map((s) => ({ label: s.name, action: 'display-capture-source', payload: { id: requestId, sourceId: s.id } })) } });
+    const options = [
+      ...payloadSources.map((s) => ({ label: s.name, action: 'display-capture-source', payload: { id: requestId, sourceId: s.id } })),
+      { label: 'Cancel', action: 'display-capture-cancel', payload: { id: requestId } },
+    ];
+    const shown = overlay.show({ surfaceType: 'sheet', payload: { label: 'Choose what to share', title: 'Choose a screen or window', message: `${origin} can share only the source you select.`, requestId, displaySources: payloadSources, options } });
     if (!shown) { entry.settle(null); return null; }
     const source = await selected, sourceId = typeof source === 'string' ? source : source?.id;
     return sourceId && !this.isStale({ owner, webContents }, origin) ? sources.find((c) => displaySourceId(c) === sourceId) || null : null;

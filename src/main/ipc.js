@@ -24,10 +24,8 @@ function validateViewport(v) {
 
 const runtimeInfo = (ac) => ({ appName: 'ChatGPT', version: ac?.app?.getVersion?.() || '2.1.7', electron: process.versions.electron || '', chromium: process.versions.chrome || '', node: process.versions.node || '', platform: process.platform, arch: process.arch });
 
-function restoreNormalSession(ac, win) {
-  const s = ac?.store?.getSettingsRaw?.() || {};
-  const snap = ac?.store?.getSessionRestore?.()?.windows?.[0];
-  if (!snap?.tabs?.length) return { restored: false, count: 0 };
+function restoreWindowTabs(win, snap, s) {
+  if (!win || !snap?.tabs?.length) return { restored: false, count: 0 };
   const restoreFull = !(s.startup?.mode === 'newtab' || (s.startup?.mode !== 'continue' && s.general?.continueWhereLeftOff === false));
   const tabsToRestore = restoreFull
     ? snap.tabs
@@ -48,6 +46,25 @@ function restoreNormalSession(ac, win) {
   return { restored: tc.tabs.size > 0, count: tc.tabs.size };
 }
 
+function restoreNormalSession(ac, win) {
+  const s = ac?.store?.getSettingsRaw?.() || {};
+  const allWindows = ac?.store?.getSessionRestore?.()?.windows || [];
+  if (!allWindows[0]?.tabs?.length) return { restored: false, count: 0 };
+  const first = restoreWindowTabs(win, allWindows[0], s);
+  const restoreFull = !(s.startup?.mode === 'newtab' || (s.startup?.mode !== 'continue' && s.general?.continueWhereLeftOff === false));
+  let total = first.count;
+  if (restoreFull && allWindows.length > 1 && typeof ac?.createWindow === 'function') {
+    for (const extraSnap of allWindows.slice(1)) {
+      if (!extraSnap?.tabs?.length) continue;
+      try {
+        const extraWin = ac.createWindow({ mode: 'normal', ensureInitialTab: false, deferShow: false });
+        if (extraWin) total += restoreWindowTabs(extraWin, extraSnap, s).count;
+      } catch {}
+    }
+  }
+  return { restored: first.restored || total > 0, count: total };
+}
+
 function registerIpc({ ipcMain, appController, dialogModule = null, shellModule = null, clipboardModule = null } = {}) {
   const electron = (() => { try { return require('electron'); } catch { return {}; } })();
   const dialog = dialogModule || electron.dialog, shell = shellModule || electron.shell, clipboard = clipboardModule || electron.clipboard, store = appController.store;
@@ -57,16 +74,22 @@ function registerIpc({ ipcMain, appController, dialogModule = null, shellModule 
   const h = (ch, fn) => ipcMain.handle(ch, async (e, p) => fn(ownerFor(e), p, e));
 
   h('app:get-state', (o) => o.getState());
+  h('app:metrics', () => getAppMetricsCached().map((m) => ({
+    pid: m.pid, type: m.type, name: m.name || '',
+    cpu: m.cpu ? { percentCPUUsage: Math.round((m.cpu.percentCPUUsage || 0) * 10) / 10 } : null,
+    memory: m.memory ? { workingSetSize: m.memory.workingSetSize || 0, privateBytes: m.memory.privateBytes || 0 } : null,
+  })));
   h('shell:show-page', (o, p) => o.showPage(p));
   h('shell:set-overlay', (o, v) => o.setOverlayVisible(Boolean(v)));
   h('shell:copy-text', (_o, t) => { clipboard?.writeText?.(String(t ?? '')); return true; });
+  h('clipboard:read-text', () => String(clipboard?.readText?.() ?? ''));
   h('window:set-name', (o, n) => { o.windowName = String(n || '').slice(0, 64); appController.emitState(o); return true; });
   h('side-panel:set', (o, p = {}) => { o.sidePanelOpen = Boolean(p.open); if (p.view === 'bookmarks' || p.view === 'history') o.sidePanelView = p.view; appController.emitState(o, { immediate: true }); return true; });
 
   h('tabs:create', (o, p) => o.createTab(typeof p === 'string' ? p : (p?.url || ''), !(p && typeof p === 'object' && p.activate === false), p && typeof p === 'object' ? { index: p.index, containerId: p.containerId } : {}) || null);
   h('tabs:duplicate', (o, id) => o.duplicateTab(id, true) || null);
   h('tabs:activate', (o, id) => o.activateTab(id));
-  h('tabs:close', (o, id) => o.closeTab(id));
+  h('tabs:close', (o, id) => o.closeTab(id, { respectBeforeUnload: true }));
   h('tabs:close-others', (o, id) => o.tabs.closeOtherTabs(id));
   h('tabs:close-right', (o, id) => o.tabs.closeTabsToRight(id));
   h('tabs:sleep', (o, p) => o.tabs.sleepTab(typeof p === 'string' ? p : p?.id, null, { force: true }));
@@ -202,8 +225,9 @@ function registerIpc({ ipcMain, appController, dialogModule = null, shellModule 
   h('cookies:remove', async (o, p = {}) => { const s = o.session || appController.sessionManager.getNormalSession(); if (s?.cookies?.remove && p?.url && p?.name) await s.cookies.remove(p.url, p.name); return true; });
   h('browsing-data:clear', async (o, opts = {}) => {
     const s = o.session || appController.sessionManager.getNormalSession();
-    if (opts.history !== false && !o.privateMode) store.clearHistory(opts.range || 'all-time');
-    if (opts.downloads && !o.privateMode) store.clearDownloads();
+    const range = opts.range || 'all-time';
+    if (opts.history !== false && !o.privateMode) store.clearHistory(range);
+    if (opts.downloads && !o.privateMode) store.clearDownloads({ range });
     if (opts.cookies) await s?.clearStorageData?.({ storages: ['cookies', 'localstorage', 'indexdb'] }).catch(() => {});
     if (opts.cache) await s?.clearCache?.().catch(() => {});
     emitAll(); return true;
@@ -216,14 +240,26 @@ function registerIpc({ ipcMain, appController, dialogModule = null, shellModule 
       store.updateSetting('appearance', 'verticalCollapsed', false, { privateMode: o.privateMode });
     }
     if ((p.section === 'privacy' || p.section === 'system') && ['proxyMode', 'proxyRules', 'proxyBypass'].includes(p.key)) await appController.sessionManager?.applyProxy?.();
+    if (p.section === 'privacy' && ['doNotTrack', 'gpc', 'httpsOnly'].includes(p.key)) appController.sessionManager?.applyPrivacy?.();
+    if (p.section === 'languages' && ['spellCheck', 'preferred'].includes(p.key)) appController.sessionManager?.applySpellCheck?.();
     const latest = store.getSettings();
     if (p.section === 'appearance' && p.key === 'theme') appController.syncNativeTheme?.(latest?.appearance?.theme);
     for (const c of appController.windows?.values?.() || []) if (!c.closed) { c.applySettings?.(latest); c.shellWebContents?.send?.('settings:changed', { settings: latest }); appController.emitState?.(c); }
     return { settings: latest };
   });
   h('settings:reset-section', async (o, p) => {
-    const next = store.resetSettingsSection(typeof p === 'string' ? p : (p?.section || 'all'), { privateMode: o.privateMode });
+    const section = typeof p === 'string' ? p : (p?.section || 'all');
+    const next = store.resetSettingsSection(section, { privateMode: o.privateMode });
+    if (section === 'sitePermissions' || section === 'privacy' || section === 'all') {
+      appController.sessionManager?.normalPermissionManager?.defaults?.clear?.();
+      appController.sessionManager?.privatePermissionManager?.defaults?.clear?.();
+      for (const c of appController.windows?.values?.() || []) {
+        if (!c.closed) c.permissionManager?.defaults?.clear?.();
+      }
+    }
     await appController.sessionManager?.applyProxy?.();
+    appController.sessionManager?.applyPrivacy?.();
+    appController.sessionManager?.applySpellCheck?.();
     appController.syncNativeTheme?.(next?.appearance?.theme);
     for (const c of appController.windows?.values?.() || []) if (!c.closed) { c.applySettings?.(next); appController.emitState?.(c); }
     return next;
@@ -299,10 +335,13 @@ function registerIpc({ ipcMain, appController, dialogModule = null, shellModule 
     emitAll(); return true;
   });
   h('privacy:noise-exception', (_o, p = {}) => {
-    const orig = String(p.origin || '').trim();
+    const raw = p && typeof p === 'object' ? p : { origin: p };
+    const origObj = raw.origin && typeof raw.origin === 'object' ? raw.origin : null;
+    const orig = String(origObj ? origObj.origin : (raw.origin || '')).trim();
     if (!orig) return [];
+    const remove = typeof raw.remove === 'boolean' ? raw.remove : (origObj ? origObj.allow === false : raw.allow === false);
     const cur = [...(store.getSettingsRaw().privacy?.noiseExceptions || [])];
-    const next = p.remove ? cur.filter((x) => x !== orig) : (cur.includes(orig) ? cur : [...cur, orig]);
+    const next = remove ? cur.filter((x) => x !== orig) : (cur.includes(orig) ? cur : [...cur, orig]);
     store.updateSetting('privacy', 'noiseExceptions', next);
     emitAll(); return next;
   });
@@ -314,12 +353,12 @@ function registerIpc({ ipcMain, appController, dialogModule = null, shellModule 
   h('ublock:purge', () => { store.data.ublockBlockedTotal = 0; store.scheduleSave(); emitAll(); return true; });
 
   h('downloads:choose-folder', async (o) => { const p = await withDialog(o, () => dialog?.showOpenDialog?.(o.browserWindow, { title: 'Choose Download Folder', properties: ['openDirectory'] })); if (!p || p.canceled || !p.filePaths?.[0]) return null; store.updateSetting('downloads', 'folder', p.filePaths[0]); emitAll(); return p.filePaths[0]; });
-  h('downloads:action', (o, p = {}) => o.downloads?.action?.(p.id, p.action, o.privateMode));
-  h('downloads:retry', (o, id) => o.downloads?.retry?.(id, o.privateMode));
-  h('downloads:show', (o, id) => o.downloads?.show?.(id, o.privateMode));
-  h('downloads:open', (o, id) => o.downloads?.open?.(id, o.privateMode));
-  h('downloads:remove-record', (o, id) => { const r = o.downloads?.removeRecord?.(id, o.privateMode) ?? store.removeDownload(id, { privateMode: o.privateMode }); emitAll(); return r; });
-  h('downloads:clear-completed', (o) => { const r = o.downloads?.clearCompleted?.(o.privateMode) ?? store.clearCompletedDownloads({ privateMode: o.privateMode }); emitAll(); return r; });
+  h('downloads:action', (o, p = {}) => o.downloads?.action?.({ id: p.id, action: p.action, mode: o.privateMode ? 'private' : 'normal' }));
+  h('downloads:retry', (o, id) => o.downloads?.retry?.({ id, mode: o.privateMode ? 'private' : 'normal' }));
+  h('downloads:show', (o, id) => o.downloads?.show?.({ id, mode: o.privateMode ? 'private' : 'normal' }));
+  h('downloads:open', (o, id) => o.downloads?.open?.({ id, mode: o.privateMode ? 'private' : 'normal' }));
+  h('downloads:remove-record', (o, id) => { const r = o.downloads?.removeRecord?.({ id, mode: o.privateMode ? 'private' : 'normal' }) ?? store.removeDownload(id, { privateMode: o.privateMode }); emitAll(); return r; });
+  h('downloads:clear-completed', (o) => { const r = o.downloads?.clearCompleted?.(o.privateMode ? 'private' : 'normal') ?? store.clearCompletedDownloads({ privateMode: o.privateMode }); emitAll(); return r; });
 
   h('extensions:list', () => appController.extensions?.list?.() || []);
   h('extensions:manage', async (o, p = {}) => {
@@ -340,13 +379,28 @@ function registerIpc({ ipcMain, appController, dialogModule = null, shellModule 
   ipcMain.handle('extensions:bridge', (e, p = {}) => appController.extensions?.bridge?.(e, p.method, p.args));
 
   h('files:open', async (o, k) => { const p = await withDialog(o, () => dialog?.showOpenDialog?.(o.browserWindow, { title: 'Open File', properties: [k === 'directory' ? 'openDirectory' : 'openFile'] })); return (!p || p.canceled || !p.filePaths?.[0]) ? false : o.navigate(pathToFileURL(p.filePaths[0]).href); });
-  h('files:save-page', async (o) => { const wc = o.tabs.getActive()?.view?.webContents; if (!wc) return false; const p = await withDialog(o, () => dialog?.showSaveDialog?.(o.browserWindow, { title: 'Save Page', defaultPath: 'page.html', filters: [{ name: 'Webpage', extensions: ['html'] }] })); if (!p || p.canceled || !p.filePath) return false; await wc.savePage(p.filePath, 'HTMLComplete'); return true; });
+  h('files:save-page', async (o) => {
+    const tab = o.tabs.getActive();
+    const wc = tab?.view?.webContents;
+    if (!wc) return false;
+    const { safeFilename } = require('./download-manager.js');
+    let rawName = String(tab.title || '').trim();
+    if (!rawName || rawName === 'New Tab') {
+      try { const u = new URL(tab.url || wc.getURL?.() || ''); rawName = path.basename(u.pathname) || u.hostname || 'page'; } catch { rawName = 'page'; }
+    }
+    rawName = safeFilename(rawName);
+    if (!/\.html?$/i.test(rawName)) rawName = `${rawName.replace(/[. ]+$/, '') || 'page'}.html`;
+    const p = await withDialog(o, () => dialog?.showSaveDialog?.(o.browserWindow, { title: 'Save Page', defaultPath: rawName, filters: [{ name: 'Webpage', extensions: ['html'] }] }));
+    if (!p || p.canceled || !p.filePath) return false;
+    await wc.savePage(p.filePath, 'HTMLComplete');
+    return true;
+  });
 
-  h('permissions:list', (o) => o.permissionManager?.list?.() || store.listPermissions());
+  h('permissions:list', (o) => o.permissionManager?.list?.() || o.permissionManager?.listDecisions?.() || store.listPermissions());
   h('permissions:respond', (o, p = {}) => o.permissionManager?.respond?.(p.id, p.decision, o.id));
   h('permissions:reset-origin', (o, orig) => o.permissionManager?.resetOrigin?.(orig));
   h('permissions:set-default', (o, p = {}) => { const r = o.permissionManager?.setDefault?.(p.capability, p.decision); emitAll(); return r; });
-  h('permissions:set-origin', (o, p = {}) => o.permissionManager?.setOrigin?.(p.origin, p.capability, p.decision));
+  h('permissions:set-origin', (o, p = {}) => o.permissionManager?.setOrigin?.(p.origin, p.capability, p.decision) ?? o.permissionManager?.setDecision?.(p.origin, p.capability, p.decision));
 
   h('window:create', () => { appController.createWindow({ mode: 'normal' }); return true; });
   h('window:create-private', () => { appController.createPrivateWindow(); return true; });

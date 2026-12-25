@@ -54,7 +54,7 @@ const DEFAULT_SETTINGS = Object.freeze({
   tabs: Object.freeze({ layout: 'vertical', closeWindowWithLastTab: true, restoreRecentlyClosedLimit: 25 }),
   search: Object.freeze({ engine: 'Google', defaultEngine: 'Google', localSuggestions: true, localHistory: true, localBookmarks: true, remoteSuggestions: false }),
   privacy: Object.freeze({ historyRetentionDays: 90, clearPrivateOnLastWindow: true, proxyMode: 'system', proxyRules: '', proxyBypass: '', gpc: true, doNotTrack: true, blockThirdPartyCookies: true, noiseEnabled: false, noiseExceptions: Object.freeze([]), servicesEnabled: false, servicesOrigin: '', pushServerMode: 'default', customPushServer: '', httpsOnly: false, secureDns: false, secureDnsProvider: 'OS default', protectedContent: false, sitePermissions: Object.freeze({ location: 'ask', camera: 'ask', microphone: 'ask', notifications: 'block', popups: 'block', javascript: 'allow' }), clearOnExit: Object.freeze({ history: false, downloads: false, cookies: false, cache: false }) }),
-  sitePermissions: Object.freeze({ camera: 'ask', microphone: 'ask', location: 'ask', displayCapture: 'ask', pointerLock: 'ask', keyboardLock: 'ask', notifications: 'block', clipboardRead: 'ask', fullscreen: 'active-owned-tab-user-gesture', storageAccess: 'block', topLevelStorageAccess: 'block' }),
+  sitePermissions: Object.freeze({ camera: 'ask', microphone: 'ask', location: 'ask', displayCapture: 'ask', pointerLock: 'ask', keyboardLock: 'ask', notifications: 'block', clipboardRead: 'ask', fullscreen: 'active-owned-tab-user-gesture', storageAccess: 'block', topLevelStorageAccess: 'block', mediaKeySystem: 'ask', speakerSelection: 'ask' }),
   performance: Object.freeze({ memorySaver: true, memorySaverMode: 'balanced', dimHibernatedTabs: true, preloadPages: false }),
   people: Object.freeze({ profileName: 'Default', activeProfileId: 'prof-1', profiles: Object.freeze([{ id: 'prof-1', name: 'Default', color: '#3551d2', avatar: 'default' }]), containersEnabled: false, newTabContainerTarget: 'none', containers: Object.freeze([]) }),
   startup: Object.freeze({ mode: 'continue', pages: Object.freeze([]) }),
@@ -89,7 +89,7 @@ const SETTING_DEFINITIONS = Object.freeze({
   tabs: { layout: E(['horizontal', 'vertical']), closeWindowWithLastTab: B, restoreRecentlyClosedLimit: E([0, 5, 10, 25, 50]) },
   search: { engine: E(['Google', 'Bing', 'Baidu', 'DuckDuckGo', 'Ecosia']), defaultEngine: E(['Google', 'Bing', 'Baidu', 'DuckDuckGo', 'Ecosia']), localSuggestions: B, localHistory: B, localBookmarks: B, remoteSuggestions: { type: 'boolean', configurable: false } },
   privacy: { historyRetentionDays: E([30, 60, 90, 180, 365, 'forever']), clearPrivateOnLastWindow: { type: 'boolean', configurable: false }, proxyMode: E(PROXY_MODES), proxyRules: S(), proxyBypass: S(), gpc: B, doNotTrack: B, blockThirdPartyCookies: B, noiseEnabled: B, noiseExceptions: { type: 'any' }, servicesEnabled: B, servicesOrigin: S(256), pushServerMode: S(64), customPushServer: S(256), httpsOnly: B, secureDns: B, secureDnsProvider: S(128), protectedContent: B, sitePermissions: { type: 'object', maxBytes: 8192 }, clearOnExit: { type: 'object', maxBytes: 4096 } },
-  sitePermissions: { camera: E(PERM_VALS), microphone: E(PERM_VALS), location: E(PERM_VALS), displayCapture: E(PERM_VALS), pointerLock: E(PERM_VALS), keyboardLock: E(PERM_VALS), notifications: E(PERM_VALS), clipboardRead: E(['ask', 'allow-once', 'block']), fullscreen: E(['active-owned-tab-user-gesture'], { configurable: false }), storageAccess: E(['block'], { configurable: false }), topLevelStorageAccess: E(['block'], { configurable: false }) },
+  sitePermissions: { camera: E(PERM_VALS), microphone: E(PERM_VALS), location: E(PERM_VALS), displayCapture: E(PERM_VALS), pointerLock: E(PERM_VALS), keyboardLock: E(PERM_VALS), notifications: E(PERM_VALS), clipboardRead: E(['ask', 'allow-once', 'block']), fullscreen: E(['active-owned-tab-user-gesture'], { configurable: false }), storageAccess: E(['block'], { configurable: false }), topLevelStorageAccess: E(['block'], { configurable: false }), mediaKeySystem: E(PERM_VALS), speakerSelection: E(PERM_VALS) },
   performance: { memorySaver: B, memorySaverMode: E(['moderate', 'balanced', 'maximum']), dimHibernatedTabs: B, preloadPages: B },
   people: { profileName: S(64), activeProfileId: S(64), profiles: { type: 'any' }, containersEnabled: B, newTabContainerTarget: S(64), containers: { type: 'any' } },
   startup: { mode: E(['newtab', 'continue', 'specific']), pages: { type: 'string-list', maxItems: 25, maxLength: 2048 } },
@@ -187,9 +187,10 @@ function normalizeDownloadEntry(e, { now = () => new Date(), idFactory = () => c
   const url = normalizeDownloadUrl(e.url); if (!url) return null;
   const totalBytes = Math.max(0, Number(e.totalBytes) || 0), receivedBytes = Math.max(0, Number(e.receivedBytes) || 0);
   const name = String(e.fileName || e.filename || 'download').slice(0, 512);
+  const savePath = typeof e.savePath === 'string' && e.savePath ? e.savePath : (typeof e.targetPath === 'string' ? e.targetPath : '');
   return {
     id: idVal(e.id, idFactory), url, sourceDomain: e.sourceDomain || downloadSourceDomain(url), fileName: name, filename: name, mimeType: String(e.mimeType || ''),
-    savePath: typeof e.savePath === 'string' ? e.savePath : '', state: DOWNLOAD_STATES.has(e.state) ? e.state : 'failed',
+    savePath, targetPath: savePath, state: DOWNLOAD_STATES.has(e.state) ? e.state : 'failed',
     receivedBytes, totalBytes, size: e.size || (totalBytes ? `${(totalBytes / 1048576).toFixed(1)} MB` : ''),
     canResume: Boolean(e.canResume), startedAt: nowIso(e.startedAt || now), updatedAt: nowIso(e.updatedAt || e.startedAt || now),
     completedAt: e.completedAt ? nowIso(e.completedAt) : null, error: e.error ? String(e.error).slice(0, 512) : '',
@@ -455,12 +456,29 @@ class Store {
     if (sec === 'startup' && key === 'pages') s.general.startupPages = [...v];
     if (sec === 'general' && key === 'startupPages') s.startup.pages = [...v];
     if (sec === 'accessibility' && key === 'reducedMotion') s.accessibility.reduceMotionOverride = v ? 'on' : 'off';
+    if (sec === 'privacy' && key === 'sitePermissions' && v && typeof v === 'object') {
+      for (const pk of ['camera', 'microphone', 'location', 'notifications']) {
+        if (!Object.hasOwn(v, pk)) continue;
+        const mapped = v[pk] === 'allow' ? 'allow-always' : (v[pk] === 'deny' ? 'block' : v[pk]);
+        if (PERM_VALS.includes(mapped)) s.sitePermissions[pk] = mapped;
+      }
+    }
+    if (sec === 'sitePermissions' && ['camera', 'microphone', 'location', 'notifications'].includes(key)) {
+      s.privacy.sitePermissions = { ...(s.privacy.sitePermissions || {}), [key]: v === 'allow-always' ? 'allow' : v };
+    }
     this.settingsRevision += 1; this.scheduleSave(); return this.getSettings();
   }
   resetSettingsSection(sec, { privateMode = false } = {}) {
     this.assertCanPersist({ privateMode });
     if (sec === 'all') this.data.settings = clone(DEFAULT_SETTINGS);
     else { if (!DEFAULT_SETTINGS[sec]) throw new StoreError('INVALID_SETTING_SECTION', `Unknown: ${sec}`); this.data.settings[sec] = clone(DEFAULT_SETTINGS[sec]); }
+    if (sec === 'privacy') {
+      for (const pk of ['camera', 'microphone', 'location', 'notifications']) {
+        this.data.settings.sitePermissions[pk] = DEFAULT_SETTINGS.sitePermissions[pk];
+      }
+    } else if (sec === 'sitePermissions') {
+      this.data.settings.privacy.sitePermissions = clone(DEFAULT_SETTINGS.privacy.sitePermissions);
+    }
     this.settingsRevision += 1; this.scheduleSave(); return this.getSettings();
   }
 
@@ -597,16 +615,43 @@ class Store {
   updateDownload(rec, { privateMode = false } = {}) {
     if (privateMode || !rec?.id) return null;
     const ex = this.downloadIndex.get(rec.id); if (!ex) return this.addDownload(rec, { privateMode });
-    Object.assign(ex, { ...rec, fileName: rec.fileName || rec.filename || ex.fileName, filename: rec.fileName || rec.filename || ex.filename, updatedAt: nowIso(this.now) });
+    const savePath = rec.savePath || rec.targetPath || ex.savePath || ex.targetPath || '';
+    Object.assign(ex, { ...rec, savePath, targetPath: savePath, fileName: rec.fileName || rec.filename || ex.fileName, filename: rec.fileName || rec.filename || ex.filename, updatedAt: nowIso(this.now) });
     this.scheduleSave(); return ex;
   }
   getDownload(id) { return this.downloadIndex.get(id) || null; }
   removeDownload(id, { privateMode = false } = {}) { if (privateMode) return false; const i = this.data.downloads.findIndex((d) => d.id === id); if (i < 0) return false; this.data.downloads.splice(i, 1); this.downloadIndex.delete(id); this.scheduleSave(); return true; }
   clearCompletedDownloads({ privateMode = false } = {}) { if (privateMode) return 0; const b = this.data.downloads.length; this.data.downloads = this.data.downloads.filter((d) => ACTIVE_DOWNLOAD_STATES.has(d.state)); this.rebuildDownloadIndex(); if (this.data.downloads.length !== b) this.scheduleSave(); return b - this.data.downloads.length; }
-  clearDownloads({ privateMode = false } = {}) { if (privateMode) return 0; const n = this.data.downloads.length; this.data.downloads = []; this.downloadIndex.clear(); if (n) this.scheduleSave(); return n; }
+  clearDownloads({ privateMode = false, range = 'all-time', now = this.now } = {}) {
+    if (privateMode) return 0;
+    const cutoff = historyRangeCutoff(range, now);
+    if (cutoff === null) throw new StoreError('INVALID_HISTORY_RANGE', `Invalid: ${range}`);
+    const before = this.data.downloads.length;
+    if (cutoff === Number.NEGATIVE_INFINITY) {
+      this.data.downloads = [];
+      this.downloadIndex.clear();
+    } else {
+      this.data.downloads = this.data.downloads.filter((d) => Date.parse(d.startedAt || d.updatedAt || '') < cutoff);
+      this.rebuildDownloadIndex();
+    }
+    const removed = before - this.data.downloads.length;
+    if (removed) this.scheduleSave();
+    return removed;
+  }
 
   getPermission(o, c) { return this.data.permissions?.[o]?.[c] || null; }
-  setPermission(o, c, d, { privateMode = false } = {}) { if (privateMode) return false; (this.data.permissions[o] ||= {})[c] = d; this.scheduleSave(); return true; }
+  setPermission(o, c, d, { privateMode = false } = {}) {
+    if (privateMode) return false;
+    if (d === null || d === undefined || d === 'ask') {
+      if (this.data.permissions?.[o] && Object.hasOwn(this.data.permissions[o], c)) {
+        delete this.data.permissions[o][c];
+        if (!Object.keys(this.data.permissions[o]).length) delete this.data.permissions[o];
+        this.scheduleSave();
+      }
+      return true;
+    }
+    (this.data.permissions[o] ||= {})[c] = d; this.scheduleSave(); return true;
+  }
   resetPermissions(o, { privateMode = false } = {}) { if (privateMode) return false; if (o) delete this.data.permissions[o]; else this.data.permissions = {}; this.scheduleSave(); return true; }
   listPermissions() { return clone(this.data.permissions); }
 
