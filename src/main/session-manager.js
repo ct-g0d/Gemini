@@ -119,26 +119,37 @@ class SessionManager {
       normalProxyReady: Promise.resolve(true), privateProxyReady: Promise.resolve(true),
       normalProxySettled: true, privateProxySettled: true,
       headerGuardedSessions: new WeakSet(), observedSessions: new WeakSet(), httpsStateBySession: new WeakMap(),
-      googleAuthWebContentsIds: new Set(), trackedWebContents: new WeakSet(),
-      wcNetworkActivity: new Map(),
+      googleAuthWebContentsIds: new Set(), firefoxUaWebContentsIds: new Set(), trackedWebContents: new WeakSet(),
+      wcNetworkActivity: new Map(), _headerFilterWildcard: new WeakMap(),
     });
     this.configureSessionHeaders(this.sessionModule.defaultSession);
     if (this.proxyConfig().mode !== 'system') this.applyProxyTo(this.sessionModule.defaultSession).catch(() => {});
   }
 
-  syncWebContentsAuthMode(wc, url = '') {
+  syncWebContentsAuthMode(wc, url = '', { applyNativeUa = true } = {}) {
     if (!wc || wc.isDestroyed?.() || typeof url !== 'string' || !/^https?:\/\//i.test(url)) return false;
     const wcId = Number.isInteger(wc.id) ? wc.id : null;
+    const hadAuth = this.googleAuthWebContentsIds.size > 0 || this.firefoxUaWebContentsIds.size > 0;
+    const authUa = googleAuthUserAgent();
     if (isGoogleAuthUrl(url)) {
       if (wcId !== null) this.googleAuthWebContentsIds.add(wcId);
-      const authUa = googleAuthUserAgent();
-      try { if (wc.getUserAgent?.() !== authUa) wc.setUserAgent?.(authUa); } catch {}
+      if (applyNativeUa) {
+        if (wcId !== null) this.firefoxUaWebContentsIds.add(wcId);
+        try { if (wc.getUserAgent?.() !== authUa) wc.setUserAgent?.(authUa); } catch {}
+      }
+      if (!hadAuth) this._syncHeaderFilter();
       return true;
     }
-    if (wcId !== null && this.googleAuthWebContentsIds.has(wcId)) {
-      this.googleAuthWebContentsIds.delete(wcId);
-      try { wc.setUserAgent?.(this.userAgentProvider?.() || browserUserAgent()); } catch {}
+    if (wcId !== null) this.googleAuthWebContentsIds.delete(wcId);
+    if (applyNativeUa) {
+      const hadFirefoxUa = (wcId !== null && this.firefoxUaWebContentsIds.has(wcId)) || wc.getUserAgent?.() === authUa;
+      if (wcId !== null) this.firefoxUaWebContentsIds.delete(wcId);
+      if (hadFirefoxUa) {
+        try { wc.setUserAgent?.(this.userAgentProvider?.() || browserUserAgent()); } catch {}
+      }
     }
+    const hasAuth = this.googleAuthWebContentsIds.size > 0 || this.firefoxUaWebContentsIds.size > 0;
+    if (hadAuth !== hasAuth) this._syncHeaderFilter();
     return false;
   }
 
@@ -146,17 +157,32 @@ class SessionManager {
     if (!wc || typeof wc.on !== 'function' || this.trackedWebContents.has(wc)) return false;
     this.trackedWebContents.add(wc);
     const wcId = Number.isInteger(wc.id) ? wc.id : null;
-    if (initialUrl) this.syncWebContentsAuthMode(wc, initialUrl);
-    const onNav = (e, url, _inPlace, main = true) => {
-      if (e?.isSameDocument || e?.isMainFrame === false || main === false) return;
+    if (initialUrl) this.syncWebContentsAuthMode(wc, initialUrl, { applyNativeUa: true });
+    // In Electron 44+, wc.setUserAgent() triggers a reload of the currently committed page.
+    // Calling it inside will-navigate / will-redirect aborts OAuth redirects (looping back to
+    // Google's consent page). Only update tracking state there; apply native UA in did-start-navigation.
+    const onPreNav = (e, url, isInPlace, main = true) => {
+      if (e?.isSameDocument || isInPlace || e?.isMainFrame === false || main === false) return;
       const target = typeof url === 'string' && url ? url : (e?.url || '');
-      if (target) this.syncWebContentsAuthMode(wc, target);
+      if (target) this.syncWebContentsAuthMode(wc, target, { applyNativeUa: false });
     };
-    wc.on('will-navigate', onNav); wc.on('will-redirect', onNav); wc.on('did-start-navigation', onNav);
+    const onStartNav = (e, url, isInPlace, main = true) => {
+      if (e?.isSameDocument || isInPlace || e?.isMainFrame === false || main === false) return;
+      const target = typeof url === 'string' && url ? url : (e?.url || '');
+      if (target) this.syncWebContentsAuthMode(wc, target, { applyNativeUa: true });
+    };
+    wc.on('will-navigate', onPreNav);
+    wc.on('will-redirect', onPreNav);
+    wc.on('did-start-navigation', onStartNav);
     wc.once?.('destroyed', () => {
       if (wcId !== null) {
+        const hadAuth = this.googleAuthWebContentsIds.size > 0 || this.firefoxUaWebContentsIds.size > 0;
         this.googleAuthWebContentsIds.delete(wcId);
+        this.firefoxUaWebContentsIds.delete(wcId);
         this.wcNetworkActivity.delete(wcId);
+        if (hadAuth && this.googleAuthWebContentsIds.size === 0 && this.firefoxUaWebContentsIds.size === 0) {
+          this._syncHeaderFilter();
+        }
       }
     });
     return true;
@@ -294,33 +320,62 @@ class SessionManager {
       });
     }
 
-    if (typeof s.webRequest.onBeforeSendHeaders === 'function') {
-      const hintEntries = Object.entries(clientHintHeaders(ua));
-      const hintNames = new Set(hintEntries.map(([n]) => n.toLowerCase()));
-      const authUa = googleAuthUserAgent();
-      const filter = (sendDnt || sendGpc) ? { urls: ['http://*/*', 'https://*/*'] } : { urls: AUTH_HEADER_URLS };
-      s.webRequest.onBeforeSendHeaders(filter, (details, cb) => {
-        const headers = details?.requestHeaders ? { ...details.requestHeaders } : {};
-        const url = details?.url || '';
-        const directAuth = isGoogleAuthUrl(url);
-        const loopback = isLoopbackUrl(url);
-        const wcId = Number.isInteger(details?.webContentsId) ? details.webContentsId : null;
-        if (directAuth && details?.resourceType === 'mainFrame' && wcId !== null) this.googleAuthWebContentsIds.add(wcId);
-        const isGoogleAuthReq = directAuth || (details?.resourceType !== 'mainFrame' && !loopback && wcId !== null && this.googleAuthWebContentsIds.has(wcId));
-        if (isGoogleAuthReq) {
-          let hasUa = false;
-          for (const k in headers) { const l = k.toLowerCase(); if (l.startsWith('sec-ch-ua')) delete headers[k]; else if (l === 'user-agent') { headers[k] = authUa; hasUa = true; } }
-          if (!hasUa) headers['User-Agent'] = authUa;
-          return cb({ requestHeaders: headers });
+    this._installBeforeSendHeaders(s, { ua, sendDnt, sendGpc });
+  }
+
+  _installBeforeSendHeaders(s, { ua = this.userAgentProvider?.() || '', sendDnt = false, sendGpc = false } = {}) {
+    if (!s?.webRequest || typeof s.webRequest.onBeforeSendHeaders !== 'function') return;
+    const normalUa = ua || browserUserAgent();
+    const hintEntries = Object.entries(clientHintHeaders(normalUa));
+    const hintNames = new Set(hintEntries.map(([n]) => n.toLowerCase()));
+    const authUa = googleAuthUserAgent();
+    const wildcard = Boolean(sendDnt || sendGpc || this.googleAuthWebContentsIds.size > 0 || this.firefoxUaWebContentsIds.size > 0);
+    this._headerFilterWildcard.set(s, wildcard);
+    const filter = wildcard ? { urls: ['http://*/*', 'https://*/*'] } : { urls: AUTH_HEADER_URLS };
+    s.webRequest.onBeforeSendHeaders(filter, (details, cb) => {
+      const headers = details?.requestHeaders ? { ...details.requestHeaders } : {};
+      const url = details?.url || '';
+      const directAuth = isGoogleAuthUrl(url);
+      const loopback = isLoopbackUrl(url);
+      const wcId = Number.isInteger(details?.webContentsId) ? details.webContentsId : null;
+      if (directAuth && details?.resourceType === 'mainFrame' && wcId !== null && !this.googleAuthWebContentsIds.has(wcId)) {
+        this.googleAuthWebContentsIds.add(wcId);
+        this._syncHeaderFilter();
+      }
+      const isGoogleAuthReq = directAuth || (details?.resourceType !== 'mainFrame' && !loopback && wcId !== null && this.googleAuthWebContentsIds.has(wcId));
+      if (isGoogleAuthReq) {
+        let hasUa = false;
+        for (const k in headers) { const l = k.toLowerCase(); if (l.startsWith('sec-ch-ua')) delete headers[k]; else if (l === 'user-agent') { headers[k] = authUa; hasUa = true; } }
+        if (!hasUa) headers['User-Agent'] = authUa;
+        return cb({ requestHeaders: headers });
+      }
+      let restoredUa = false;
+      for (const k in headers) {
+        if (k.toLowerCase() === 'user-agent' && headers[k] === authUa) {
+          headers[k] = normalUa;
+          restoredUa = true;
         }
-        if (loopback || !(sendDnt || sendGpc)) {
-          for (const k in headers) if (hintNames.has(k.toLowerCase())) delete headers[k];
-          for (const [k, v] of hintEntries) headers[k] = v;
-        }
-        if (sendDnt) headers.DNT = '1';
-        if (sendGpc) headers['Sec-GPC'] = '1';
-        cb({ requestHeaders: headers });
-      });
+      }
+      if (restoredUa || loopback || !(sendDnt || sendGpc)) {
+        for (const k in headers) if (hintNames.has(k.toLowerCase())) delete headers[k];
+        for (const [k, v] of hintEntries) headers[k] = v;
+      }
+      if (sendDnt) headers.DNT = '1';
+      if (sendGpc) headers['Sec-GPC'] = '1';
+      cb({ requestHeaders: headers });
+    });
+  }
+
+  _syncHeaderFilter() {
+    let pv = {};
+    try { pv = this.privacySettingsProvider?.() || {}; } catch {}
+    const sendDnt = Boolean(pv.doNotTrack);
+    const sendGpc = Boolean(pv.gpc);
+    const wantWildcard = Boolean(sendDnt || sendGpc || this.googleAuthWebContentsIds.size > 0 || this.firefoxUaWebContentsIds.size > 0);
+    const ua = this.userAgentProvider?.() || '';
+    for (const s of [this.sessionModule.defaultSession, this.normalSession, this.privateSession]) {
+      if (!s || this._headerFilterWildcard.get(s) === wantWildcard) continue;
+      this._installBeforeSendHeaders(s, { ua, sendDnt, sendGpc });
     }
   }
 

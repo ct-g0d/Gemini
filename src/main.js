@@ -280,7 +280,7 @@ function createRemoteView({ sessionPartition, privateMode = false, stealthCover 
   });
   view.setBackgroundColor?.(surfaceBg({ privateMode }));
   view.setBorderRadius?.(CONTENT_CORNER_RADIUS);
-  if (!stealthCover) appController?.sessionManager?.trackWebContents?.(view.webContents);
+  appController?.sessionManager?.trackWebContents?.(view.webContents);
   return view;
 }
 

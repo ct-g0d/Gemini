@@ -8,8 +8,10 @@ let isGoogleAuthContext = false;
 try {
   const protocol = typeof location === 'object' ? location.protocol : '';
   const hostname = typeof location === 'object' ? (location.hostname || '') : '';
+  const isGoogleHost = GOOGLE_AUTH_HOST.test(hostname);
+  const isLoopbackHost = hostname === 'localhost' || hostname === '127.0.0.1' || hostname === '[::1]';
   const nativeFirefoxUa = typeof navigator === 'object' && /\bFirefox\//.test(navigator.userAgent || '');
-  isGoogleAuthContext = GOOGLE_AUTH_HOST.test(hostname) || nativeFirefoxUa;
+  isGoogleAuthContext = isGoogleHost || ((protocol === 'about:' || isLoopbackHost) && nativeFirefoxUa);
 
   if (isGoogleAuthContext && ['http:', 'https:', 'about:'].includes(protocol)) {
     const osToken = { darwin: 'Macintosh; Intel Mac OS X 10.15', linux: 'X11; Linux x86_64' }[process.platform] || 'Windows NT 10.0; Win64; x64';
@@ -34,6 +36,23 @@ try {
         } catch {}
       },
       args: [authUa, nativeFirefoxUa],
+    });
+  } else if (nativeFirefoxUa && (protocol === 'http:' || protocol === 'https:')) {
+    // Landed on a relying party via 302 redirect out of Google auth before the next navigation resets native UA:
+    // keep window.chrome / navigator.userAgentData intact and expose Chrome navigator.userAgent immediately.
+    const chromeVer = process.versions.chrome || '144.0.0.0';
+    const osToken = { darwin: 'Macintosh; Intel Mac OS X 10_15_7', linux: 'X11; Linux x86_64' }[process.platform] || 'Windows NT 10.0; Win64; x64';
+    const chromeUa = `Mozilla/5.0 (${osToken}) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${chromeVer} Safari/537.36`;
+    contextBridge.executeInMainWorld({
+      func: (ua) => {
+        try {
+          const navProto = Navigator.prototype;
+          Object.defineProperty(navProto, 'userAgent', { get: () => ua, configurable: true });
+          Object.defineProperty(navProto, 'appVersion', { get: () => ua.replace(/^Mozilla\//, ''), configurable: true });
+          Object.defineProperty(navProto, 'vendor', { get: () => 'Google Inc.', configurable: true });
+        } catch {}
+      },
+      args: [chromeUa],
     });
   }
 } catch {}
