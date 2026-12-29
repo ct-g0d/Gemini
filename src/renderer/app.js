@@ -487,8 +487,10 @@ if (zenTopOpen) targets.push(topContainer);
 if (openMenus.length) targets.push(...openMenus);
 if (omniOpen) targets.push(omni); if (findOpen) targets.push(findBar);
 if (hoverOpen) targets.push(hoverCard); if (toastOpen) targets.push(toastEl);
-const hasFullViewportMenu = openMenus.length > 0;
-const panelEligible = !hasFullViewportMenu && targets.every((el) => el === omni || el === findBar || el === hoverCard || el === toastEl || el === vSidebar || el === topContainer);
+const hasFullViewportMenu = openMenus.some((el) => el.id !== 'downloads-bubble');
+const downloadsBubble = $('downloads-bubble');
+const downloadsBubbleOpen = Boolean(downloadsBubble && !downloadsBubble.hidden);
+const panelEligible = !hasFullViewportMenu && targets.every((el) => el === downloadsBubble || el === omni || el === findBar || el === hoverCard || el === toastEl || el === vSidebar || el === topContainer);
 const boundsMode = panelEligible ? 'panel' : 'viewport'; let bounds = null;
 const sidebarRect = floatingSidebarOpen ? computeFloatingSidebarTargetRect() : null;
 const zenTopRect = zenTopOpen ? computeZenTopTargetRect() : null;
@@ -496,6 +498,7 @@ if (panelEligible) {
 let minX = window.innerWidth, minY = window.innerHeight, maxX = 0, maxY = 0;
 const padX = 52; const padTop = 44; const padBottom = 64;
 const locRect = omniOpen && !zenTopOpen ? $('location-bar')?.getBoundingClientRect() : null;
+const dlBtnRect = downloadsBubbleOpen && !zenTopOpen ? $('btn-downloads')?.getBoundingClientRect() : null;
 for (const el of targets) {
 if (el === vSidebar && sidebarRect) {
 const px = sidebarRect.rightSide ? Math.max(0, sidebarRect.left - 60) : 0;
@@ -507,12 +510,15 @@ minX = Math.min(minX, 0); minY = Math.min(minY, 0);
 maxX = Math.max(maxX, window.innerWidth); maxY = Math.max(maxY, Math.min(window.innerHeight, zenTopRect.bottom + 60));
 } else {
 const r = el.getBoundingClientRect();
-let bx = Math.max(0, Math.floor(r.left - padX)); let by = Math.max(0, Math.floor(r.top - padTop));
-let br = Math.min(window.innerWidth, Math.ceil(r.right + padX)); let bb = Math.min(window.innerHeight, Math.ceil(r.bottom + padBottom));
+const isDl = el === downloadsBubble;
+const px = isDl ? 24 : padX; const pt = isDl ? 12 : padTop; const pb = isDl ? 30 : padBottom;
+let bx = Math.max(0, Math.floor(r.left - px)); let by = Math.max(0, Math.floor(r.top - pt));
+let br = Math.min(window.innerWidth, Math.ceil(r.right + px)); let bb = Math.min(window.innerHeight, Math.ceil(r.bottom + pb));
 if (el === hoverCard && hoverAnchorRect && !floatingSidebarOpen) {
 if (r.left >= hoverAnchorRect.right - 2) bx = Math.max(bx, Math.ceil(hoverAnchorRect.right) + 1); else if (r.right <= hoverAnchorRect.left + 2) br = Math.min(br, Math.floor(hoverAnchorRect.left) - 1);
 else if (r.top >= hoverAnchorRect.bottom - 2) by = Math.max(by, Math.ceil(hoverAnchorRect.bottom) + 1); }
 if (el === omni && locRect && r.top >= locRect.bottom - 2) by = Math.max(by, Math.ceil(locRect.bottom) + 1);
+if (isDl && dlBtnRect && r.top >= dlBtnRect.bottom - 2) by = Math.max(by, Math.ceil(dlBtnRect.bottom) + 1);
 minX = Math.min(minX, bx); minY = Math.min(minY, by); maxX = Math.max(maxX, br); maxY = Math.max(maxY, bb);
 } }
 bounds = { x: Math.max(0, minX), y: Math.max(0, minY), width: Math.max(1, maxX - Math.max(0, minX)), height: Math.max(1, maxY - Math.max(0, minY)) }; }
@@ -598,11 +604,12 @@ const themeVars = {
 };
 ovMirrorNodes.clear(); for (const [k, v] of nextMirrorNodes) ovMirrorNodes.set(k, v);
 if (focusSelector) pendingOverlayFocusEl = null;
-const payloadKey = `${boundsMode}|${bounds ? `${bounds.x},${bounds.y},${bounds.width},${bounds.height}` : ''}|${themeAttrs.theme}|${themeAttrs.accent}|${themeAttrs.atmosphere}|${themeAttrs.verticalSide}|${rootClasses.join(',')}|${themeVars['--h-primary'] || ''}|${themeVars['--h-vtab-w'] || ''}|${focusToken ?? ''}|${html}`;
+const dismissDownloadsOnly = downloadsBubbleOpen && targets.length === 1 && targets[0] === downloadsBubble;
+const payloadKey = `${boundsMode}|${bounds ? `${bounds.x},${bounds.y},${bounds.width},${bounds.height}` : ''}|${downloadsBubbleOpen ? 1 : 0}${dismissDownloadsOnly ? 1 : 0}|${themeAttrs.theme}|${themeAttrs.accent}|${themeAttrs.atmosphere}|${themeAttrs.verticalSide}|${rootClasses.join(',')}|${themeVars['--h-primary'] || ''}|${themeVars['--h-vtab-w'] || ''}|${focusToken ?? ''}|${html}`;
 if (overlayMirrorActive && payloadKey === lastOverlayPayloadKey) return;
 lastOverlayPayloadKey = payloadKey; overlayMirrorActive = true;
 const shouldFocus = Boolean(focusSelector) || (!panelEligible && !floatingSidebarOpen);
-api.showOverlay('html-mirror', { html, themeAttrs, themeVars, rootClasses, boundsMode, ...(focusSelector ? { focusSelector, focusToken, ...(focusSelection ? { focusSelection } : {}) } : {}) }, bounds, { focus: shouldFocus }); }
+api.showOverlay('html-mirror', { html, themeAttrs, themeVars, rootClasses, boundsMode, ...(downloadsBubbleOpen ? { hasDownloadsBubble: true, dismissDownloadsOnly } : {}), ...(focusSelector ? { focusSelector, focusToken, ...(focusSelection ? { focusSelection } : {}) } : {}) }, bounds, { focus: shouldFocus }); }
 function scheduleOverlayMirror() { if (suppressOverlayMirrorSync || overlaySyncRaf) return; overlaySyncRaf = 1; queueMicrotask(syncOverlayMirrorNow); }
 function reportElectronViewport(force = false) {
 if (api.isMock || typeof api.reportViewport !== 'function') return; if (document.body.classList.contains('stealth-cover')) return; const primaryEl = $('viewport') || $('contents-frame'); if (!primaryEl) return;
@@ -1190,6 +1197,12 @@ el.innerHTML = routes.map((r) => `${r.id === 'direct' ? '<div class="h-menu-sep"
 el.querySelectorAll('[data-route]').forEach((btn) => {
 btn.addEventListener('click', () => { const id = btn.dataset.route; closePopups(); api.setRoute?.(id).then(() => showToast(`Route set to ${routes.find((r) => r.id === id)?.label || id}`)); });
 }); }
+const NON_TYPING_KEYS = new Set(['Shift', 'Control', 'Alt', 'Meta', 'AltGraph', 'CapsLock', 'NumLock', 'ScrollLock', 'Fn', 'FnLock', 'Hyper', 'Super', 'Symbol', 'SymbolLock', 'OS']);
+function isTypingKey(key) { return Boolean(key) && !NON_TYPING_KEYS.has(key); }
+function closeDownloadsBubble() {
+const el = $('downloads-bubble'); if (!el || el.hidden) return false;
+el.hidden = true; $('btn-downloads')?.setAttribute('aria-expanded', 'false');
+recheckZenFromLastCursor(); scheduleOverlayMirror(); return true; }
 function closePopups(exceptId) {
 hideTabHoverCard();
 for (const id of ALL_POPUPS) { if (id !== exceptId && $(id)) $(id).hidden = true; }
@@ -2727,6 +2740,9 @@ $('location-bar').classList.remove('is-focused'); if (document.activeElement ===
 renderLocationBar(); }
 } });
 document.addEventListener('keydown', (e) => {
+if (isTypingKey(e.key)) closeDownloadsBubble();
+}, true);
+document.addEventListener('keydown', (e) => {
 const mod = e.ctrlKey || e.metaKey; const k = e.key.toLowerCase();
 if (k === 'escape') {
 if (tabDrag) { finishVerticalDrag({ type: 'cancel' }); return; }
@@ -2821,6 +2837,7 @@ renderTimer = setTimeout(flushQueuedRender, 16);
 }
 }; if (api.onState) api.onState(scheduleRender); if (api.onFocusAddress) api.onFocusAddress(() => { openZenTop(); locInput.focus(); }); if (api.onFindShortcut) api.onFindShortcut(openFind);
 if (api.onBookmarkBarShortcut) api.onBookmarkBarShortcut(() => api.updateSetting('appearance', 'bookmarksBar', !getAppearance().bookmarksBar)); if (api.onToast) api.onToast(showToast);
+if (api.onDismissDownloadsBubble) api.onDismissDownloadsBubble(() => closeDownloadsBubble());
 if (api.onBookmarkShortcut) api.onBookmarkShortcut(() => openBookmarkBubble()); if (api.onFileShortcut) api.onFileShortcut((cmd) => { if (cmd === 'save-page') api.savePage?.(); });
 if (api.onShortcut) api.onShortcut((cmd) => {
 const p = getAppearance(); if (cmd === 'toggle-sidebar') toggleSidebarMode();

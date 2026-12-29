@@ -68,6 +68,7 @@ class AppController {
       overlayUrl: this.overlayUrl,
       getViewport: () => { const [w, h] = bw.getContentSize?.() || [1280, 800]; return { width: w, height: h }; },
       onAction: (req) => this.handleOverlayAction(controller, req),
+      onBeforeInput: (e, i) => controller?.handleBeforeInputStealth?.(e, i),
       onDismiss: (st) => {
         if (st?.surfaceType === 'html-mirror') controller?.shellWebContents?.send?.('overlay:mirror-dismiss');
         if (st?.surfaceType === 'permission') {
