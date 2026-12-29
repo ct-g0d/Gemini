@@ -134,27 +134,14 @@ ctx.restore(); }
 function createNewYearExperience({ win, doc }) {
 const rand = mulberry32(2028); const buntingEl = makeTopBanner(doc, "ny-bunting"); const skyCanvas = makeFixedCanvas(doc, "t3plus-holiday-sky t3plus-ny-sky", T3PLUS.ambientSnowAttr);
 const bottomCanvas = makeFixedCanvas(doc, "t3plus-floor-snow t3plus-ny-fizz", T3PLUS.bottomSnowAttr); const barStage = createBarStage(win, doc, "t3plus-ny-bar", 104, 34);
-let skyCtx = null; let bottomCtx = null; let cardSprigEl = null; let vw = 0; let lastBuntingW = 0; const SKY_H = 190; const BOT_H = 56; const shells = []; const sparks = [];
-const confetti = []; const bubbles = []; const sendRockets = []; const sendSparks = []; let nextShell = 0.35;
-const paletteDark = ["#ffe48f", "#9ed0ff", "#ffabc8", "#fff7db", "#ffd066"]; const paletteLight = ["#d4961a", "#3d78c2", "#cf4e78", "#b87f16", "#c28618"];
+let skyCtx = null; let bottomCtx = null; let cardSprigEl = null; let vw = 0; let lastBuntingW = 0; const SKY_H = 190; const BOT_H = 56;
+const confetti = []; const bubbles = []; const sendSparks = [];
 function initParticles(width) {
 confetti.length = 0; const cols = ["#ffe28a", "#9ed0ff", "#ffabc8", "#ffffff", "#e6b84c"];
 for (let i = 0; i < 22; i += 1) { confetti.push({ x: rand() * width, y: rand() * SKY_H, vy: 14 + rand() * 18, vx: (rand() - 0.5) * 14, rot: rand() * 6.28,
 vrot: (rand() - 0.5) * 4.5, flip: rand() * 6.28, w: 3.2 + rand() * 2.4, h: 1.5 + rand() * 1.1, col: cols[i % cols.length], }); }
 bubbles.length = 0; for (let i = 0; i < 26; i += 1) { bubbles.push({ x: rand() * width, y: rand() * BOT_H, vy: -(12 + rand() * 22), r: 1.1 + rand() * 2.3, ph: rand() * 6.28, gold: i % 3 !== 0, });
 } }
-function spawnSkyShell(isDark) {
-if (vw < 260 || shells.length >= 3) return; const tx = 80 + rand() * Math.max(100, vw - 220); const ty = 34 + rand() * 78; const pal = isDark ? paletteDark : paletteLight;
-shells.push({ x: tx + (rand() - 0.5) * 45, y: SKY_H - 4, tx, ty, t: 0,
-dur: 0.62 + rand() * 0.25, color: pal[Math.floor(rand() * pal.length)], secondary: pal[Math.floor(rand() * pal.length)], doubleRing: rand() < 0.45, }); }
-function explodeFirework(targetArr, x, y, color, secondary, count, maxSpeed, doubleRing = false) {
-for (let i = 0; i < count; i += 1) {
-const a = (i / count) * Math.PI * 2 + (rand() - 0.5) * 0.14; const spd = maxSpeed * (0.55 + rand() * 0.45);
-targetArr.push({ x, y, px: x, py: y, vx: Math.cos(a) * spd, vy: Math.sin(a) * spd, life: 0, max: 0.95 + rand() * 0.55, color: i % 3 === 0 ? secondary : color, r: 1.15 + rand() * 0.95, }); }
-if (doubleRing) {
-for (let i = 0; i < 10; i += 1) {
-const a = (i / 10) * Math.PI * 2; const spd = maxSpeed * 0.42; targetArr.push({ x, y, px: x, py: y, vx: Math.cos(a) * spd, vy: Math.sin(a) * spd, life: 0, max: 0.72 + rand() * 0.3, color: "#ffffff", r: 1.0 });
-} } }
 function syncDom() {
 const nextW = Math.round(win.innerWidth || doc.documentElement.clientWidth || 0); if (nextW <= 0 || !doc.body) return; if (!buntingEl.isConnected) doc.body.appendChild(buntingEl);
 if (Math.abs(nextW - lastBuntingW) >= 24) { lastBuntingW = nextW; buntingEl.innerHTML = buildNewYearBuntingSvg(nextW); }
@@ -164,19 +151,12 @@ barStage.sync(); const card = doc.querySelector(T3_SELECTORS.threadDetailsCard);
 if (card) {
 if (!cardSprigEl) cardSprigEl = makeAccentEl(doc, "t3plus-card-holly", "ny-sprig", NY_CARD_SPRIG_SVG); if (cardSprigEl.parentElement !== card) card.appendChild(cardSprigEl);
 } else if (cardSprigEl?.isConnected) { cardSprigEl.remove(); } }
-return { sync: syncDom, isActive: () => shells.length > 0 || sparks.length > 0 || sendRockets.length > 0 || sendSparks.length > 0, onType() {
+return { sync: syncDom, isActive: () => sendSparks.length > 0, onType() {
 const st = barStage.sync(); if (!st) return; const cols = ["#ffe28a", "#9ed0ff", "#ffabc8", "#ffffff"];
 for (let i = 0; i < 4; i += 1) {
 if (sendSparks.length >= 42) break; const ox = st.barX + rand() * st.barW;
 sendSparks.push({ x: ox, y: st.barY - 2, px: ox, py: st.barY - 2, vx: (rand() - 0.5) * 44, vy: -(22 + rand() * 34), life: 0, max: 0.55 + rand() * 0.35, color: cols[Math.floor(rand() * cols.length)], r: 1.5 });
-} }, onSend() {
-const st = barStage.sync(); if (!st) return;
-sendRockets.push( { x: st.barX + st.barW - 22, y: st.barY - 4, tx: st.barX + st.barW - 44, ty: 24 + rand() * 18, t: 0, dur: 0.32 },
-{ x: st.barX + 26, y: st.barY - 4, tx: st.barX + 52, ty: 26 + rand() * 18, t: 0, dur: 0.35 }, );
-}, tick(timeSec, dt, isDark) {
-if (dt > 0) {
-nextShell -= dt;
-if (nextShell <= 0) { spawnSkyShell(isDark); nextShell = 1.6 + rand() * 2.0; } }
+} }, onSend() {}, tick(timeSec, dt, isDark) {
 if (skyCtx && vw > 0) {
 skyCtx.clearRect(0, 0, vw, SKY_H);
 for (const c of confetti) {
@@ -184,28 +164,10 @@ if (dt > 0) { c.y += c.vy * dt; c.x += (c.vx + Math.sin(timeSec * 2 + c.rot) * 1
 if (c.y > SKY_H + 6) { c.y = -6; c.x = rand() * vw; }
 if (c.x < -8) c.x = vw + 6; else if (c.x > vw + 8) c.x = -6; const fade = smoothstep(0, 22, c.y) * (1 - smoothstep(SKY_H * 0.58, SKY_H, c.y)); if (fade <= 0.02) continue;
 skyCtx.save(); skyCtx.translate(c.x, c.y); skyCtx.rotate(c.rot); skyCtx.scale(1, 0.25 + 0.75 * Math.abs(Math.cos(c.flip))); skyCtx.globalAlpha = fade * (isDark ? 0.78 : 0.72);
-skyCtx.fillStyle = c.col; skyCtx.fillRect(-c.w * 0.5, -c.h * 0.5, c.w, c.h); skyCtx.restore(); }
-for (let i = shells.length - 1; i >= 0; i -= 1) {
-const s = shells[i]; const prevT = s.t / s.dur; if (dt > 0) s.t += dt;
-const u = clamp01(s.t / s.dur); const ease = 1 - Math.pow(1 - u, 2.2); const prevEase = 1 - Math.pow(1 - prevT, 2.2); skyCtx.strokeStyle = s.color; skyCtx.lineWidth = 1.6;
-skyCtx.beginPath(); skyCtx.moveTo(s.x + (s.tx - s.x) * prevEase, s.y + (s.ty - s.y) * prevEase); skyCtx.lineTo(s.x + (s.tx - s.x) * ease, s.y + (s.ty - s.y) * ease); skyCtx.stroke();
-if (u >= 1) { explodeFirework(sparks, s.tx, s.ty, s.color, s.secondary, 22, 68, s.doubleRing); shells.splice(i, 1); } }
-for (let i = sparks.length - 1; i >= 0; i -= 1) {
-const p = sparks[i];
-if (dt > 0) {
-p.px = p.x; p.py = p.y; p.life += dt;
-if (p.life >= p.max) { sparks.splice(i, 1); continue; }
-p.vx *= Math.max(0, 1 - dt * 1.85); p.vy = p.vy * Math.max(0, 1 - dt * 1.55) + 30 * dt; p.x += p.vx * dt; p.y += p.vy * dt; }
-skyCtx.save(); skyCtx.globalAlpha = clamp01(1 - p.life / p.max) * (0.72 + 0.28 * Math.sin(timeSec * 18 + i)); skyCtx.strokeStyle = p.color; skyCtx.lineWidth = p.r;
-skyCtx.lineCap = "round"; skyCtx.beginPath(); skyCtx.moveTo(p.px, p.py); skyCtx.lineTo(p.x, p.y); skyCtx.stroke(); skyCtx.restore(); } }
+skyCtx.fillStyle = c.col; skyCtx.fillRect(-c.w * 0.5, -c.h * 0.5, c.w, c.h); skyCtx.restore(); } }
 const st = barStage.get(timeSec);
 if (st) {
-st.ctx.clearRect(0, 0, st.cw, st.ch); drawNewYearBarDiorama(st.ctx, st.barX, st.barW, st.barY, timeSec, isDark); const pal = isDark ? paletteDark : paletteLight;
-for (let i = sendRockets.length - 1; i >= 0; i -= 1) {
-const r = sendRockets[i]; if (dt > 0) r.t += dt;
-const u = clamp01(r.t / r.dur); const cx = r.x + (r.tx - r.x) * u; const cy = r.y + (r.ty - r.y) * u; st.ctx.strokeStyle = pal[0]; st.ctx.lineWidth = 1.6; st.ctx.beginPath();
-st.ctx.moveTo(cx, cy + 8); st.ctx.lineTo(cx, cy); st.ctx.stroke();
-if (u >= 1) { explodeFirework(sendSparks, r.tx, r.ty, pal[0], pal[2], 18, 52, false); sendRockets.splice(i, 1); } }
+st.ctx.clearRect(0, 0, st.cw, st.ch); drawNewYearBarDiorama(st.ctx, st.barX, st.barW, st.barY, timeSec, isDark);
 for (let i = sendSparks.length - 1; i >= 0; i -= 1) {
 const p = sendSparks[i];
 if (dt > 0) {
