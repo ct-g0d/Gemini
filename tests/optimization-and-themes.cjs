@@ -255,9 +255,14 @@ function runLiveThemeAndSnowChecks() {
   const bundleSrc = read('src/renderer/t3plus/bundle.js');
   assert.match(bundleSrc, /const\s+SNOW_H\s*=\s*92\b/, 'ambient snowflakes must stay capped at SNOW_H = 92');
   assert.match(bundleSrc, /maxCap:\s*10\.0\b/, 'bottom snowbank must stay capped at 10.0px');
+  const nyStart = bundleSrc.indexOf('function createNewYearExperience');
+  const nyEnd = bundleSrc.indexOf('function buildLunarLanternsSvg');
+  const nySrc = nyStart >= 0 && nyEnd > nyStart ? bundleSrc.slice(nyStart, nyEnd) : bundleSrc;
   assert.doesNotMatch(bundleSrc, /\bsendRockets\b/, 'New Year send-button firework rockets must stay removed');
-  assert.match(bundleSrc, /nextShell\s*=\s*285\s*\+/, 'New Year sky firework cadence stays at ~1 burst per 5 minutes');
-  assert.match(bundleSrc, /t3plus-ny-fizz/, 'New Year bottom champagne bubbles remain intact');
+  assert.match(nySrc, /nextShell\s*=\s*285\s*\+/, 'New Year sky firework cadence stays at ~1 burst per 5 minutes');
+  assert.match(nySrc, /const\s+SKY_H\s*=\s*180\b/, 'New Year sky canvas stays compact at 180px height');
+  assert.doesNotMatch(nySrc, /skyCtx\.createRadialGradient/, 'New Year fireworks must not allocate per-frame radial gradients');
+  assert.match(nySrc, /t3plus-ny-fizz/, 'New Year bottom champagne bubbles remain intact');
 }
 
 runStaticAndUnitChecks();
