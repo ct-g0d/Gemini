@@ -1,7 +1,7 @@
 'use strict';
 
 const { app, BrowserWindow, WebContentsView, ipcMain, session, shell, screen, safeStorage, dialog, nativeTheme, Tray, Menu, powerMonitor } = require('electron');
-const { execFile, spawn } = require('node:child_process');
+const { execFile, execFileSync, spawn } = require('node:child_process');
 const path = require('node:path');
 const fs = require('node:fs');
 
@@ -130,15 +130,40 @@ const surfaceBg = ({ privateMode = false } = {}) => ((privateMode || preferDarkS
 
 const LIGHT_ICON_PATH = path.join(__dirname, 'assets/chatgpt.ico');
 const DARK_ICON_PATH = path.join(__dirname, 'assets/chatgpt-dark.ico');
+const BASE_APP_USER_MODEL_ID = 'com.chatgpt.browser';
+const WM_SETTINGCHANGE = 0x001A;
 let taskbarDark = null;
+let taskbarProbeTimer = null;
+let iconApplySeq = 0;
+const taskbarRefreshTimers = new WeakMap();
+let themeAumidsRegistered = false;
+
+function themeAppUserModelId(dark = isTaskbarDark()) {
+  return dark ? `${BASE_APP_USER_MODEL_ID}.dark` : `${BASE_APP_USER_MODEL_ID}.light`;
+}
 
 function parseSystemUsesLightTheme(output) {
   const m = String(output || '').match(/SystemUsesLightTheme\s+REG_DWORD\s+0x([0-9a-f]+)/i);
   return m ? parseInt(m[1], 16) === 0 : null;
 }
 
+function readTaskbarDarkSync() {
+  if (process.platform !== 'win32' || isHeadless) return null;
+  try {
+    const out = execFileSync(
+      'reg.exe',
+      ['query', 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize', '/v', 'SystemUsesLightTheme'],
+      { windowsHide: true, encoding: 'utf8', timeout: 500 },
+    );
+    return parseSystemUsesLightTheme(out);
+  } catch { return null; }
+}
+
 function isTaskbarDark() {
-  if (typeof taskbarDark !== 'boolean') taskbarDark = Boolean(nativeTheme?.shouldUseDarkColors);
+  if (typeof taskbarDark !== 'boolean') {
+    const synced = readTaskbarDarkSync();
+    taskbarDark = typeof synced === 'boolean' ? synced : Boolean(nativeTheme?.shouldUseDarkColors);
+  }
   return taskbarDark;
 }
 
@@ -162,25 +187,55 @@ function shellIconPath(dark = isTaskbarDark()) {
 function windowAppDetails(dark = isTaskbarDark()) {
   const relaunchExe = process.env.PORTABLE_EXECUTABLE_FILE || process.execPath;
   return {
-    appId: 'com.chatgpt.browser', relaunchDisplayName: RUNTIME_APP_NAME,
+    appId: themeAppUserModelId(dark), relaunchDisplayName: RUNTIME_APP_NAME,
     relaunchCommand: `"${relaunchExe}"`,
     appIconPath: shellIconPath(dark), appIconIndex: 0,
   };
 }
 
-function applyAppIcons(dark = isTaskbarDark()) {
-  const icon = appIconPath(dark);
+function getManagedTaskbarWindows() {
+  const overlayWins = new Set();
+  for (const c of appController?.windows?.values?.() || []) {
+    if (c?.atmosphereOverlay?.window) overlayWins.add(c.atmosphereOverlay.window);
+  }
+  return (BrowserWindow.getAllWindows?.() || []).filter((bw) => bw && !bw.isDestroyed?.() && !overlayWins.has(bw));
+}
+
+function refreshTaskbarButton(bw) {
+  if (process.platform !== 'win32' || isHeadless || !bw || bw.isDestroyed?.() || !bw.isVisible?.()) return;
+  const prev = taskbarRefreshTimers.get(bw);
+  if (prev) clearTimeout(prev);
+  try { bw.setSkipTaskbar?.(true); } catch { return; }
+  const timer = setTimeout(() => {
+    taskbarRefreshTimers.delete(bw);
+    try { if (!bw.isDestroyed?.()) bw.setSkipTaskbar?.(false); } catch {}
+  }, 80);
+  timer.unref?.();
+  taskbarRefreshTimers.set(bw, timer);
+}
+
+function applyAppIcons(dark = isTaskbarDark(), { refreshButtons = true } = {}) {
+  const seq = ++iconApplySeq;
+  const icon = shellIconPath(dark);
   const details = windowAppDetails(dark);
   try { if (appTray && !appTray.isDestroyed?.()) appTray.setImage(icon); } catch {}
-  try {
-    for (const bw of BrowserWindow.getAllWindows?.() || []) {
-      if (bw.isDestroyed?.()) continue;
-      bw.setIcon?.(icon);
-      bw.setAppDetails?.(details);
-    }
-  } catch {}
   try { if (appController?.popupManager) appController.popupManager.iconPath = icon; } catch {}
-  if (process.platform === 'win32') registerWindowsAppUserModelId(dark);
+  const updateWindows = () => {
+    if (seq !== iconApplySeq) return;
+    try {
+      for (const bw of getManagedTaskbarWindows()) {
+        if (bw.isDestroyed?.()) continue;
+        bw.setIcon?.(icon);
+        bw.setAppDetails?.(details);
+        if (refreshButtons) refreshTaskbarButton(bw);
+      }
+    } catch {}
+  };
+  if (process.platform === 'win32' && !isHeadless) {
+    registerWindowsAppUserModelId(dark, updateWindows);
+  } else {
+    updateWindows();
+  }
 }
 
 let lastTaskbarProbe = 0;
@@ -205,10 +260,19 @@ function refreshTaskbarIconTheme() {
   } catch {}
 }
 
+function scheduleTaskbarIconProbe(delayMs = 150) {
+  if (taskbarProbeTimer) clearTimeout(taskbarProbeTimer);
+  taskbarProbeTimer = setTimeout(() => {
+    taskbarProbeTimer = null;
+    refreshTaskbarIconTheme();
+  }, delayMs);
+  taskbarProbeTimer.unref?.();
+}
+
 function ensureAppTray() {
   if (isHeadless || !trayEnabled || appTray) return appTray;
   try {
-    appTray = new Tray(appIconPath());
+    appTray = new Tray(shellIconPath());
     appTray.setToolTip('ChatGPT');
     appTray.setContextMenu(Menu.buildFromTemplate([
       { label: 'Open ChatGPT', click: () => appController?.restoreFromTray?.() },
@@ -255,7 +319,7 @@ function createBrowserWindow({ privateMode = false, deferShow = false } = {}) {
     show: false,
     backgroundColor: surfaceBg({ privateMode }),
     title: 'ChatGPT',
-    icon: appIconPath(),
+    icon: shellIconPath(),
     webPreferences: { ...SECURE_PREFS, spellcheck: false, preload: path.join(__dirname, 'preload.js'), ...(additionalArguments.length ? { additionalArguments } : {}) },
   });
   if (!isHeadless && !deferShow) {
@@ -265,6 +329,12 @@ function createBrowserWindow({ privateMode = false, deferShow = false } = {}) {
     try {
       window.setAppDetails?.(windowAppDetails());
     } catch {}
+    try {
+      window.hookWindowMessage?.(WM_SETTINGCHANGE, () => scheduleTaskbarIconProbe(150));
+    } catch {}
+    window.on('show', () => {
+      if (Date.now() - lastTaskbarProbe > 1000) refreshTaskbarIconTheme();
+    });
   }
   return window;
 }
@@ -383,10 +453,15 @@ function buildControllers() {
   });
   appController.storeNotice = loadResult.notice || null;
   appController.setPopupManager(new PopupManager({
-    iconPath: appIconPath(),
+    iconPath: shellIconPath(),
     remotePreloadPath: path.join(__dirname, 'password-preload.js'),
     isDarkTheme: () => preferDarkSurface(),
-    onPopupCreated: (popupWc, info) => sessionManager.trackWebContents(popupWc, info?.url || ''),
+    onPopupCreated: (popupWc, info) => {
+      sessionManager.trackWebContents(popupWc, info?.url || '');
+      if (process.platform === 'win32') {
+        try { BrowserWindow.fromWebContents?.(popupWc)?.setAppDetails?.(windowAppDetails()); } catch {}
+      }
+    },
   }));
   appController.setCertificateManager(new CertificateManager());
   appController.extensions = new ExtensionManager({ appController, session: sessionManager.getNormalSession(), directory: path.join(dataRoot, 'extensions'), dialog, BrowserWindow });
@@ -424,12 +499,43 @@ function parseCommandLineTargets(argv = [], cwd = process.cwd()) {
   return targets;
 }
 
-function registerWindowsAppUserModelId(dark = isTaskbarDark()) {
-  if (process.platform !== 'win32' || isHeadless) return;
-  const regKey = 'HKCU\\Software\\Classes\\AppUserModelId\\com.chatgpt.browser';
+function registerWindowsAppUserModelId(dark = isTaskbarDark(), onDone = null) {
+  if (process.platform !== 'win32' || isHeadless) {
+    onDone?.();
+    return;
+  }
   const iconUri = `${shellIconPath(dark)},0`;
-  for (const [name, value] of [['DisplayName', RUNTIME_APP_NAME], ['IconUri', iconUri]]) {
-    try { execFile('reg.exe', ['add', regKey, '/v', name, '/t', 'REG_SZ', '/d', value, '/f'], { windowsHide: true }, () => {}); } catch {}
+  const entries = [
+    ['HKCU\\Software\\Classes\\AppUserModelId\\com.chatgpt.browser', iconUri],
+  ];
+  if (!themeAumidsRegistered) {
+    themeAumidsRegistered = true;
+    entries.push(
+      ['HKCU\\Software\\Classes\\AppUserModelId\\com.chatgpt.browser.light', `${shellIconPath(false)},0`],
+      ['HKCU\\Software\\Classes\\AppUserModelId\\com.chatgpt.browser.dark', `${shellIconPath(true)},0`],
+    );
+  }
+  let pending = entries.length * 2;
+  let finished = false;
+  const done = () => {
+    pending -= 1;
+    if (!finished && pending <= 0) {
+      finished = true;
+      onDone?.();
+    }
+  };
+  for (const [regKey, uri] of entries) {
+    for (const [name, value] of [['DisplayName', RUNTIME_APP_NAME], ['IconUri', uri]]) {
+      try {
+        execFile('reg.exe', ['add', regKey, '/v', name, '/t', 'REG_SZ', '/d', value, '/f'], { windowsHide: true }, done);
+      } catch { done(); }
+    }
+  }
+  if (typeof onDone === 'function') {
+    const fallback = setTimeout(() => {
+      if (!finished) { finished = true; onDone(); }
+    }, 350);
+    fallback.unref?.();
   }
 }
 
@@ -456,8 +562,8 @@ if (!hasSingleInstanceLock) {
   app.whenReady().then(() => {
     app.userAgentFallback = browserUserAgent(app.userAgentFallback, process.versions.chrome);
     app.setAppUserModelId('com.chatgpt.browser');
-    setTimeout(registerWindowsAppUserModelId, 3000).unref?.();
     const controller = buildControllers();
+    registerWindowsAppUserModelId(isTaskbarDark());
     nativeTheme?.on?.('updated', () => {
       controller.syncTitleBarOverlays?.();
       refreshTaskbarIconTheme();

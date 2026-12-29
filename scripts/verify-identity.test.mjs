@@ -42,7 +42,12 @@ test('ChatGPT icon asset exists', () => {
 test('taskbar and AppUserModel icons follow the taskbar theme via on-disk shell icon paths', () => {
   const main = read('src/main.js');
   assert.match(main, /function shellIconPath\(/);
+  assert.match(main, /function themeAppUserModelId\(/);
   assert.match(main, /appIconPath:\s*shellIconPath\(/);
   assert.match(main, /const iconUri = `\$\{shellIconPath\(dark\)\},0`/);
+  assert.match(main, /com\.chatgpt\.browser\.light/);
+  assert.match(main, /com\.chatgpt\.browser\.dark/);
+  assert.match(main, /hookWindowMessage\?\.\(\s*WM_SETTINGCHANGE/);
+  assert.match(main, /setSkipTaskbar\?\.\(\s*true\s*\)/);
   assert.doesNotMatch(main, /appIconPath:\s*app\.isPackaged\s*\?\s*relaunchExe/);
 });
