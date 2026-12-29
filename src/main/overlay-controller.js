@@ -29,14 +29,19 @@ class OverlayController {
     Object.assign(this, {
       ownerId: opts.ownerId, container: opts.container, createView: opts.createView || null, overlayUrl: opts.overlayUrl || null,
       getViewport: opts.getViewport || (() => ({ width: 1, height: 1 })), onAction: opts.onAction || (() => {}),
+      onBeforeInput: typeof opts.onBeforeInput === 'function' ? opts.onBeforeInput : null,
       onDismiss: opts.onDismiss || (() => {}), onVisibilityChange: opts.onVisibilityChange || (() => {}),
       getSurfaceState: opts.getSurfaceState || (() => null), getLocale: opts.getLocale || (() => 'system'),
+      getFocusedWebContents: typeof opts.getFocusedWebContents === 'function'
+        ? opts.getFocusedWebContents
+        : (() => { try { return require('electron').webContents?.getFocusedWebContents?.() || null; } catch { return null; } }),
       onState: opts.onState || (() => {}), now: opts.now || (() => Date.now()),
       contextNonceTtlMs: Math.max(1, Number(opts.contextNonceTtlMs) || CONTEXT_NONCE_TTL_MS),
       view: null, loaded: false, open: false, appliedViewBounds: null, nonce: null, contextMenu: false,
       contextNonceUsed: false, contextNonceExpiresAt: 0, state: null, version: 0, loadRequested: false,
       warmed: false, fallback: false, fallbackLoadRequested: false, idleTimer: null,
       revealFallbackTimer: null, pendingRevealVersion: 0, pendingRevealFocus: false,
+      _nonFocusRestoreWc: null, _suppressAutoFocus: false, _autoFocusReleaseTimer: null,
     });
   }
 
@@ -59,8 +64,17 @@ class OverlayController {
     this.view = this.createView({ ownerId: this.ownerId });
     this.view.setVisible?.(false);
     try { this.view.webContents?.setBackgroundThrottling?.(true); } catch {}
+    const guardAutoFocus = () => {
+      if ((!this.open || this.state?.focus === false) && (this._suppressAutoFocus || !this.loaded)) {
+        this.restorePreviousFocusIfStolen();
+      }
+    };
+    this.view.webContents?.on?.('did-navigate', guardAutoFocus);
+    this.view.webContents?.on?.('did-frame-finish-load', guardAutoFocus);
     this.view.webContents?.on?.('did-finish-load', () => this.handleReady());
     this.view.webContents?.on?.('did-fail-load', (...a) => this.handleLoadFailure(...a));
+    this.view.webContents?.on?.('focus', guardAutoFocus);
+    if (this.onBeforeInput) this.view.webContents?.on?.('before-input-event', (e, i) => this.onBeforeInput(e, i));
     this.view.webContents?.on?.('render-process-gone', () => {
       this.loaded = false;
       this.loadRequested = false;
@@ -76,11 +90,52 @@ class OverlayController {
     if (this.revealFallbackTimer) { clearTimeout(this.revealFallbackTimer); this.revealFallbackTimer = null; }
   }
 
+  captureNonFocusRestoreTarget() {
+    try {
+      const focused = this.getFocusedWebContents?.();
+      if (focused && focused !== this.view?.webContents && !focused.isDestroyed?.()) {
+        this._nonFocusRestoreWc = focused;
+      }
+    } catch {}
+  }
+
+  armAutoFocusSuppression(ms = 0) {
+    this._suppressAutoFocus = true;
+    if (this._autoFocusReleaseTimer) { clearTimeout(this._autoFocusReleaseTimer); this._autoFocusReleaseTimer = null; }
+    if (ms > 0) {
+      this._autoFocusReleaseTimer = setTimeout(() => {
+        this._autoFocusReleaseTimer = null;
+        this._suppressAutoFocus = false;
+      }, ms);
+      this._autoFocusReleaseTimer.unref?.();
+    }
+  }
+
+  restorePreviousFocusIfStolen() {
+    if (this.open && this.state?.focus !== false) return false;
+    const ovWc = this.view?.webContents;
+    const prev = this._nonFocusRestoreWc;
+    if (!prev || prev === ovWc || prev.isDestroyed?.()) return false;
+    const ovFocused = Boolean(ovWc?.isFocused?.());
+    const prevLost = typeof prev.isFocused === 'function' ? !prev.isFocused() : ovFocused;
+    if (!ovFocused && !prevLost) return false;
+    try { prev.focus?.(); return true; } catch {}
+    return false;
+  }
+
   revealNow(shouldFocus = false) {
     this.clearRevealTimer();
     this.pendingRevealVersion = 0;
     this.pendingRevealFocus = false;
     if (!this.open || !this.view) return false;
+    const wantFocus = Boolean(shouldFocus && this.state?.focus !== false);
+    if (!wantFocus) {
+      this.captureNonFocusRestoreTarget();
+      this.armAutoFocusSuppression(120);
+    } else {
+      this._suppressAutoFocus = false;
+      if (this._autoFocusReleaseTimer) { clearTimeout(this._autoFocusReleaseTimer); this._autoFocusReleaseTimer = null; }
+    }
     this.ensureOnTop();
     this.view.setVisible?.(true);
     if (this.state) {
@@ -88,7 +143,8 @@ class OverlayController {
       try { this.view.setBounds?.(b); this.appliedViewBounds = { ...b }; } catch {}
       try { this.view.webContents?.invalidate?.(); } catch {}
     }
-    if (shouldFocus && this.state?.focus !== false) this.view.webContents?.focus?.();
+    if (wantFocus) this.view.webContents?.focus?.();
+    else this.restorePreviousFocusIfStolen();
     return true;
   }
 
@@ -123,6 +179,8 @@ class OverlayController {
     this.loaded = true; this.fallback = this.fallbackLoadRequested;
     if (!first) { this.onState(this); return true; }
     this.view?.setVisible?.(false);
+    this.restorePreviousFocusIfStolen();
+    if (!this.open || this.state?.focus === false) this.armAutoFocusSuppression(120);
     this.view?.webContents?.send?.('overlay:ready');
     this.sendState();
     if (this.open) {
@@ -147,6 +205,10 @@ class OverlayController {
   loadOnce() {
     const view = this.ensureView();
     if (this.loadRequested || !view || !this.overlayUrl) return;
+    if (!this.open || this.state?.focus === false) {
+      this.captureNonFocusRestoreTarget();
+      this.armAutoFocusSuppression(0);
+    }
     this.loadRequested = true;
     try { Promise.resolve(view.webContents[typeof view.webContents.loadFile === 'function' ? 'loadFile' : 'loadURL']?.(this.overlayUrl)).catch(() => {}); } catch { this.handleLoadFailure(); }
   }
@@ -159,6 +221,13 @@ class OverlayController {
     if (this.open && this.state?.surfaceType === 'menu' && selected === 'html-mirror' && focus === false && payload?.boundsMode === 'panel') return null;
     const view = this.ensureView();
     if (!view || !this.container) return null;
+    if (focus === false) {
+      this.captureNonFocusRestoreTarget();
+      this.armAutoFocusSuppression(0);
+    } else {
+      this._suppressAutoFocus = false;
+      if (this._autoFocusReleaseTimer) { clearTimeout(this._autoFocusReleaseTimer); this._autoFocusReleaseTimer = null; }
+    }
     this.loadOnce();
     const wasOpen = this.open;
     const prevState = wasOpen ? this.state : null;
@@ -253,12 +322,18 @@ class OverlayController {
     this.pendingRevealFocus = false;
     if (!this.open) return false;
     const prev = this.state;
+    const focusedBeforeDismiss = (() => {
+      try { const f = this.getFocusedWebContents?.(); return (f && f !== this.view?.webContents && !f.isDestroyed?.()) ? f : null; } catch { return null; }
+    })();
     this.onDismiss(prev); this.view?.setVisible?.(false); this.container?.removeChildView?.(this.view);
     try { this.view?.webContents?.setBackgroundThrottling?.(true); } catch {}
     this.view?.webContents?.send?.('overlay:state', { open: false, visible: false });
     Object.assign(this, { open: false, nonce: null, contextMenu: false, contextNonceUsed: false, contextNonceExpiresAt: 0, state: null, appliedViewBounds: null });
     this.version += 1; this.onVisibilityChange(false);
-    try { if (prev?.focus !== false) prev?.invokingWebContents?.focus?.(); } catch {}
+    try {
+      if (prev?.focus !== false) prev?.invokingWebContents?.focus?.();
+      else if (focusedBeforeDismiss && !focusedBeforeDismiss.isDestroyed?.() && !focusedBeforeDismiss.isFocused?.()) focusedBeforeDismiss.focus?.();
+    } catch {}
     if (this.idleTimer) clearTimeout(this.idleTimer);
     this.idleTimer = setTimeout(() => { this.idleTimer = null; if (!this.open && this.view) this.destroy(); }, 300_000);
     this.idleTimer.unref?.();
@@ -266,6 +341,9 @@ class OverlayController {
   }
   destroy() {
     if (this.idleTimer) { clearTimeout(this.idleTimer); this.idleTimer = null; }
+    if (this._autoFocusReleaseTimer) { clearTimeout(this._autoFocusReleaseTimer); this._autoFocusReleaseTimer = null; }
+    this._suppressAutoFocus = false;
+    this._nonFocusRestoreWc = null;
     this.dismiss();
     if (this.idleTimer) { clearTimeout(this.idleTimer); this.idleTimer = null; }
     try { this.view?.webContents?.close?.(); } catch {} Object.assign(this, { view: null, loaded: false, loadRequested: false, warmed: false, fallback: false, fallbackLoadRequested: false }); return true;

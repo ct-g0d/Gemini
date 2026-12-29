@@ -140,3 +140,20 @@ test('overlay.js uses viewport dimensions from main process instead of 0x0 windo
   assert.match(overlayJs, /viewport\?\.width\s*>\s*0\s*\?\s*viewport\.width\s*:\s*window\.innerWidth/);
   assert.match(overlayJs, /api\.overlayPainted\?\.\(msg\.version\)/);
 });
+
+test('OverlayController wires onBeforeInput to overlay view webContents for global shortcuts', () => {
+  const env = createMockOverlayEnv();
+  let seen = null;
+  const oc = new OverlayController({
+    ownerId: 'win-1',
+    container: env.container,
+    createView: env.createView,
+    overlayUrl: 'overlay.html',
+    onBeforeInput: (_e, input) => { seen = input; },
+  });
+  oc.ensureView();
+  assert.equal(env.listeners.has('before-input-event'), true);
+  env.listeners.get('before-input-event')({}, { type: 'keyDown', control: true, key: 'Alt' });
+  assert.deepEqual(seen, { type: 'keyDown', control: true, key: 'Alt' });
+  oc.destroy();
+});

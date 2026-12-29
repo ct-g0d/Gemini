@@ -101,6 +101,7 @@ const bridge = {
   onFileShortcut: (cb) => on('files:shortcut', cb), onShortcut: (cb) => on('shell:shortcut', cb),
   onMaximized: (cb) => on('window:maximized', cb), onOverlayState: (cb) => on('overlay:state', cb),
   onOverlayMirrorEvent: (cb) => on('overlay:mirror-event', cb), onOverlayMirrorDismiss: (cb) => on('overlay:mirror-dismiss', cb),
+  onDismissDownloadsBubble: (cb) => on('shell:dismiss-downloads-bubble', cb),
   onToast: (cb) => on('app:toast', cb),
 };
 

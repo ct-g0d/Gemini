@@ -327,6 +327,7 @@ function createBrowserWindow({ privateMode = false, deferShow = false } = {}) {
   }
   if (process.platform === 'win32') {
     try {
+      window.setMenu?.(null);
       window.setAppDetails?.(windowAppDetails());
     } catch {}
     try {
@@ -560,6 +561,9 @@ if (!hasSingleInstanceLock) {
   });
 
   app.whenReady().then(() => {
+    if (process.platform !== 'darwin') {
+      try { Menu.setApplicationMenu?.(null); } catch {}
+    }
     app.userAgentFallback = browserUserAgent(app.userAgentFallback, process.versions.chrome);
     app.setAppUserModelId('com.chatgpt.browser');
     const controller = buildControllers();

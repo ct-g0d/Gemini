@@ -10,6 +10,25 @@ const STEALTH_COVER_URL = 'https://chatgpt.com/';
 const STEALTH_FOCUS_GUARD_MS = 2000;
 const STEALTH_PREWARM_DELAY_MS = 1200;
 const STEALTH_MASK_OPACITY = 0.005;
+const WM_KEYDOWN = 0x0100;
+const WM_KEYUP = 0x0101;
+const WM_SYSKEYDOWN = 0x0104;
+const WM_SYSKEYUP = 0x0105;
+const VK_CONTROL = 0x11;
+const VK_MENU = 0x12;
+const VK_LWIN = 0x5B;
+const VK_RWIN = 0x5C;
+const NON_TYPING_KEYS = new Set(['Shift', 'Control', 'Alt', 'Meta', 'AltGraph', 'CapsLock', 'NumLock', 'ScrollLock', 'Fn', 'FnLock', 'Hyper', 'Super', 'Symbol', 'SymbolLock', 'OS']);
+
+function readWinParamU32(v) {
+  return Buffer.isBuffer(v) && v.length >= 4 ? v.readUInt32LE(0) : (Number(v) >>> 0);
+}
+
+function isTypingKeyInput(input = {}) {
+  if (!input || input.type !== 'keyDown') return false;
+  const key = String(input.key || '');
+  return Boolean(key) && !NON_TYPING_KEYS.has(key);
+}
 
 function titleBarOverlayOptions({ stealthCover = false, dark = false, active = true, stealthBg = null } = {}) {
   if (stealthCover) {
@@ -56,6 +75,7 @@ class WindowController {
       nativeDialogDepth: 0, ownedFocusGraceUntil: 0,
       viewFactory: opts.viewFactory, stealthCover: false, screenLocked: false, stealthCoverLoaded: false, stealthDark: null, stealthBg: null, lastTitleBarOverlayKey: '', stealthCoverView: null, stealthCoverAttached: false,
       stealthFocusGuardTimer: null, stealthPrewarmTimer: null, stealthSettleTimer: null, hasBeenFocused: Boolean(opts.browserWindow.isFocused?.()),
+      _winModifiers: { ctrl: false, alt: false, meta: false, ctrlDownAt: 0 }, _winStealthFallbackTimer: null, _lastBieStealthAt: 0, _lastWinStealthAt: 0, _dlDismissHandle: null,
       hiddenToTray: false, revealGeneration: 0, revealTimer: null, _revealCleanup: null, revealInFlight: false, closed: false, closeRequested: false, closeSnapshot: null,
       normalClosePending: false, active: true, htmlFullscreen: false, maximized: Boolean(opts.browserWindow.isMaximized?.()),
       fullscreen: Boolean(opts.browserWindow.isFullScreen?.()), _browserFullscreen: Boolean(opts.browserWindow.isFullScreen?.()), _htmlForcedWindowFs: false, windowName: '', sidePanelOpen: false, sidePanelView: 'bookmarks', zenMode: false,
@@ -107,21 +127,28 @@ class WindowController {
           }
           this.emitState({ immediate: true });
         };
-        const onBeforeInput = (e, i = {}) => { if (this.stealthEnabled && isStealthToggleInput(i)) { e.preventDefault?.(); this.toggleStealthCover('shortcut'); } };
-        view.webContents.on('enter-html-full-screen', onEnterFs); view.webContents.on('leave-html-full-screen', onLeaveFs); view.webContents.on('before-input-event', onBeforeInput);
-        view.__geminiCleanup = () => { view.webContents.removeListener?.('enter-html-full-screen', onEnterFs); view.webContents.removeListener?.('leave-html-full-screen', onLeaveFs); view.webContents.removeListener?.('before-input-event', onBeforeInput); view.__geminiCleanup = null; };
+        const onBeforeInput = (e, i = {}) => {
+          if (this.handleBeforeInputStealth(e, i)) return;
+          if (isTypingKeyInput(i)) this.scheduleDismissDownloadsOverlay();
+        };
+        const onInputEvent = (_e, ie = {}) => {
+          if (ie?.type === 'mouseDown') this.scheduleDismissDownloadsOverlay();
+        };
+        view.webContents.on('enter-html-full-screen', onEnterFs); view.webContents.on('leave-html-full-screen', onLeaveFs); view.webContents.on('before-input-event', onBeforeInput); view.webContents.on('input-event', onInputEvent);
+        view.__geminiCleanup = () => { view.webContents.removeListener?.('enter-html-full-screen', onEnterFs); view.webContents.removeListener?.('leave-html-full-screen', onLeaveFs); view.webContents.removeListener?.('before-input-event', onBeforeInput); view.webContents.removeListener?.('input-event', onInputEvent); view.__geminiCleanup = null; };
         return view;
       },
     });
     this.tabs.setViewport(this.viewport);
     bw.webContents?.setZoomFactor?.(1);
     bw.webContents?.on?.('before-input-event', (e, i = {}) => {
-      if (this.stealthEnabled && isStealthToggleInput(i)) { e.preventDefault?.(); this.toggleStealthCover('shortcut'); return; }
+      if (this.handleBeforeInputStealth(e, i)) return;
       if (i.type === 'keyDown' && primaryModifierPressed(i)) { const a = zoomActionForInput(i); if (a) { e.preventDefault?.(); this.tabs.zoomActive(a); } }
     });
     bw.on?.('app-command', (e, c) => { if (!this.stealthCover) { if (c === 'browser-backward') { e.preventDefault?.(); this.tabs.goBack(); } else if (c === 'browser-forward') { e.preventDefault?.(); this.tabs.goForward(); } } });
     bw.on?.('focus', () => {
       this.active = true; this.hasBeenFocused = true; this.hiddenToTray = false;
+      this.resetWinStealthModifiers();
       if (this.screenLocked) {
         this.handleScreenUnlock('focus');
         this.syncTitleBarOverlay();
@@ -136,7 +163,7 @@ class WindowController {
       this.emitState();
     });
     bw.on?.('blur', () => {
-      this.active = false; this.syncTitleBarOverlay();
+      this.active = false; this.resetWinStealthModifiers(); this.syncTitleBarOverlay();
       if (this.stealthEnabled && !this.stealthCover && !this.closed && !this.isQuitting() && !bw.isFocused?.() && !this.isOwnedFocusActive()) {
         this.enterStealthCover('blur'); return;
       }
@@ -205,6 +232,7 @@ class WindowController {
       this.onTabStateSaved?.(null, null); this.permissionManager?.clearOwner?.(this.id);
     });
     if (this.stealthEnabled) {
+      this.installWin32StealthKeyHooks();
       if (opts.startInStealthCover) this.enterStealthCover('startup');
       else this.scheduleStealthPrewarm();
       this.syncStealthFocusGuard();
@@ -258,7 +286,109 @@ class WindowController {
 
   stopStealthTimers() {
     if (this._revealCleanup) { try { this._revealCleanup(); } catch {} this._revealCleanup = null; }
-    for (const k of ['stealthFocusGuardTimer', 'stealthPrewarmTimer', 'stealthSettleTimer', 'revealTimer']) { if (this[k]) { clearTimeout(this[k]); clearInterval(this[k]); this[k] = null; } }
+    if (this._dlDismissHandle) { clearImmediate(this._dlDismissHandle); this._dlDismissHandle = null; }
+    for (const k of ['stealthFocusGuardTimer', 'stealthPrewarmTimer', 'stealthSettleTimer', 'revealTimer', '_winStealthFallbackTimer']) { if (this[k]) { clearTimeout(this[k]); clearInterval(this[k]); this[k] = null; } }
+  }
+
+  scheduleDismissDownloadsOverlay() {
+    const st = this.overlayController?.open ? this.overlayController.state : null;
+    if (!st || st.surfaceType !== 'html-mirror' || !st.payload?.hasDownloadsBubble) return false;
+    if (this._dlDismissHandle) return true;
+    this._dlDismissHandle = setImmediate(() => {
+      this._dlDismissHandle = null;
+      if (!this.closed) this.dismissDownloadsOverlayIfOpen();
+    });
+    this._dlDismissHandle.unref?.();
+    return true;
+  }
+
+  dismissDownloadsOverlayIfOpen() {
+    const st = this.overlayController?.open ? this.overlayController.state : null;
+    if (!st || st.surfaceType !== 'html-mirror' || !st.payload?.hasDownloadsBubble) return false;
+    if (st.payload.dismissDownloadsOnly) this.overlayController.dismiss('html-mirror');
+    else this.shellWebContents?.send?.('shell:dismiss-downloads-bubble');
+    return true;
+  }
+
+  resetWinStealthModifiers() {
+    this._winModifiers = { ctrl: false, alt: false, meta: false, ctrlDownAt: 0 };
+    if (this._winStealthFallbackTimer) { clearTimeout(this._winStealthFallbackTimer); this._winStealthFallbackTimer = null; }
+  }
+
+  handleBeforeInputStealth(e, i = {}) {
+    if (!this.stealthEnabled || this.closed || !isStealthToggleInput(i)) return false;
+    e?.preventDefault?.();
+    if (this._winStealthFallbackTimer) { clearTimeout(this._winStealthFallbackTimer); this._winStealthFallbackTimer = null; }
+    const now = Date.now();
+    if (now - (this._lastWinStealthAt || 0) < 120) return true;
+    this._lastBieStealthAt = now;
+    this.toggleStealthCover('shortcut');
+    return true;
+  }
+
+  scheduleWinStealthFallback() {
+    if (this.closed || !this.stealthEnabled) return false;
+    if (this._winStealthFallbackTimer) clearTimeout(this._winStealthFallbackTimer);
+    this._winStealthFallbackTimer = setTimeout(() => {
+      this._winStealthFallbackTimer = null;
+      if (this.closed || !this.stealthEnabled || this.browserWindow.isDestroyed?.()) return;
+      if (typeof this.browserWindow.isFocused === 'function' && !this.browserWindow.isFocused()) return;
+      const now = Date.now();
+      if (now - (this._lastBieStealthAt || 0) < 120) return;
+      this._lastWinStealthAt = now;
+      this.toggleStealthCover('shortcut');
+    }, 16);
+    this._winStealthFallbackTimer.unref?.();
+    return true;
+  }
+
+  handleWin32KeyMessage(msg, wParam, lParam) {
+    if (!this.stealthEnabled || this.closed) return false;
+    const vk = readWinParamU32(wParam);
+    const lp = readWinParamU32(lParam);
+    const isDown = msg === WM_KEYDOWN || msg === WM_SYSKEYDOWN;
+    const isUp = msg === WM_KEYUP || msg === WM_SYSKEYUP;
+    const m = this._winModifiers || (this._winModifiers = { ctrl: false, alt: false, meta: false, ctrlDownAt: 0 });
+    if (isUp) {
+      if (vk === VK_CONTROL) m.ctrl = false;
+      else if (vk === VK_MENU) m.alt = false;
+      else if (vk === VK_LWIN || vk === VK_RWIN) m.meta = false;
+      return false;
+    }
+    if (!isDown) return false;
+    const isRepeat = Boolean(lp & 0x40000000);
+    if (isRepeat) return false;
+    const isExtended = Boolean(lp & 0x01000000);
+    const altContext = Boolean(lp & 0x20000000);
+    const now = Date.now();
+    if (vk === VK_CONTROL) {
+      const was = m.ctrl;
+      m.ctrl = true;
+      if (!was) {
+        m.ctrlDownAt = now;
+        if (m.alt || m.meta || altContext) return this.scheduleWinStealthFallback();
+      }
+    } else if (vk === VK_MENU) {
+      const was = m.alt;
+      m.alt = true;
+      if (!was) {
+        const looksAltGr = isExtended && m.ctrl && (now - m.ctrlDownAt) < 15;
+        if (!looksAltGr && m.ctrl) return this.scheduleWinStealthFallback();
+      }
+    } else if (vk === VK_LWIN || vk === VK_RWIN) {
+      const was = m.meta;
+      m.meta = true;
+      if (!was && m.ctrl) return this.scheduleWinStealthFallback();
+    }
+    return false;
+  }
+
+  installWin32StealthKeyHooks() {
+    if (process.platform !== 'win32' || typeof this.browserWindow?.hookWindowMessage !== 'function') return false;
+    for (const msg of [WM_KEYDOWN, WM_KEYUP, WM_SYSKEYDOWN, WM_SYSKEYUP]) {
+      try { this.browserWindow.hookWindowMessage(msg, (wParam, lParam) => this.handleWin32KeyMessage(msg, wParam, lParam)); } catch {}
+    }
+    return true;
   }
   cancelPendingReveal() {
     this.revealGeneration += 1; this.revealInFlight = false;
@@ -304,7 +434,7 @@ class WindowController {
         if (next && !this.screenLocked && this.browserWindow.isFocused?.()) { try { next.webContents?.focus?.(); } catch {} }
       }
     });
-    wc?.on?.('before-input-event', (e, i = {}) => { if (this.stealthEnabled && isStealthToggleInput(i)) { e.preventDefault?.(); this.toggleStealthCover('shortcut'); } });
+    wc?.on?.('before-input-event', (e, i = {}) => { this.handleBeforeInputStealth(e, i); });
     wc?.setWindowOpenHandler?.((d) => this.onStealthWindowOpen?.(this, d, view) || { action: 'deny' });
     const startCoverLoad = () => {
       if (this.closed || this.stealthCoverView !== view || wc?.isDestroyed?.()) return;
@@ -616,4 +746,8 @@ class WindowController {
   }
 }
 
-module.exports = { WindowController, STEALTH_BAR_HEIGHT, BROWSER_TITLEBAR_HEIGHT, STEALTH_COVER_URL, titleBarOverlayOptions, isStealthToggleInput, isStealthUnlockInput };
+module.exports = {
+  WindowController, STEALTH_BAR_HEIGHT, BROWSER_TITLEBAR_HEIGHT, STEALTH_COVER_URL,
+  titleBarOverlayOptions, isStealthToggleInput, isStealthUnlockInput, isTypingKeyInput,
+  WM_KEYDOWN, WM_KEYUP, WM_SYSKEYDOWN, WM_SYSKEYUP, VK_CONTROL, VK_MENU, VK_LWIN, VK_RWIN,
+};
