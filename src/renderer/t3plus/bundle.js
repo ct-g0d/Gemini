@@ -134,11 +134,59 @@ ctx.restore(); }
 function createNewYearExperience({ win, doc }) {
 const rand = mulberry32(2028); const buntingEl = makeTopBanner(doc, "ny-bunting"); const skyCanvas = makeFixedCanvas(doc, "t3plus-holiday-sky t3plus-ny-sky", T3PLUS.ambientSnowAttr);
 const bottomCanvas = makeFixedCanvas(doc, "t3plus-floor-snow t3plus-ny-fizz", T3PLUS.bottomSnowAttr); const barStage = createBarStage(win, doc, "t3plus-ny-bar", 104, 34);
-let skyCtx = null; let bottomCtx = null; let cardSprigEl = null; let vw = 0; let lastBuntingW = 0; const SKY_H = 190; const BOT_H = 56;
+let skyCtx = null; let bottomCtx = null; let cardSprigEl = null; let vw = 0; let lastBuntingW = 0; const SKY_H = 290; const BOT_H = 56;
 const confetti = []; const bubbles = []; const sendSparks = [];
+const shells = []; const stars = []; const glitters = []; const flashes = []; const smokePuffs = [];
+let nextShell = 90 + rand() * 90;
+const WHITE_HOT = [255, 253, 245]; const WARM_EMBER = [255, 152, 58]; const GOLD_TAIL = [255, 212, 134]; const HUE_BUCKETS = 36;
+let bloomSpritesDark = null; let bloomSpritesLight = null; let goldSpriteDark = null; let goldSpriteLight = null;
+function hslToRgb(h, s, l) {
+h = ((h % 360) + 360) % 360; const c = (1 - Math.abs(2 * l - 1)) * s; const x = c * (1 - Math.abs(((h / 60) % 2) - 1)); const m = l - c / 2;
+let r = 0; let g = 0; let b = 0;
+if (h < 60) { r = c; g = x; } else if (h < 120) { r = x; g = c; } else if (h < 180) { g = c; b = x; } else if (h < 240) { g = x; b = c; } else if (h < 300) { r = x; b = c; } else { r = c; b = x; }
+return [Math.round((r + m) * 255), Math.round((g + m) * 255), Math.round((b + m) * 255)]; }
+const rgbStr = (rgb, a) => `rgba(${rgb[0]},${rgb[1]},${rgb[2]},${a.toFixed(3)})`;
+const mixRgb = (a, b, t) => [Math.round(a[0] + (b[0] - a[0]) * t), Math.round(a[1] + (b[1] - a[1]) * t), Math.round(a[2] + (b[2] - a[2]) * t)];
+function makeGlowSprite(rgb, dark) {
+const c = doc.createElement("canvas"); c.width = 64; c.height = 64; const g = c.getContext?.("2d"); if (!g) return null;
+const grad = g.createRadialGradient(32, 32, 0, 32, 32, 32);
+if (dark) { grad.addColorStop(0, "rgba(255,255,255,0.98)"); grad.addColorStop(0.11, rgbStr(mixRgb(WHITE_HOT, rgb, 0.45), 0.78)); grad.addColorStop(0.28, rgbStr(rgb, 0.34)); grad.addColorStop(0.55, rgbStr(rgb, 0.085)); grad.addColorStop(0.82, rgbStr(rgb, 0.015)); grad.addColorStop(1, rgbStr(rgb, 0)); }
+else { grad.addColorStop(0, rgbStr(mixRgb(WHITE_HOT, rgb, 0.35), 0.96)); grad.addColorStop(0.16, rgbStr(rgb, 0.72)); grad.addColorStop(0.42, rgbStr(rgb, 0.24)); grad.addColorStop(0.75, rgbStr(rgb, 0.04)); grad.addColorStop(1, rgbStr(rgb, 0)); }
+g.fillStyle = grad; g.fillRect(0, 0, 64, 64); return c; }
+function ensureBloomSprites(isDark) {
+if (isDark) { if (!bloomSpritesDark) { bloomSpritesDark = Array.from({ length: HUE_BUCKETS }, (_, i) => makeGlowSprite(hslToRgb(i * (360 / HUE_BUCKETS), 1, 0.6), true)); goldSpriteDark = makeGlowSprite(GOLD_TAIL, true); } return { list: bloomSpritesDark, gold: goldSpriteDark }; }
+if (!bloomSpritesLight) { bloomSpritesLight = Array.from({ length: HUE_BUCKETS }, (_, i) => makeGlowSprite(hslToRgb(i * (360 / HUE_BUCKETS), 0.92, 0.46), false)); goldSpriteLight = makeGlowSprite([216, 152, 24], false); }
+return { list: bloomSpritesLight, gold: goldSpriteLight }; }
+const spriteForHue = (h, isDark) => ensureBloomSprites(isDark).list[Math.floor((((h % 360) + 360) % 360) / (360 / HUE_BUCKETS)) % HUE_BUCKETS] || null;
+function pickBurstStyle() {
+const modes = ["mixed", "rainbow", "random"]; const kinds = ["hanabi-chrysanthemum", "willow-rainbow", "peony-double"]; const baseHue = rand() * 360;
+return { mode: modes[Math.floor(rand() * modes.length)], baseHue, secondaryHue: (baseHue + 115 + rand() * 130) % 360, pistilHue: (baseHue + 180 + (rand() - 0.5) * 70) % 360, kind: kinds[Math.floor(rand() * kinds.length)] }; }
+function spawnSkyShell() {
+if (vw < 320 || shells.length >= 1) return; const margin = Math.min(180, vw * 0.2); const tx = margin + rand() * Math.max(80, vw - margin * 2); const ty = 86 + rand() * 58; const sx = tx + (rand() - 0.5) * 70; const sy = SKY_H - 4;
+shells.push({ sx, sy, x: sx, y: sy, tx, ty, t: 0, dur: 0.7 + rand() * 0.18, style: pickBurstStyle(), trail: [{ x: sx, y: sy }] }); }
+function detonateShell(x, y, style, isDark) {
+const { mode, baseHue, secondaryHue, pistilHue, kind } = style; const useRainbowOuter = mode === "rainbow" || (mode === "mixed" && rand() < 0.65); const useRainbowPistil = mode === "rainbow" || (mode === "mixed" && !useRainbowOuter);
+const outerCount = kind === "willow-rainbow" ? 120 : 140; const baseSpeed = 215 + rand() * 40; const goldenAngle = Math.PI * (3 - Math.sqrt(5)); const lum = isDark ? 0.62 : 0.46; const flashColor = hslToRgb(baseHue, 0.94, lum);
+flashes.push({ x, y, life: 0, max: 0.44, radius: 135, color: flashColor });
+for (let s = 0; s < 5; s += 1) { const ang = rand() * Math.PI * 2; const dist = rand() * 26; smokePuffs.push({ x: x + Math.cos(ang) * dist, y: y + Math.sin(ang) * dist, vx: (rand() - 0.5) * 8, vy: -5 - rand() * 7, r: 24 + rand() * 22, grow: 15 + rand() * 12, life: 0, max: 2.6 + rand() * 1.1, color: hslToRgb((baseHue + s * 45) % 360, 0.7, lum) }); }
+const tiltX = (rand() - 0.5) * 0.7; const tiltY = (rand() - 0.5) * 0.7; const cosX = Math.cos(tiltX); const sinX = Math.sin(tiltX); const cosY = Math.cos(tiltY); const sinY = Math.sin(tiltY);
+for (let i = 0; i < outerCount; i += 1) {
+const t = (i + 0.5) / outerCount; const phi = Math.acos(1 - 2 * t); const theta = goldenAngle * i + (rand() - 0.5) * 0.14;
+const dx = Math.sin(phi) * Math.cos(theta); const dy = Math.cos(phi); const dz = Math.sin(phi) * Math.sin(theta);
+const ry = dy * cosX - dz * sinX; const rz1 = dy * sinX + dz * cosX; const rx = dx * cosY + rz1 * sinY; const rz = -dx * sinY + rz1 * cosY;
+const depthFactor = 0.6 + 0.4 * ((rz + 1) * 0.5); const spd = baseSpeed * (0.89 + rand() * 0.22);
+const hue = useRainbowOuter ? (baseHue + ((theta % (Math.PI * 2)) / (Math.PI * 2)) * 360 + (phi / Math.PI) * 55) % 360 : (rand() < 0.68 ? baseHue : secondaryHue) + (rand() - 0.5) * 20;
+const rgb = hslToRgb(hue, 0.98, lum); const endRgb = kind === "willow-rainbow" ? (isDark ? GOLD_TAIL : [214, 148, 22]) : hslToRgb((hue + (useRainbowOuter ? 42 : 18)) % 360, 0.96, lum);
+stars.push({ x, y, vx: rx * spd, vy: ry * spd, depth: depthFactor, drag: kind === "willow-rainbow" ? 1.85 : 2.15 + rand() * 0.3, gravity: kind === "willow-rainbow" ? 56 : 44 + rand() * 12, life: 0, max: (kind === "willow-rainbow" ? 2.4 : 1.95) + rand() * 0.55, hue, rgb, endRgb, size: (0.95 + rand() * 0.65) * depthFactor, strobe: rand() < 0.42, strobePhase: rand() * 25, shedRate: kind === "willow-rainbow" ? 0.55 : 0.3, trail: [{ x, y }], maxTrail: kind === "willow-rainbow" ? 20 : 16 }); }
+const pistilCount = kind === "peony-double" ? 44 : 34;
+for (let i = 0; i < pistilCount; i += 1) {
+const t = (i + 0.5) / pistilCount; const phi = Math.acos(1 - 2 * t); const theta = goldenAngle * i + (rand() - 0.5) * 0.18;
+const spd = baseSpeed * (kind === "peony-double" ? 0.54 : 0.42) * (0.9 + rand() * 0.2);
+const hue = useRainbowPistil ? (pistilHue + ((theta % (Math.PI * 2)) / (Math.PI * 2)) * 360) % 360 : pistilHue + (rand() - 0.5) * 16;
+stars.push({ x, y, vx: Math.sin(phi) * Math.cos(theta) * spd, vy: Math.cos(phi) * spd, depth: 0.94, drag: 2.55, gravity: 34, life: 0, max: 1.25 + rand() * 0.35, hue, rgb: hslToRgb(hue, 0.98, isDark ? 0.72 : 0.48), endRgb: WHITE_HOT, size: 0.85 + rand() * 0.45, strobe: true, strobePhase: rand() * 25, shedRate: 0.14, trail: [{ x, y }], maxTrail: 10 }); } }
 function initParticles(width) {
 confetti.length = 0; const cols = ["#ffe28a", "#9ed0ff", "#ffabc8", "#ffffff", "#e6b84c"];
-for (let i = 0; i < 22; i += 1) { confetti.push({ x: rand() * width, y: rand() * SKY_H, vy: 14 + rand() * 18, vx: (rand() - 0.5) * 14, rot: rand() * 6.28,
+for (let i = 0; i < 22; i += 1) { confetti.push({ x: rand() * width, y: rand() * 190, vy: 14 + rand() * 18, vx: (rand() - 0.5) * 14, rot: rand() * 6.28,
 vrot: (rand() - 0.5) * 4.5, flip: rand() * 6.28, w: 3.2 + rand() * 2.4, h: 1.5 + rand() * 1.1, col: cols[i % cols.length], }); }
 bubbles.length = 0; for (let i = 0; i < 26; i += 1) { bubbles.push({ x: rand() * width, y: rand() * BOT_H, vy: -(12 + rand() * 22), r: 1.1 + rand() * 2.3, ph: rand() * 6.28, gold: i % 3 !== 0, });
 } }
@@ -151,20 +199,55 @@ barStage.sync(); const card = doc.querySelector(T3_SELECTORS.threadDetailsCard);
 if (card) {
 if (!cardSprigEl) cardSprigEl = makeAccentEl(doc, "t3plus-card-holly", "ny-sprig", NY_CARD_SPRIG_SVG); if (cardSprigEl.parentElement !== card) card.appendChild(cardSprigEl);
 } else if (cardSprigEl?.isConnected) { cardSprigEl.remove(); } }
-return { sync: syncDom, isActive: () => sendSparks.length > 0, onType() {
+return { sync: syncDom, isActive: () => shells.length > 0 || stars.length > 0 || glitters.length > 0 || flashes.length > 0 || smokePuffs.length > 0 || sendSparks.length > 0, onType() {
 const st = barStage.sync(); if (!st) return; const cols = ["#ffe28a", "#9ed0ff", "#ffabc8", "#ffffff"];
 for (let i = 0; i < 4; i += 1) {
 if (sendSparks.length >= 42) break; const ox = st.barX + rand() * st.barW;
 sendSparks.push({ x: ox, y: st.barY - 2, px: ox, py: st.barY - 2, vx: (rand() - 0.5) * 44, vy: -(22 + rand() * 34), life: 0, max: 0.55 + rand() * 0.35, color: cols[Math.floor(rand() * cols.length)], r: 1.5 });
 } }, onSend() {}, tick(timeSec, dt, isDark) {
+if (dt > 0) { nextShell -= dt; if (nextShell <= 0) { spawnSkyShell(); nextShell = 285 + rand() * 30; } }
 if (skyCtx && vw > 0) {
-skyCtx.clearRect(0, 0, vw, SKY_H);
+skyCtx.clearRect(0, 0, vw, SKY_H); const CONFETTI_H = 190;
 for (const c of confetti) {
 if (dt > 0) { c.y += c.vy * dt; c.x += (c.vx + Math.sin(timeSec * 2 + c.rot) * 10) * dt; c.rot += c.vrot * dt; c.flip += 4.2 * dt; }
-if (c.y > SKY_H + 6) { c.y = -6; c.x = rand() * vw; }
-if (c.x < -8) c.x = vw + 6; else if (c.x > vw + 8) c.x = -6; const fade = smoothstep(0, 22, c.y) * (1 - smoothstep(SKY_H * 0.58, SKY_H, c.y)); if (fade <= 0.02) continue;
+if (c.y > CONFETTI_H + 6) { c.y = -6; c.x = rand() * vw; }
+if (c.x < -8) c.x = vw + 6; else if (c.x > vw + 8) c.x = -6; const fade = smoothstep(0, 22, c.y) * (1 - smoothstep(CONFETTI_H * 0.58, CONFETTI_H, c.y)); if (fade <= 0.02) continue;
 skyCtx.save(); skyCtx.translate(c.x, c.y); skyCtx.rotate(c.rot); skyCtx.scale(1, 0.25 + 0.75 * Math.abs(Math.cos(c.flip))); skyCtx.globalAlpha = fade * (isDark ? 0.78 : 0.72);
-skyCtx.fillStyle = c.col; skyCtx.fillRect(-c.w * 0.5, -c.h * 0.5, c.w, c.h); skyCtx.restore(); } }
+skyCtx.fillStyle = c.col; skyCtx.fillRect(-c.w * 0.5, -c.h * 0.5, c.w, c.h); skyCtx.restore(); }
+if (shells.length > 0 || stars.length > 0 || glitters.length > 0 || flashes.length > 0 || smokePuffs.length > 0) {
+if (dt > 0) {
+for (let i = shells.length - 1; i >= 0; i -= 1) {
+const s = shells[i]; s.t += dt; const u = clamp01(s.t / s.dur); const ease = 1 - Math.pow(1 - u, 2.35);
+s.x = s.sx + (s.tx - s.sx) * ease + Math.sin(u * Math.PI) * 8; s.y = s.sy + (s.ty - s.sy) * ease;
+s.trail.push({ x: s.x, y: s.y }); if (s.trail.length > 12) s.trail.shift();
+if (rand() < 0.8 && glitters.length < 360) glitters.push({ x: s.x + (rand() - 0.5) * 3, y: s.y + (rand() - 0.5) * 3, vx: (rand() - 0.5) * 18, vy: 22 + rand() * 26, life: 0, max: 0.26 + rand() * 0.22, rgb: isDark ? GOLD_TAIL : [214, 148, 22], size: 0.85 });
+if (u >= 1) { detonateShell(s.tx, s.ty, s.style, isDark); shells.splice(i, 1); } }
+for (let i = flashes.length - 1; i >= 0; i -= 1) { flashes[i].life += dt; if (flashes[i].life >= flashes[i].max) flashes.splice(i, 1); }
+for (let i = smokePuffs.length - 1; i >= 0; i -= 1) { const sm = smokePuffs[i]; sm.life += dt; if (sm.life >= sm.max) { smokePuffs.splice(i, 1); continue; } sm.x += sm.vx * dt; sm.y += sm.vy * dt; sm.r += sm.grow * dt; }
+for (let i = stars.length - 1; i >= 0; i -= 1) {
+const p = stars[i]; p.life += dt; if (p.life >= p.max) { stars.splice(i, 1); continue; }
+const damp = Math.exp(-p.drag * dt); p.vx *= damp; p.vy = p.vy * damp + p.gravity * dt; p.x += p.vx * dt; p.y += p.vy * dt;
+p.trail.push({ x: p.x, y: p.y }); if (p.trail.length > p.maxTrail) p.trail.shift();
+if (p.life / p.max < 0.78 && rand() < p.shedRate * dt * 24 && glitters.length < 380) glitters.push({ x: p.x + (rand() - 0.5) * 2.5, y: p.y + (rand() - 0.5) * 2.5, vx: p.vx * 0.12 + (rand() - 0.5) * 16, vy: p.vy * 0.12 + (rand() - 0.5) * 16 + 10, life: 0, max: 0.24 + rand() * 0.3, rgb: rand() < 0.62 ? (isDark ? GOLD_TAIL : [214, 148, 22]) : p.rgb, size: 0.65 + rand() * 0.5 }); }
+for (let i = glitters.length - 1; i >= 0; i -= 1) { const g = glitters[i]; g.life += dt; if (g.life >= g.max) { glitters.splice(i, 1); continue; } const damp = Math.exp(-3.4 * dt); g.vx *= damp; g.vy = g.vy * damp + 34 * dt; g.x += g.vx * dt; g.y += g.vy * dt; } }
+for (const sm of smokePuffs) { const u = sm.life / sm.max; const a = Math.sin(u * Math.PI) * (isDark ? 0.055 : 0.03); if (a <= 0.004) continue; const g = skyCtx.createRadialGradient(sm.x, sm.y, 0, sm.x, sm.y, sm.r); g.addColorStop(0, rgbStr(sm.color, a)); g.addColorStop(1, rgbStr(sm.color, 0)); skyCtx.fillStyle = g; skyCtx.beginPath(); skyCtx.arc(sm.x, sm.y, sm.r, 0, Math.PI * 2); skyCtx.fill(); }
+skyCtx.save(); if (isDark) skyCtx.globalCompositeOperation = "lighter";
+for (const f of flashes) { const u = f.life / f.max; const intensity = Math.pow(1 - u, 2.2); const r = f.radius * (0.3 + 0.78 * u); const g = skyCtx.createRadialGradient(f.x, f.y, 0, f.x, f.y, r); g.addColorStop(0, rgbStr(isDark ? WHITE_HOT : f.color, intensity * (isDark ? 0.62 : 0.32))); g.addColorStop(0.28, rgbStr(f.color, intensity * (isDark ? 0.24 : 0.14))); g.addColorStop(1, rgbStr(f.color, 0)); skyCtx.fillStyle = g; skyCtx.beginPath(); skyCtx.arc(f.x, f.y, r, 0, Math.PI * 2); skyCtx.fill(); }
+const { gold: goldSprite } = ensureBloomSprites(isDark);
+for (const s of shells) {
+if (s.trail.length > 1) { skyCtx.lineCap = "round"; for (let j = 1; j < s.trail.length; j += 1) { const frac = j / s.trail.length; skyCtx.strokeStyle = rgbStr(isDark ? GOLD_TAIL : [214, 148, 22], frac * 0.66); skyCtx.lineWidth = 0.6 + frac * 1.5; skyCtx.beginPath(); skyCtx.moveTo(s.trail[j - 1].x, s.trail[j - 1].y); skyCtx.lineTo(s.trail[j].x, s.trail[j].y); skyCtx.stroke(); } }
+if (goldSprite) { skyCtx.globalAlpha = 0.92; skyCtx.drawImage(goldSprite, s.x - 10, s.y - 10, 20, 20); } }
+for (const p of stars) {
+const u = p.life / p.max; const fade = u < 0.08 ? (u / 0.08) : Math.pow(1 - (u - 0.08) / 0.92, 1.45);
+const flicker = (p.strobe && u > 0.42) ? (0.38 + 0.62 * Math.pow(0.5 + 0.5 * Math.sin(timeSec * 34 + p.strobePhase), 2)) : 1;
+const alpha = clamp01(fade * flicker * p.depth); if (alpha <= 0.015) continue;
+const headRgb = u < 0.14 ? mixRgb(WHITE_HOT, p.rgb, u / 0.14) : u < 0.72 ? mixRgb(p.rgb, p.endRgb, (u - 0.14) / 0.58) : mixRgb(p.endRgb, WARM_EMBER, (u - 0.72) / 0.28);
+const tr = p.trail;
+if (tr.length > 1) { skyCtx.globalAlpha = 1; skyCtx.lineCap = "round"; const baseTail = isDark ? GOLD_TAIL : [214, 148, 22]; for (let j = 1; j < tr.length; j += 1) { const frac = j / (tr.length - 1); const tailRgb = mixRgb(baseTail, headRgb, Math.pow(frac, 0.85)); skyCtx.strokeStyle = rgbStr(tailRgb, alpha * Math.pow(frac, 1.65) * (isDark ? 0.8 : 0.74)); skyCtx.lineWidth = Math.max(0.4, p.size * (0.35 + frac * 1.1)); skyCtx.beginPath(); skyCtx.moveTo(tr[j - 1].x, tr[j - 1].y); skyCtx.lineTo(tr[j].x, tr[j].y); skyCtx.stroke(); } }
+const sp = spriteForHue(p.hue, isDark); if (sp) { const bloomDia = p.size * (9.5 + (1 - u) * 5.0); skyCtx.globalAlpha = alpha * (isDark ? 0.88 : 0.78); skyCtx.drawImage(sp, p.x - bloomDia * 0.5, p.y - bloomDia * 0.5, bloomDia, bloomDia); } }
+skyCtx.globalAlpha = 1;
+for (const g of glitters) { const u = g.life / g.max; const a = Math.pow(1 - u, 1.7) * (0.5 + 0.5 * Math.sin(timeSec * 42 + g.x)); if (a <= 0.03) continue; skyCtx.fillStyle = rgbStr(g.rgb, a * (isDark ? 0.88 : 0.75)); skyCtx.beginPath(); skyCtx.arc(g.x, g.y, g.size, 0, Math.PI * 2); skyCtx.fill(); }
+skyCtx.restore(); } }
 const st = barStage.get(timeSec);
 if (st) {
 st.ctx.clearRect(0, 0, st.cw, st.ch); drawNewYearBarDiorama(st.ctx, st.barX, st.barW, st.barY, timeSec, isDark);
