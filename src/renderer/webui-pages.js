@@ -20,7 +20,7 @@ const THEME_SWATCHES = [ { id: 'grayscale', label: 'Grayscale', hue: null, bg: '
 const ATMOSPHERE_THEMES = [ { id: 'off',            group: 'everyday', label: 'Off',            swatch: null,      desc: 'Standard Helium chrome with no atmosphere overlays.' },
 { id: 'desk',           group: 'everyday', label: 'Warm Desk',      swatch: '#e8a85a', desc: 'Walnut-tinted chrome with a study lamp, steaming mug, succulent, and live analog desk clock in the sidebar.' },
 { id: 'terminal',       group: 'everyday', label: 'Terminal',       swatch: '#4ade80', desc: 'Theme-coherent T3 dev bar topper: frosted mini shell window, tactile ↵ keycap, and live activity sparkline pill.' },
-{ id: 'new-year',       group: 'seasonal', label: "New Year's",     swatch: '#e6b84c', desc: 'Midnight champagne starlight along the top edge with distant fireworks in the sidebar.' },
+{ id: 'new-year',       group: 'seasonal', label: "New Year's",     swatch: '#e6b84c', desc: 'Midnight champagne starlight along the top edge with rising bubbles and gentle confetti.' },
 { id: 'lunar-new-year', group: 'seasonal', label: 'Lunar New Year', swatch: '#d42b2b', desc: 'Crimson silk & gold trim with a glowing lantern and diamond 福 seal in the sidebar.' },
 { id: 'easter',         group: 'seasonal', label: 'Easter',         swatch: '#d98be6', desc: 'Airy spring pastel chrome with gentle drifting petals and a roaming butterfly.' },
 { id: 'mid-autumn',     group: 'seasonal', label: 'Mid-Autumn',     swatch: '#f0be54', desc: 'Indigo moonlight chrome with a glowing full moon, drifting clouds, and rising sky lanterns.' },

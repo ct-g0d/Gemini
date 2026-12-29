@@ -255,6 +255,8 @@ function runLiveThemeAndSnowChecks() {
   const bundleSrc = read('src/renderer/t3plus/bundle.js');
   assert.match(bundleSrc, /const\s+SNOW_H\s*=\s*92\b/, 'ambient snowflakes must stay capped at SNOW_H = 92');
   assert.match(bundleSrc, /maxCap:\s*10\.0\b/, 'bottom snowbank must stay capped at 10.0px');
+  assert.doesNotMatch(bundleSrc, /\b(?:spawnSkyShell|explodeFirework|sendRockets)\b/, 'New Year fireworks must stay removed');
+  assert.match(bundleSrc, /t3plus-ny-fizz/, 'New Year bottom champagne bubbles remain intact');
 }
 
 runStaticAndUnitChecks();
