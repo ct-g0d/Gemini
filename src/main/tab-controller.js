@@ -26,8 +26,91 @@ function zoomActionForInput(input = {}) {
   return null;
 }
 
-function keyboardShortcut(input = {}) {
+const SHORTCUT_ID_TO_CMD = Object.freeze({
+  new_tab: 'new-tab', close_tab: 'close-tab', reopen_tab: 'restore-tab',
+  new_window: 'new-window', new_incognito: 'new-private-window', focus_address: 'focus-address',
+  copy_url: 'copy-url', find: 'find', bookmarks_bar: 'bookmark-bar',
+  toggle_vertical: 'save-or-sidebar', cycle_layout: 'flip-sidebar', toggle_zen: 'toggle-zen',
+  history: 'history', downloads: 'downloads', bookmark_manager: 'bookmarks',
+});
+const DEFAULT_PRIMARY_BINDING_BY_ID = Object.freeze({
+  new_tab: 'Ctrl+T', close_tab: 'Ctrl+W', reopen_tab: 'Ctrl+Shift+T',
+  new_window: 'Ctrl+N', new_incognito: 'Ctrl+Shift+N', focus_address: 'Ctrl+L',
+  copy_url: 'Ctrl+Shift+C', find: 'Ctrl+F', bookmarks_bar: 'Ctrl+Shift+B',
+  toggle_vertical: 'Ctrl+S', cycle_layout: 'Alt+Shift+L', toggle_zen: 'Alt+Shift+Z',
+  history: 'Ctrl+H', downloads: 'Ctrl+J', bookmark_manager: 'Ctrl+Shift+O',
+});
+const REPEAT_BLOCKED_CMDS = new Set(['fullscreen', 'devtools', 'save-or-sidebar', 'toggle-zen', 'zen-pin-top', 'flip-sidebar', 'bookmark-bar']);
+
+function parseShortcutCombo(combo = '') {
+  const raw = String(combo || '').trim();
+  if (!raw) return null;
+  let trailingPlus = false;
+  let work = raw;
+  if (work.endsWith('++')) { trailingPlus = true; work = work.slice(0, -1); }
+  const parts = work.split('+').map((p) => p.trim()).filter(Boolean);
+  if (trailingPlus) parts.push('+');
+  if (!parts.length) return null;
+  let mod = false, shift = false, alt = false, key = '';
+  for (const part of parts) {
+    const low = part.toLowerCase();
+    if (low === 'ctrl' || low === 'control' || low === 'cmd' || low === 'command' || low === 'meta' || low === 'cmdorctrl') mod = true;
+    else if (low === 'shift') shift = true;
+    else if (low === 'alt' || low === 'option') alt = true;
+    else if (low === 'plus') key = '+';
+    else if (low === 'space' || low === 'spacebar') key = ' ';
+    else key = part.length === 1 ? low : part;
+  }
+  if (!key) return null;
+  return { mod, shift, alt, key };
+}
+
+function shortcutMatchesInput(parsed, input = {}) {
+  if (!parsed) return false;
+  const mod = primaryModifierPressed(input), shift = Boolean(input.shift), alt = Boolean(input.alt);
+  const k = inputKey(input);
+  const normInputKey = k === 'Spacebar' ? ' ' : k;
+  const keyMatch = parsed.key === ' '
+    ? (normInputKey === ' ' || String(input.code || '') === 'Space')
+    : (parsed.key.length === 1 ? normInputKey === parsed.key : normInputKey.toLowerCase() === parsed.key.toLowerCase());
+  return parsed.mod === mod && parsed.shift === shift && parsed.alt === alt && keyMatch;
+}
+
+function matchCustomShortcut(input = {}, customShortcuts = null) {
+  if (!Array.isArray(customShortcuts) || !customShortcuts.length) return null;
+  const repeat = Boolean(input.isAutoRepeat);
+  for (const item of customShortcuts) {
+    const cmd = SHORTCUT_ID_TO_CMD[item?.id];
+    if (!cmd) continue;
+    const bindings = Array.isArray(item.bindings) ? item.bindings : (item.keys ? [item.keys] : []);
+    for (const raw of bindings) {
+      if (shortcutMatchesInput(parseShortcutCombo(raw), input)) {
+        return (repeat && REPEAT_BLOCKED_CMDS.has(cmd)) ? null : cmd;
+      }
+    }
+  }
+  return null;
+}
+
+function keyboardShortcut(input = {}, customShortcuts = null) {
   if (!input || input.type !== 'keyDown') return null;
+  const custom = matchCustomShortcut(input, customShortcuts);
+  if (custom) return custom;
+  const fallback = _defaultKeyboardShortcut(input);
+  if (!fallback || !Array.isArray(customShortcuts) || !customShortcuts.length) return fallback;
+  // Suppress ONLY the primary default binding when the user explicitly remapped/cleared that command
+  // (preserves alternate OS bindings like F6, Alt+D, Ctrl+F4 when defaults are untouched or remapped).
+  for (const item of customShortcuts) {
+    if (SHORTCUT_ID_TO_CMD[item?.id] !== fallback) continue;
+    const defCombo = DEFAULT_PRIMARY_BINDING_BY_ID[item.id];
+    const bindings = Array.isArray(item.bindings) ? item.bindings : (item.keys ? [item.keys] : []);
+    const stillHasDefault = defCombo && bindings.some((b) => String(b || '').trim().toLowerCase() === defCombo.toLowerCase());
+    if (!stillHasDefault && defCombo && shortcutMatchesInput(parseShortcutCombo(defCombo), input)) return null;
+  }
+  return fallback;
+}
+
+function _defaultKeyboardShortcut(input = {}) {
   const mod = primaryModifierPressed(input), shift = Boolean(input.shift), alt = Boolean(input.alt), repeat = Boolean(input.isAutoRepeat);
   const k = inputKey(input), c = String(input.code || '');
   if (k === 'F3' || c === 'F3') return (!mod && !alt) ? (shift ? 'find-prev' : 'find-next') : null;
@@ -64,10 +147,10 @@ function keyboardShortcut(input = {}) {
   return null;
 }
 
-function buildErrorPageHtml({ title = '无法访问此网站', url = '', code = '', description = '', crashed = false } = {}) {
-  const h = crashed ? '页面崩溃' : (title || '无法访问此网站');
-  const d = description || (crashed ? '标签页渲染进程已停止响应。' : '请检查网络连接或代理设置后重试。');
-  return `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${escapeHtml(h)}</title><style>body{margin:0;min-height:100vh;display:grid;place-items:center;font:14px/1.5 "Segoe UI",system-ui,sans-serif;background:#f7f8fa;color:#181a1d}@media(prefers-color-scheme:dark){body{background:#1a1c20;color:#efeff0}.card{background:#23262c;border-color:rgba(255,255,255,.1)}.meta{color:#8e929b}}.card{max-width:460px;padding:28px 30px;border-radius:12px;background:#fff;border:1px solid rgba(15,23,42,.1)}h1{margin:0 0 8px;font-size:18px;font-weight:600}p{margin:0 0 12px;opacity:.85}.meta{font-size:12px;color:#71757d;word-break:break-all;margin-bottom:18px}button{padding:7px 16px;border-radius:8px;border:0;background:#3551d2;color:#fff;font:500 13px inherit;cursor:pointer}</style></head><body><div class="card"><h1>${escapeHtml(h)}</h1><p>${escapeHtml(d)}</p><div class="meta">${escapeHtml(url)}${code ? ` (${escapeHtml(code)})` : ''}</div><button onclick="location.href=${escapeHtml(JSON.stringify(String(url || '')))}">重新加载</button></div></body></html>`;
+function buildErrorPageHtml({ title = "This site can't be reached", url = '', code = '', description = '', crashed = false } = {}) {
+  const h = crashed ? 'Aw, Snap!' : (title || "This site can't be reached");
+  const d = description || (crashed ? 'The tab renderer process stopped responding.' : 'Check your network connection or proxy settings and try again.');
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${escapeHtml(h)}</title><style>body{margin:0;min-height:100vh;display:grid;place-items:center;font:14px/1.5 "Segoe UI",system-ui,sans-serif;background:#f7f8fa;color:#181a1d}@media(prefers-color-scheme:dark){body{background:#1a1c20;color:#efeff0}.card{background:#23262c;border-color:rgba(255,255,255,.1)}.meta{color:#8e929b}}.card{max-width:460px;padding:28px 30px;border-radius:12px;background:#fff;border:1px solid rgba(15,23,42,.1)}h1{margin:0 0 8px;font-size:18px;font-weight:600}p{margin:0 0 12px;opacity:.85}.meta{font-size:12px;color:#71757d;word-break:break-all;margin-bottom:18px}button{padding:7px 16px;border-radius:8px;border:0;background:#3551d2;color:#fff;font:500 13px inherit;cursor:pointer}</style></head><body><div class="card"><h1>${escapeHtml(h)}</h1><p>${escapeHtml(d)}</p><div class="meta">${escapeHtml(url)}${code ? ` (${escapeHtml(code)})` : ''}</div><button onclick="location.href=${escapeHtml(JSON.stringify(String(url || '')))}">Reload</button></div></body></html>`;
 }
 
 const isErrorDataUrl = (u) => typeof u === 'string' && u.startsWith('data:text/html;');
@@ -97,6 +180,9 @@ class TabController {
     Object.assign(this, {
       ownerId: opts.ownerId || 'window', container: opts.container || null, createView: opts.createView,
       sessionPartition: opts.sessionPartition || 'persist:main', privateMode: Boolean(opts.privateMode),
+      resolvePartition: typeof opts.resolvePartition === 'function' ? opts.resolvePartition : null,
+      defaultZoomFactor: clamp(Number(opts.defaultZoomFactor) || 1, 0.25, 5),
+      customShortcuts: Array.isArray(opts.customShortcuts) ? opts.customShortcuts : null,
       normalizeUrl: opts.normalizeUrl || ((u) => u), newTabUrl: typeof opts.newTabUrl === 'function' ? opts.newTabUrl : () => '',
       onState: opts.onState || (() => {}), onTabsChanged: opts.onTabsChanged || null, onEmitState: opts.onEmitState || null,
       onWindowShouldClose: opts.onWindowShouldClose || (() => {}),
@@ -160,7 +246,7 @@ class TabController {
     this._metaNotifyTimer.unref?.();
   }
 
-  setTabSettings({ closeWindowWithLastTab, restoreRecentlyClosedLimit, newTabNextToActive, sleepIdleMs } = {}) {
+  setTabSettings({ closeWindowWithLastTab, restoreRecentlyClosedLimit, newTabNextToActive, sleepIdleMs, defaultZoomFactor, customShortcuts } = {}) {
     if (typeof closeWindowWithLastTab === 'boolean') this.closeWindowWithLastTab = closeWindowWithLastTab;
     if (Number.isInteger(restoreRecentlyClosedLimit) && restoreRecentlyClosedLimit >= 0) {
       this.recentlyClosedLimit = restoreRecentlyClosedLimit;
@@ -168,6 +254,20 @@ class TabController {
     }
     if (typeof newTabNextToActive === 'boolean') this.newTabNextToActive = newTabNextToActive;
     if (Number.isFinite(sleepIdleMs) && sleepIdleMs >= 0) this.sleepIdleMs = sleepIdleMs;
+    if (Number.isFinite(defaultZoomFactor) && defaultZoomFactor >= 0.25 && defaultZoomFactor <= 5) {
+      const nextDefault = clamp(defaultZoomFactor, 0.25, 5);
+      if (Math.abs((this.defaultZoomFactor || 1) - nextDefault) > 0.001) {
+        this.defaultZoomFactor = nextDefault;
+        for (const tab of this.tabs.values()) {
+          if (!tab.zoomCustomized) {
+            tab.zoomFactor = nextDefault;
+            this.applyZoom(tab);
+          }
+        }
+        this.notify();
+      }
+    }
+    if (Array.isArray(customShortcuts)) this.customShortcuts = customShortcuts;
   }
 
   setLayout(layout) {
@@ -358,12 +458,26 @@ class TabController {
     tab.view = null;
   }
 
+  partitionForTab(tab) {
+    if (!this.privateMode && tab?.containerId && typeof this.resolvePartition === 'function') {
+      try {
+        const p = this.resolvePartition(tab.containerId);
+        if (typeof p === 'string' && p) return p;
+      } catch {}
+    }
+    return this.sessionPartition;
+  }
+
   ensureTabView(tab) {
     if (!tab || tab.destroyed) return null;
     if (tab.view && safeCall(tab.view.webContents, 'isDestroyed') !== true) return tab.view;
-    const view = this.acquireView();
+    const partition = this.partitionForTab(tab);
+    const view = partition === this.sessionPartition
+      ? this.acquireView()
+      : this.createView({ sessionPartition: partition, privateMode: this.privateMode, containerId: tab.containerId });
     if (!view) return null;
     tab.view = view;
+    tab.activePartition = partition;
     tab._lastCornerRadius = null;
     if (view.webContents) this.webContentsTabCache.set(view.webContents, tab);
     Object.assign(tab, { viewAttached: false, viewState: 'parked', lastViewBounds: null, lastVisibleBounds: null, backgroundThrottling: null });
@@ -374,6 +488,68 @@ class TabController {
     if (tab.muted) safeCall(view.webContents, 'setAudioMuted', true);
     this.applyZoom(tab);
     return view;
+  }
+
+  setTabContainer(tabId, containerId) {
+    const tab = this.tabs.get(tabId);
+    if (!tab || tab.destroyed) return false;
+    const nextContainerId = containerId || null;
+    tab.containerId = nextContainerId;
+    const nextPartition = this.partitionForTab(tab);
+    if (!tab.localPage && tab.view && tab.activePartition && tab.activePartition !== nextPartition) {
+      const targetUrl = tab.url;
+      const snap = this.navigationHistorySnapshot(tab);
+      const wasActive = this._activeTabId === tab.id;
+      this.teardownView(tab, 'parked');
+      if (targetUrl) {
+        this.ensureTabView(tab);
+        if (tab.view) {
+          const nh = navHistory(tab.view.webContents);
+          if (snap?.entries?.length && typeof nh?.restore === 'function') {
+            try { Promise.resolve(nh.restore({ entries: snap.entries, index: snap.index })).catch(() => loadUrlSafe(tab.view.webContents, targetUrl)); } catch {}
+          } else {
+            loadUrlSafe(tab.view.webContents, targetUrl);
+          }
+          const sp = this.getActiveSplit();
+          const isVisible = wasActive || Boolean(sp && (sp.left.id === tab.id || sp.right.id === tab.id));
+          if (isVisible && !this.viewsSuppressed && !this.overlayVisible) {
+            this.syncVisibleViews();
+            if (wasActive) this.onFocusRemote(tab);
+          }
+        }
+      }
+    }
+    this.notify();
+    this.onTabStateSaved(tab, null);
+    return true;
+  }
+
+  extractTabForDetach(id) {
+    const tab = this.tabs.get(id);
+    if (!tab || tab.destroyed || this.tabs.size <= 1) return null;
+    const snap = {
+      url: tab.url || '',
+      localUrl: tab.localUrl || '',
+      localPage: tab.localPage || null,
+      localSection: tab.localSection || null,
+      title: tab.title || 'New Tab',
+      favicon: tab.favicon || '',
+      pinned: Boolean(tab.pinned),
+      pinnedUrl: tab.pinned ? (tab.pinnedUrl || tab.localUrl || tab.url || '') : '',
+      muted: Boolean(tab.muted),
+      zoomFactor: tab.zoomFactor || this.defaultZoomFactor || 1,
+      containerId: tab.containerId || null,
+      navigationHistory: this.navigationHistorySnapshot(tab) || tab.sleepSnapshot || null,
+    };
+    const keys = [...this.tabs.keys()], idx = keys.indexOf(id);
+    tab.destroyed = true;
+    this.teardownView(tab, 'destroyed');
+    this.tabs.delete(id);
+    if (this.splitView && (this.splitView.leftTabId === id || this.splitView.rightTabId === id)) this.splitView = null;
+    if (this._activeTabId === id) this.activateTab(keys[idx + 1] || keys[idx - 1] || [...this.tabs.keys()][0]);
+    else { this.syncVisibleViews(); this.notify(); }
+    this.onTabStateSaved(null, null);
+    return snap;
   }
 
   attachTabEvents(tab) {
@@ -409,6 +585,12 @@ class TabController {
           try { this.onExternalProtocol?.(url, tab); } catch {}
         }
       }
+    });
+    bind('will-redirect', (e, url, isInPlace, isMainFrame) => {
+      if (tab.destroyed) return;
+      const mainFrame = typeof e?.isMainFrame === 'boolean' ? e.isMainFrame : isMainFrame !== false;
+      const sameDoc = typeof e?.isSameDocument === 'boolean' ? e.isSameDocument : Boolean(isInPlace);
+      if (mainFrame && !sameDoc && url && !isErrorDataUrl(url)) tab.pendingNavUrl = url;
     });
     bind('did-start-navigation', (e, url, isInPlace, isMainFrame) => {
       if (tab.destroyed) return;
@@ -580,7 +762,7 @@ class TabController {
     bind('found-in-page', (_e, r) => { if (this.findState.tabId === tab.id && r) { this.findState.activeMatchOrdinal = r.activeMatchOrdinal || 0; this.findState.matches = r.matches || 0; this.notify(); } });
     bind('context-menu', (_e, params) => this.onContextMenu({ tab, params, webContents: wc }));
     bind('before-input-event', (event, input) => {
-      const cmd = keyboardShortcut(input);
+      const cmd = keyboardShortcut(input, this.customShortcuts);
       if (!cmd) return;
       if (cmd === 'find') { event.preventDefault?.(); this.onFindShortcut(); return; }
       if (cmd.startsWith('zoom-')) { event.preventDefault?.(); this.zoomActive(cmd.slice(5)); return; }
@@ -789,7 +971,9 @@ class TabController {
       _mainFrameLoading: !localPage && !lazy && Boolean(url),
       loading: !localPage && !lazy && Boolean(url), loadProgress: !localPage && !lazy && Boolean(url) ? 0.12 : 0, crashed: false, failed: false,
       unresponsive: false, unresponsiveSince: null, loadError: null, canGoBack: false, canGoForward: false,
-      zoomFactor: Number(options.zoomFactor) || 1, groupId: options.pinned ? null : (options.groupId || null), containerId: options.containerId || null,
+      zoomFactor: Number(options.zoomFactor) || this.defaultZoomFactor || 1, zoomCustomized: Boolean(options.zoomFactor && Math.abs(Number(options.zoomFactor) - (this.defaultZoomFactor || 1)) > 0.001),
+      groupId: options.pinned ? null : (options.groupId || null), containerId: options.containerId || null,
+      activePartition: null,
       localPage, localSection, localUrl: route?.url || '', view: null, viewAttached: false,
       viewState: lazy ? 'deferred' : 'parked', lastViewBounds: null, backgroundThrottling: null,
       lastActiveAt: nowIso(this.now), destroyed: false, sleepInFlight: false, sleepBlocked: false, sleepSnapshot: null, eventBindings: null,
@@ -810,8 +994,15 @@ class TabController {
       if (tab.view) {
         if (activate && !this.viewsSuppressed) this.setBackgroundThrottling(tab, false);
         else if (this.viewsSuppressed) this.setBackgroundThrottling(tab, true);
-        const loadOpts = (typeof options.httpReferrer === 'string' && options.httpReferrer) ? { httpReferrer: options.httpReferrer } : undefined;
-        loadUrlSafe(tab.view.webContents, url, loadOpts);
+        const nh = navHistory(tab.view.webContents);
+        const histEntries = options.navigationHistory?.entries;
+        if (Array.isArray(histEntries) && histEntries.length && typeof nh?.restore === 'function') {
+          const histIdx = Number.isInteger(options.navigationHistory?.index) ? options.navigationHistory.index : histEntries.length - 1;
+          try { Promise.resolve(nh.restore({ entries: histEntries, index: histIdx })).catch(() => loadUrlSafe(tab.view.webContents, url)); } catch {}
+        } else {
+          const loadOpts = (typeof options.httpReferrer === 'string' && options.httpReferrer) ? { httpReferrer: options.httpReferrer } : undefined;
+          loadUrlSafe(tab.view.webContents, url, loadOpts);
+        }
       }
     }
     if (activate || (!this._activeTabId && !lazy)) this.activateTab(id);
@@ -823,7 +1014,7 @@ class TabController {
   duplicateTab(id, activate = true) {
     const src = this.tabs.get(id);
     if (!src) return null;
-    return this.createTab(src.localUrl || src.url, activate, { title: src.title, favicon: src.favicon, groupId: src.groupId, index: [...this.tabs.keys()].indexOf(id) + 1 });
+    return this.createTab(src.localUrl || src.url, activate, { title: src.title, favicon: src.favicon, groupId: src.groupId, containerId: src.containerId, index: [...this.tabs.keys()].indexOf(id) + 1 });
   }
 
   activateTab(id) {
@@ -1058,12 +1249,15 @@ class TabController {
   applyZoom(tab) { if (tab?.view?.webContents) safeCall(tab.view.webContents, 'setZoomFactor', tab.zoomFactor || 1); }
   zoomActive(action = 'reset') {
     const tab = this.getActive(); if (!tab) return 1;
-    const cur = tab.zoomFactor || 1;
-    let next = 1;
+    const baseDefault = this.defaultZoomFactor || 1;
+    const cur = tab.zoomFactor || baseDefault;
+    let next = baseDefault;
     if (action === 'in') next = ZOOM_FACTORS.find((f) => f > cur + 0.001) || ZOOM_FACTORS.at(-1);
     else if (action === 'out') next = [...ZOOM_FACTORS].reverse().find((f) => f < cur - 0.001) || ZOOM_FACTORS[0];
     else if (typeof action === 'number' && Number.isFinite(action)) next = clamp(action, 0.25, 5);
-    tab.zoomFactor = next; this.applyZoom(tab); this.notify(); return next;
+    tab.zoomFactor = next;
+    tab.zoomCustomized = action !== 'reset' && Math.abs(next - baseDefault) > 0.001;
+    this.applyZoom(tab); this.notify(); return next;
   }
   findInPage(text, { forward = true, findNext = false } = {}) {
     const tab = this.getActive(), wc = tab?.view?.webContents;
@@ -1185,5 +1379,5 @@ class TabController {
 module.exports = {
   CONTENT_CORNER_RADIUS, GROUP_COLORS, MAX_GROUP_TITLE_LENGTH, TabController,
   WATCHDOG_HANG_TIMEOUT_MS, ZOOM_FACTORS, buildErrorPageHtml,
-  inputKey, keyboardShortcut, primaryModifierPressed, zoomActionForInput,
+  inputKey, keyboardShortcut, parseShortcutCombo, primaryModifierPressed, zoomActionForInput,
 };

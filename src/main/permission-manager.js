@@ -1,6 +1,8 @@
 const crypto = require('node:crypto');
 
-const PERMISSION_ALLOWLIST = new Set(['media', 'geolocation', 'notifications', 'clipboard-read', 'clipboard-sanitized-write', 'display-capture', 'fullscreen', 'pointerLock', 'keyboardLock', 'mediaKeySystem', 'speaker-selection']);
+const DEVICE_CAPABILITIES = new Set(['usb', 'hid', 'serial']);
+const MAX_DEVICE_CHOICES = 8;
+const PERMISSION_ALLOWLIST = new Set(['media', 'geolocation', 'notifications', 'clipboard-read', 'clipboard-sanitized-write', 'display-capture', 'fullscreen', 'pointerLock', 'keyboardLock', 'mediaKeySystem', 'speaker-selection', ...DEVICE_CAPABILITIES]);
 const ALWAYS_ALLOWED = new Set(['microphone', 'camera', 'geolocation', 'notifications', 'mediaKeySystem', 'speaker-selection']);
 const BLOCK_PERSISTED = new Set([...ALWAYS_ALLOWED]);
 const DELEGABLE_SUBFRAMES = new Set(['media', 'fullscreen', 'mediaKeySystem', 'speaker-selection']);
@@ -9,10 +11,12 @@ const KNOWN_CAPABILITIES = new Set([...PERMISSION_ALLOWLIST, ...ALWAYS_ALLOWED])
 const DECISIONS = new Set(['allow-once', 'allow-always', 'block']);
 const VALID_SETTINGS = new Set(['ask', ...DECISIONS]);
 const ACTIVE_GATED = new Set(['display-capture', 'pointerLock', 'keyboardLock']);
-const FAST_ACTIVE_SUBFRAMES = new Set(['storage-access', 'top-level-storage-access', 'persistent-storage', 'fullscreen']);
+const STORAGE_ACCESS_PERMISSIONS = new Set(['storage-access', 'top-level-storage-access']);
+const FAST_ACTIVE_SUBFRAMES = new Set([...STORAGE_ACCESS_PERMISSIONS, 'persistent-storage', 'fullscreen']);
 const NAV_EVENTS = ['did-start-navigation', 'did-navigate', 'did-navigate-in-page'];
 const SETTING_BY_CAPABILITY = Object.freeze({ geolocation: 'location', 'display-capture': 'displayCapture', 'clipboard-read': 'clipboardRead', 'clipboard-sanitized-write': 'clipboardRead', 'speaker-selection': 'speakerSelection' });
-const MEDIA_LABELS = { microphone: 'Microphone', camera: 'Camera', geolocation: 'Location', notifications: 'Notifications', mediaKeySystem: 'Protected content', 'speaker-selection': 'Speaker selection' };
+const MEDIA_LABELS = { microphone: 'Microphone', camera: 'Camera', geolocation: 'Location', notifications: 'Notifications', mediaKeySystem: 'Protected content', 'speaker-selection': 'Speaker selection', usb: 'USB device', hid: 'HID device', serial: 'Serial port' };
+const DEVICE_TITLES = Object.freeze({ usb: 'Select a USB device', hid: 'Select an HID device', serial: 'Select a serial port' });
 const MEDIA_ALIASES = { __proto__: null, audio: 'audio', microphone: 'audio', mic: 'audio', video: 'video', camera: 'video' };
 
 function normalizeOrigin(value) {
@@ -63,22 +67,165 @@ function displaySourcePayload(source) {
   return { id: displaySourceId(source), name: (typeof source?.name === 'string' ? source.name.trim().slice(0, 256) : '') || 'Screen or window', thumbnail: typeof thumbnail === 'string' && thumbnail.length <= 48000 ? thumbnail : '' };
 }
 
+function deviceEntryId(deviceType, device) {
+  if (!device || typeof device !== 'object') return '';
+  const raw = deviceType === 'serial' ? (device.portId ?? device.deviceId) : (device.deviceId ?? device.id);
+  if (typeof raw === 'string' && raw) return raw.slice(0, 256);
+  if (typeof raw === 'number' && Number.isFinite(raw)) return String(raw);
+  return '';
+}
+
+function deviceGrantKeys(origin, deviceType, device) {
+  const keys = [];
+  const id = deviceEntryId(deviceType, device);
+  if (id) keys.push(`${origin}|${deviceType}|id:${id}`);
+  if (device && Number.isInteger(device.vendorId) && Number.isInteger(device.productId) && typeof device.serialNumber === 'string' && device.serialNumber) {
+    keys.push(`${origin}|${deviceType}|vp:${device.vendorId}:${device.productId}:${device.serialNumber.slice(0, 128)}`);
+  }
+  return keys;
+}
+
+function devicePayload(deviceType, device) {
+  const id = deviceEntryId(deviceType, device);
+  if (!id) return null;
+  let name = '';
+  if (deviceType === 'serial') {
+    name = device.displayName || device.portName || device.usbDriverName || id;
+  } else if (deviceType === 'usb') {
+    const vidPid = Number.isInteger(device.vendorId) && Number.isInteger(device.productId) ? `${device.vendorId.toString(16)}:${device.productId.toString(16)}` : '';
+    name = device.productName || [device.manufacturerName, vidPid].filter(Boolean).join(' ') || id;
+  } else {
+    name = device.name || (Number.isInteger(device.vendorId) && Number.isInteger(device.productId) ? `HID ${device.vendorId.toString(16)}:${device.productId.toString(16)}` : id);
+  }
+  return { id, deviceId: id, name: String(name).trim().slice(0, 128) || 'Device', deviceType };
+}
+
+function resolveFrameWebContents(details = {}) {
+  if (details.webContents) return details.webContents;
+  if (details.frame?.webContents) return details.frame.webContents;
+  if (details.frame) {
+    try { return require('electron').webContents?.fromFrame?.(details.frame) || null; } catch { return null; }
+  }
+  return null;
+}
+
 class PermissionManager {
-  constructor({ privateMode = false, store = null, ownerResolver = () => null, prompt = null, promptTimeoutMs = 30000, setTimeoutFn = setTimeout, clearTimeoutFn = clearTimeout, now = () => Date.now(), idFactory = () => crypto.randomUUID(), onState = () => {}, desktopCapturer = null, sourcePicker = null } = {}) {
+  constructor({ privateMode = false, store = null, ownerResolver = () => null, prompt = null, promptTimeoutMs = 30000, setTimeoutFn = setTimeout, clearTimeoutFn = clearTimeout, now = () => Date.now(), idFactory = () => crypto.randomUUID(), onState = () => {}, desktopCapturer = null, sourcePicker = null, headless = undefined } = {}) {
     Object.assign(this, {
       privateMode, store, ownerResolver, setTimeout: setTimeoutFn, clearTimeout: clearTimeoutFn, now, idFactory, desktopCapturer, sourcePicker,
+      headless: headless === undefined ? process.env.GEMINI_HEADLESS === '1' : Boolean(headless),
       prompt: prompt || ((request) => this.defaultPrompt(request)),
       promptTimeoutMs: Math.max(1, Number.isFinite(Number(promptTimeoutMs)) ? Number(promptTimeoutMs) : 30000),
       onState: typeof onState === 'function' ? onState : () => {},
-      decisions: new Map(), defaults: new Map(), pending: new Map(), pendingDisplay: new Map(), installedOn: null, lastResolution: null, revision: 0,
+      decisions: new Map(), defaults: new Map(), grantedDevices: new Set(), pending: new Map(), pendingDisplay: new Map(), pendingDevice: new Map(), attachedSessions: new WeakSet(), installedSessions: new WeakSet(), lastResolution: null, revision: 0,
     });
   }
 
   notify() { this.revision += 1; try { this.onState(this.listDecisions()); } catch {} }
 
+  grantDevicePermission(originValue, deviceType, device) {
+    const origin = normalizeOrigin(originValue);
+    const type = typeof deviceType === 'string' ? deviceType.toLowerCase() : '';
+    if (!origin || !DEVICE_CAPABILITIES.has(type)) return false;
+    const keys = deviceGrantKeys(origin, type, device);
+    if (!keys.length) return false;
+    for (const key of keys) this.grantedDevices.add(key);
+    this.notify();
+    return true;
+  }
+
+  hasGrantedDevicePermission(details = {}) {
+    const type = typeof details.deviceType === 'string' ? details.deviceType.toLowerCase() : '';
+    const origin = normalizeOrigin(details.origin || details.requestingOrigin || '');
+    if (!origin || !DEVICE_CAPABILITIES.has(type)) return false;
+    if (this.getDecision(origin, type) === 'block' || this.getDefault(type) === 'block') return false;
+    return deviceGrantKeys(origin, type, details.device).some((key) => this.grantedDevices.has(key));
+  }
+
+  handleDeviceSelect(deviceType, { event, deviceList, webContents, origin, callback } = {}) {
+    event?.preventDefault?.();
+    if (typeof callback !== 'function') return false;
+    const cancel = () => { try { callback(''); } catch {} return false; };
+    if (this.headless || !DEVICE_CAPABILITIES.has(deviceType)) return cancel();
+    const owner = this.ownerFor(webContents);
+    if (!owner || owner.browserWindow?.isDestroyed?.() || !this.activeOwned({ webContents })) return cancel();
+    const overlay = this.overlayFor(owner);
+    const normalizedOrigin = normalizeOrigin(origin || webContents?.getURL?.() || '');
+    if (!overlay || !normalizedOrigin) return cancel();
+    if (this.getDecision(normalizedOrigin, deviceType) === 'block' || this.getDefault(deviceType) === 'block') return cancel();
+    const devicesById = new Map();
+    const payloadDevices = [];
+    for (const device of Array.isArray(deviceList) ? deviceList : []) {
+      const payload = devicePayload(deviceType, device);
+      if (!payload || devicesById.has(payload.deviceId)) continue;
+      devicesById.set(payload.deviceId, device);
+      payloadDevices.push(payload);
+      if (payloadDevices.length >= MAX_DEVICE_CHOICES) break;
+    }
+    if (!payloadDevices.length) return cancel();
+    const requestId = String(this.idFactory());
+    const entry = this.trackPending(this.pendingDevice, requestId, {
+      owner,
+      webContents,
+      expectedOrigin: normalizedOrigin,
+      timeoutValue: '',
+      extra: { origin: normalizedOrigin, deviceType, devicesById, callback },
+      onSettle: (selectedId) => {
+        const chosen = selectedId ? devicesById.get(selectedId) : null;
+        if (chosen && !owner.closed && !owner.browserWindow?.isDestroyed?.() && !this.isStale({ owner, webContents }, normalizedOrigin)) {
+          this.grantDevicePermission(normalizedOrigin, deviceType, chosen);
+          try { callback(selectedId); } catch {}
+        } else {
+          try { callback(''); } catch {}
+        }
+      },
+    });
+    const options = [
+      ...payloadDevices.map((d) => ({ label: d.name, action: 'device-select', payload: { id: requestId, deviceId: d.deviceId } })),
+      { label: 'Cancel', action: 'device-cancel', payload: { id: requestId } },
+    ];
+    let shown = false;
+    try {
+      shown = Boolean(overlay.show({
+        surfaceType: 'sheet',
+        payload: {
+          label: 'Device access',
+          title: DEVICE_TITLES[deviceType] || 'Select a device',
+          message: `${normalizedOrigin} wants to connect to a device.`,
+          requestId,
+          deviceType,
+          devices: payloadDevices,
+          options,
+        },
+      }));
+    } catch { shown = false; }
+    if (!shown) { entry.settle('', 'overlay-unavailable'); return false; }
+    return true;
+  }
+
+  attachToSession(ses) {
+    if (!ses || typeof ses.on !== 'function' || this.attachedSessions.has(ses)) return false;
+    this.attachedSessions.add(ses);
+    ses.on('select-usb-device', (event, details, callback) => {
+      const webContents = resolveFrameWebContents(details);
+      const origin = details?.origin || details?.frame?.origin || details?.frame?.url || webContents?.getURL?.() || '';
+      this.handleDeviceSelect('usb', { event, deviceList: details?.deviceList, webContents, origin, callback });
+    });
+    ses.on('select-hid-device', (event, details, callback) => {
+      const webContents = resolveFrameWebContents(details);
+      const origin = details?.origin || details?.frame?.origin || details?.frame?.url || webContents?.getURL?.() || '';
+      this.handleDeviceSelect('hid', { event, deviceList: details?.deviceList, webContents, origin, callback });
+    });
+    ses.on('select-serial-port', (event, portList, webContents, callback) => {
+      const origin = webContents?.getURL?.() || '';
+      this.handleDeviceSelect('serial', { event, deviceList: portList, webContents, origin, callback });
+    });
+    return true;
+  }
+
   install(targetSession) {
-    if (!targetSession || this.installedOn === targetSession) return;
-    this.installedOn = targetSession;
+    if (!targetSession || this.installedSessions.has(targetSession)) return;
+    this.installedSessions.add(targetSession);
     targetSession.setPermissionCheckHandler?.((webContents, permission, requestingOrigin, details) => this.check({ webContents, permission, requestingOrigin, details }));
     targetSession.setPermissionRequestHandler?.((webContents, permission, cb, details) => {
       Promise.resolve(this.request({ webContents, permission, requestingOrigin: pickOrigin(null, details), embeddingOrigin: details?.embeddingOrigin, details })).then((ok) => cb(Boolean(ok)), () => cb(false));
@@ -89,8 +236,9 @@ class PermissionManager {
         return cb(req?.audioRequested ? { video: s, audio: 'loopback' } : { video: s });
       }, () => cb());
     });
-    targetSession.setDevicePermissionHandler?.(() => false);
+    targetSession.setDevicePermissionHandler?.((details) => this.hasGrantedDevicePermission(details));
     targetSession.setUSBProtectedClassesHandler?.(() => []);
+    this.attachToSession(targetSession);
   }
 
   resolveRequest({ permission, requestingOrigin, embeddingOrigin, details = {} } = {}) {
@@ -146,6 +294,11 @@ class PermissionManager {
       if (!this.activeOwned({ webContents, details, allowSubframes: true })) return false;
       const origin = permission === 'clipboard-read' ? normalizeOrigin(pickOrigin(requestingOrigin, details)) : null;
       return !(origin && this.getDecision(origin, 'clipboardRead') === 'block');
+    }
+    if (STORAGE_ACCESS_PERMISSIONS.has(permission)) {
+      if (this.activeOwned({ webContents, details, allowSubframes: true })) return true;
+      const owner = webContents ? this.ownerResolver(webContents) : null;
+      return Boolean(owner && !owner.closed && !owner.tabs?.ownsWebContents?.(webContents));
     }
     return FAST_ACTIVE_SUBFRAMES.has(permission) ? this.activeOwned({ webContents, details, allowSubframes: true }) : null;
   }
@@ -259,6 +412,7 @@ class PermissionManager {
     const origin = normalizeOrigin(originValue);
     if (!origin) return false;
     for (const key of this.decisions.keys()) if (key.startsWith(`${origin}|`)) this.decisions.delete(key);
+    for (const key of this.grantedDevices) if (key.startsWith(`${origin}|`)) this.grantedDevices.delete(key);
     if (!this.privateMode) this.store?.resetPermissions?.(origin);
     this.notify();
     return true;
@@ -277,9 +431,10 @@ class PermissionManager {
     let cleared = false;
     for (const p of [...this.pending.values()]) if (predicate(p)) cleared = p.resolve('block', pendingReason) || cleared;
     for (const p of [...this.pendingDisplay.values()]) if (predicate(p)) cleared = p.settle(null) || cleared;
+    for (const p of [...this.pendingDevice.values()]) if (predicate(p)) cleared = p.settle('', pendingReason) || cleared;
     return cleared;
   }
-  clearSession() { this.clearMatching(() => true, 'cancelled'); this.decisions.clear(); this.defaults.clear(); this.notify(); return true; }
+  clearSession() { this.clearMatching(() => true, 'cancelled'); this.decisions.clear(); this.defaults.clear(); this.grantedDevices.clear(); this.notify(); return true; }
   clearOwner(ownerId) { return this.clearMatching((p) => p.ownerId === ownerId, 'owner-closed'); }
   clearWebContents(webContents) { return this.clearMatching((p) => p.webContents === webContents, 'webcontents-destroyed'); }
   getPendingState() { return [...this.pending.values()].map((p) => ({ id: p.id, ownerId: p.ownerId, origin: p.requestingOrigin, capability: p.capability, capabilities: [...p.capabilities], deadlineAt: p.deadlineAt })); }
@@ -300,6 +455,17 @@ class PermissionManager {
   respondDisplayCapture(id, sourceId, ownerId = null) {
     const p = typeof sourceId === 'string' ? this.getOwnedPending(this.pendingDisplay, id, ownerId) : null;
     return p ? (this.isStale(p, p.origin) ? (this.settleDisplay(id, null), false) : this.settleDisplay(id, sourceId)) : false;
+  }
+  cancelDeviceChoice(id, ownerId = null) {
+    const p = this.getOwnedPending(this.pendingDevice, id, ownerId);
+    return p ? p.settle('', 'cancelled') : false;
+  }
+  respondDeviceChoice(id, deviceId, ownerId = null) {
+    const p = typeof deviceId === 'string' && deviceId ? this.getOwnedPending(this.pendingDevice, id, ownerId) : null;
+    if (!p) return false;
+    if (this.isStale(p, p.origin)) { p.settle('', 'stale-origin'); return false; }
+    if (!p.devicesById.has(deviceId)) return false;
+    return p.settle(deviceId, 'responded');
   }
 
   async enumerateDisplaySources() {
@@ -343,4 +509,4 @@ class PermissionManager {
   }
 }
 
-module.exports = { NEVER_PERSISTED, PERMISSION_ALLOWLIST, PermissionManager, normalizeOrigin };
+module.exports = { DEVICE_CAPABILITIES, NEVER_PERSISTED, PERMISSION_ALLOWLIST, PermissionManager, normalizeOrigin };

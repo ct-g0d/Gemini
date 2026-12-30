@@ -99,7 +99,46 @@
         }).join('');
         ovRoot.innerHTML = `<div class="h-modal-backdrop" style="display:flex;"><div class="h-modal" role="dialog" aria-modal="true" style="max-width:560px;width:92%;"><div class="h-modal-head"><div class="h-modal-title">${esc(payload.title || payload.label || 'Choose what to share')}</div></div><div class="h-modal-body"><p style="margin:0 0 12px;color:var(--h-text-secondary);line-height:1.5;">${esc(payload.message || '')}</p><div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(148px,1fr));gap:8px;max-height:320px;overflow:auto;">${cardsHtml}</div></div><div class="h-modal-foot">${footOpts.map((o) => `<button type="button" class="h-btn" data-sheet-idx="${opts.indexOf(o)}">${esc(o.label)}</button>`).join('')}</div></div></div>`;
       } else {
-        ovRoot.innerHTML = `<div class="h-modal-backdrop" style="display:flex;"><div class="h-modal" role="dialog" aria-modal="true" style="max-width:440px;"><div class="h-modal-head"><div class="h-modal-title">${esc(payload.title || payload.label || 'Notice')}</div></div><div class="h-modal-body"><p style="margin:0;color:var(--h-text-secondary);line-height:1.5;">${esc(payload.message || '')}</p></div><div class="h-modal-foot" style="flex-wrap:wrap;">${opts.map((o, i) => `<button type="button" class="h-btn ${i === 0 ? 'h-btn--primary' : ''}" data-sheet-idx="${i}">${esc(o.label)}</button>`).join('')}</div></div></div>`;
+        const cert = payload.certDetails && typeof payload.certDetails === 'object' ? payload.certDetails : null;
+        const fmtCertDate = (v) => {
+          if (v === undefined || v === null || v === '') return '';
+          if (typeof v === 'number' && Number.isFinite(v)) {
+            const ms = v > 1e12 ? v : v * 1000;
+            const d = new Date(ms);
+            return Number.isNaN(d.getTime()) ? String(v) : d.toISOString().slice(0, 10);
+          }
+          return String(v);
+        };
+        const certRows = [];
+        if (cert) {
+          const errCode = cert.errorCode || cert.error || cert.code || payload.error || '';
+          const subject = cert.subject || cert.subjectName || '';
+          const issuer = cert.issuer || cert.issuerName || '';
+          const validFrom = fmtCertDate(cert.validFrom ?? cert.validStart);
+          const validTo = fmtCertDate(cert.validTo ?? cert.validExpiry);
+          const validRange = (validFrom || validTo) ? `${validFrom || '?'} – ${validTo || '?'}` : '';
+          const fingerprint = cert.fingerprint || '';
+          if (errCode) certRows.push(`<tr><th>Error</th><td class="ov-cert-mono" title="${esc(errCode)}">${esc(errCode)}</td></tr>`);
+          if (subject) certRows.push(`<tr><th>Issued to</th><td title="${esc(subject)}">${esc(subject)}</td></tr>`);
+          if (issuer) certRows.push(`<tr><th>Issued by</th><td title="${esc(issuer)}">${esc(issuer)}</td></tr>`);
+          if (validRange) certRows.push(`<tr><th>Valid</th><td class="ov-cert-mono">${esc(validRange)}</td></tr>`);
+          if (fingerprint) certRows.push(`<tr><th>SHA-256</th><td class="ov-cert-mono" title="${esc(fingerprint)}">${esc(fingerprint)}</td></tr>`);
+        }
+        const certHtml = cert && certRows.length
+          ? `<div class="ov-cert-details"><details><summary>Certificate details</summary><table class="ov-cert-table"><tbody>${certRows.join('')}</tbody></table></details></div>`
+          : '';
+        const certErrCode = String(cert?.errorCode || cert?.error || cert?.code || payload.error || '');
+        const nonBypassMsg = /REVOKED/i.test(certErrCode)
+          ? 'This certificate has been revoked, so proceeding is disabled to protect your connection.'
+          : /PINNED/i.test(certErrCode)
+            ? 'This site enforces certificate pinning, so proceeding is disabled to protect your connection.'
+            : /HSTS/i.test(certErrCode)
+              ? 'This site enforces HSTS, so proceeding is disabled to protect your connection.'
+              : 'This certificate error cannot be bypassed for your security.';
+        const nonBypassHtml = payload.nonBypassable
+          ? `<div class="ov-cert-notice" role="note">${esc(nonBypassMsg)}</div>`
+          : '';
+        ovRoot.innerHTML = `<div class="h-modal-backdrop" style="display:flex;"><div class="h-modal" role="dialog" aria-modal="true" style="max-width:${cert ? '480px' : '440px'};"><div class="h-modal-head"><div class="h-modal-title">${esc(payload.title || payload.label || 'Notice')}</div></div><div class="h-modal-body"><p style="margin:0;color:var(--h-text-secondary);line-height:1.5;">${esc(payload.message || '')}</p>${nonBypassHtml}${certHtml}</div><div class="h-modal-foot" style="flex-wrap:wrap;">${opts.map((o, i) => `<button type="button" class="h-btn ${i === 0 ? 'h-btn--primary' : ''}" data-sheet-idx="${i}">${esc(o.label)}</button>`).join('')}</div></div></div>`;
       }
       ovRoot.querySelectorAll('[data-sheet-idx]').forEach((btn) => btn.addEventListener('click', (e) => {
         e.stopPropagation();

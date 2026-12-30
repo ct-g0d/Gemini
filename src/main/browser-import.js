@@ -36,14 +36,76 @@ function baseDir(platform = process.platform, env = process.env) {
   return home ? (platform === 'linux' ? path.join(home, '.config') : home) : null;
 }
 
-function resolveBrowserBookmarkFile(browser, { platform = process.platform, env = process.env } = {}) {
+const PROFILE_DIR_PATTERN = /^Profile \d+$/i;
+
+function isValidProfileDir(profileDir) {
+  return typeof profileDir === 'string' && (profileDir === 'Default' || PROFILE_DIR_PATTERN.test(profileDir));
+}
+
+function resolveBrowserDataDir(browser, { platform = process.platform, env = process.env } = {}) {
   const source = BROWSER_SOURCES[String(browser || '').trim().toLowerCase()];
   if (!source) return null;
   const base = baseDir(platform, env);
   const key = platform === 'win32' ? 'win' : platform;
   const segments = source[key] || source.linux;
-  if (!base || !segments) return null;
-  return path.join(base, ...segments);
+  if (!base || !segments || segments.length < 2) return null;
+  return path.join(base, ...segments.slice(0, -2));
+}
+
+function resolveBrowserBookmarkFile(browser, { platform = process.platform, env = process.env, profileDir = 'Default' } = {}) {
+  if (!isValidProfileDir(profileDir)) return null;
+  const dataDir = resolveBrowserDataDir(browser, { platform, env });
+  return dataDir ? path.join(dataDir, profileDir, 'Bookmarks') : null;
+}
+
+function isRegularFile(fsModule, filePath) {
+  try {
+    return Boolean(fsModule.statSync(filePath)?.isFile());
+  } catch {
+    return false;
+  }
+}
+
+function profileSortKey(dir) {
+  if (dir === 'Default') return -1;
+  const match = /^Profile (\d+)$/i.exec(dir);
+  return match ? Number(match[1]) : Number.MAX_SAFE_INTEGER;
+}
+
+function listBrowserProfiles(browser, { fsModule = fs, platform = process.platform, env = process.env } = {}) {
+  const browserKey = String(browser || '').trim().toLowerCase();
+  const dataDir = BROWSER_SOURCES[browserKey] ? resolveBrowserDataDir(browserKey, { platform, env }) : null;
+  if (!dataDir) return [];
+  let entries;
+  try {
+    entries = fsModule.readdirSync(dataDir, { withFileTypes: true });
+  } catch {
+    return [];
+  }
+  let infoCache = null;
+  try {
+    const localState = JSON.parse(fsModule.readFileSync(path.join(dataDir, 'Local State'), 'utf8'));
+    if (localState?.profile?.info_cache && typeof localState.profile.info_cache === 'object' && !Array.isArray(localState.profile.info_cache)) {
+      infoCache = localState.profile.info_cache;
+    }
+  } catch {}
+  const dirs = [];
+  for (const entry of Array.isArray(entries) ? entries : []) {
+    const name = typeof entry === 'string' ? entry : entry?.name;
+    if (!isValidProfileDir(name)) continue;
+    if (typeof entry === 'object' && entry !== null && typeof entry.isDirectory === 'function' && !entry.isDirectory()) continue;
+    dirs.push(name);
+  }
+  dirs.sort((a, b) => profileSortKey(a) - profileSortKey(b) || a.localeCompare(b));
+  const profiles = [];
+  for (const dir of dirs) {
+    const file = path.join(dataDir, dir, 'Bookmarks');
+    if (!isRegularFile(fsModule, file)) continue;
+    const meta = infoCache && Object.hasOwn(infoCache, dir) ? infoCache[dir] : null;
+    const friendly = [meta?.name, meta?.shortcut_name, meta?.gaia_name].find((v) => typeof v === 'string' && v.trim());
+    profiles.push({ profileDir: dir, name: friendly ? friendly.trim() : dir, file });
+  }
+  return profiles;
 }
 
 function chromeNodeToTree(node, depth = 0) {
@@ -79,14 +141,21 @@ function chromeJsonToNodes(parsed) {
   return nodes;
 }
 
-function readBrowserBookmarks(browser, { fsModule = fs, platform = process.platform, env = process.env } = {}) {
+function readBrowserBookmarks(browser, { fsModule = fs, platform = process.platform, env = process.env, profileDir } = {}) {
   const browserKey = String(browser || '').trim().toLowerCase();
   if (!BROWSER_SOURCES[browserKey]) {
     const error = new Error(`Unsupported browser: ${browser}`);
     error.code = 'UNSUPPORTED_BROWSER';
     throw error;
   }
-  const file = resolveBrowserBookmarkFile(browserKey, { platform, env });
+  const hasExplicitProfile = profileDir !== undefined && profileDir !== null;
+  if (hasExplicitProfile && !isValidProfileDir(profileDir)) {
+    const error = new Error(`Invalid browser profile directory: ${profileDir}`);
+    error.code = 'INVALID_PROFILE_DIR';
+    throw error;
+  }
+  let resolvedProfileDir = hasExplicitProfile ? profileDir : 'Default';
+  let file = resolveBrowserBookmarkFile(browserKey, { platform, env, profileDir: resolvedProfileDir });
   if (!file) {
     const error = new Error(`Cannot locate ${BROWSER_SOURCES[browserKey].label} data on this system.`);
     error.code = 'BROWSER_NOT_FOUND';
@@ -98,8 +167,20 @@ function readBrowserBookmarks(browser, { fsModule = fs, platform = process.platf
   } catch {
     stats = null;
   }
+  if ((!stats || !stats.isFile()) && !hasExplicitProfile) {
+    const fallback = listBrowserProfiles(browserKey, { fsModule, platform, env })[0];
+    if (fallback) {
+      resolvedProfileDir = fallback.profileDir;
+      file = fallback.file;
+      try { stats = fsModule.statSync(file); } catch { stats = null; }
+    }
+  }
   if (!stats || !stats.isFile()) {
-    const error = new Error(`No ${BROWSER_SOURCES[browserKey].label} bookmarks found (default profile only). Use Import to select an exported HTML file.`);
+    const error = new Error(
+      hasExplicitProfile
+        ? `No ${BROWSER_SOURCES[browserKey].label} bookmarks found for profile "${profileDir}". Use Import to select an exported HTML file.`
+        : `No ${BROWSER_SOURCES[browserKey].label} bookmarks found. Use Import to select an exported HTML file.`,
+    );
     error.code = 'BROWSER_NOT_FOUND';
     throw error;
   }
@@ -116,7 +197,7 @@ function readBrowserBookmarks(browser, { fsModule = fs, platform = process.platf
     error.code = 'BOOKMARK_IMPORT_READ_FAILED';
     throw error;
   }
-  return { file, nodes: chromeJsonToNodes(parsed), label: BROWSER_SOURCES[browserKey].label };
+  return { file, nodes: chromeJsonToNodes(parsed), label: BROWSER_SOURCES[browserKey].label, profileDir: resolvedProfileDir };
 }
 
 module.exports = {
@@ -124,6 +205,7 @@ module.exports = {
   MAX_BROWSER_BOOKMARK_BYTES,
   baseDir,
   chromeJsonToNodes,
+  listBrowserProfiles,
   readBrowserBookmarks,
   resolveBrowserBookmarkFile,
 };

@@ -96,6 +96,7 @@ function registerIpc({ ipcMain, appController, dialogModule = null, shellModule 
   h('tabs:pin', (o, p = {}) => o.tabs.pinTab(p.id, p.value));
   h('tabs:mute', (o, p = {}) => o.tabs.muteTab(p.id, p.value));
   h('tabs:reorder', (o, p = {}) => o.tabs.reorderTab(p.sourceId, p.targetId, p.position || 'before'));
+  h('tabs:detach', (o, id) => appController.detachTabToNewWindow?.(o, typeof id === 'string' ? id : id?.id) || { ok: false });
   h('tabs:restore-recently-closed', (o, u) => o.tabs.restoreRecentlyClosed(typeof u === 'string' ? u : ''));
   h('tabs:navigate', (o, i) => o.navigate(typeof i === 'string' ? i : ''));
   h('tabs:back', (o) => o.tabs.goBack());
@@ -104,6 +105,24 @@ function registerIpc({ ipcMain, appController, dialogModule = null, shellModule 
   h('tabs:reload', (o, hard) => o.tabs.reload(Boolean(hard)));
   h('tabs:stop', (o) => o.tabs.stop());
   h('tabs:print', (o) => o.tabs.print());
+  h('tabs:print-pdf', async (o) => {
+    const tab = o.tabs.getActive();
+    const wc = tab?.view?.webContents;
+    if (!wc || wc.isDestroyed?.() || typeof wc.printToPDF !== 'function') return { ok: false };
+    const { safeFilename } = require('./download-manager.js');
+    let rawName = String(tab.title || '').trim();
+    if (!rawName || rawName === 'New Tab') {
+      try { const u = new URL(tab.url || wc.getURL?.() || ''); rawName = path.basename(u.pathname) || u.hostname || 'page'; } catch { rawName = 'page'; }
+    }
+    rawName = safeFilename(rawName);
+    if (!/\.pdf$/i.test(rawName)) rawName = `${rawName.replace(/[. ]+$/, '') || 'page'}.pdf`;
+    const picked = await withDialog(o, () => dialog?.showSaveDialog?.(o.browserWindow, { title: 'Save as PDF', defaultPath: rawName, filters: [{ name: 'PDF Document', extensions: ['pdf'] }] }));
+    if (!picked || picked.canceled || !picked.filePath) return { ok: false, canceled: true };
+    if (wc.isDestroyed?.()) return { ok: false };
+    const pdfBuf = await wc.printToPDF({ printBackground: true, preferCSSPageSize: true });
+    fs.writeFileSync(picked.filePath, pdfBuf);
+    return { ok: true, filePath: picked.filePath, fileName: path.basename(picked.filePath) };
+  });
   h('tabs:devtools', (o) => {
     o.noteOwnedFocusHandoff?.(400);
     if (o.tabs.openDevTools()) return true;
@@ -166,7 +185,7 @@ function registerIpc({ ipcMain, appController, dialogModule = null, shellModule 
       localPage: Boolean(t.localPage),
     };
   });
-  h('tabs:set-container', (o, p = {}) => { const t = o.tabs.getTab(p.tabId); if (!t) return false; t.containerId = p.containerId || null; o.tabs.notify(); return true; });
+  h('tabs:set-container', (o, p = {}) => o.tabs.setTabContainer(p.tabId, p.containerId || null));
   h('tabs:split-set', (o, p = {}) => (p?.leftTabId && p?.rightTabId ? o.tabs.setSplitView(p.leftTabId, p.rightTabId, p) : o.tabs.closeSplitView()));
   h('tabs:split-close', (o) => o.tabs.closeSplitView());
   h('tabs:group-create', (o, p = {}) => o.createGroup(p));
@@ -187,7 +206,15 @@ function registerIpc({ ipcMain, appController, dialogModule = null, shellModule 
   });
   h('containers:remove', (_o, id) => {
     const list = (store.getSettingsRaw().people?.containers || []).filter((c) => c.id !== id);
-    store.updateSetting('people', 'containers', list); emitAll(); return list;
+    store.updateSetting('people', 'containers', list);
+    for (const c of appController.windows?.values?.() || []) {
+      if (c.closed) continue;
+      for (const tab of c.tabs?.tabs?.values?.() || []) {
+        if (tab.containerId === id) c.tabs.setTabContainer(tab.id, null);
+      }
+    }
+    appController.sessionManager?.removeContainerSession?.(id)?.catch?.(() => {});
+    emitAll(); return list;
   });
 
   h('favorites:toggle', (o) => { const cur = o.tabs.getActive(); const r = store.toggleFavorite({ url: cur?.url, title: cur?.title, favicon: cur?.favicon, privateMode: o.privateMode }); emitAll(); return r; });
@@ -202,9 +229,13 @@ function registerIpc({ ipcMain, appController, dialogModule = null, shellModule 
     if (!picked || picked.canceled || !picked.filePaths?.[0]) return { imported: 0, canceled: true };
     const r = store.importBookmarks(fs.readFileSync(picked.filePaths[0], 'utf8'), { name: path.basename(picked.filePaths[0], path.extname(picked.filePaths[0])) }); emitAll(); return r;
   });
+  h('bookmarks:list-profiles', (_o, p = {}) => {
+    const { listBrowserProfiles } = require('./browser-import.js');
+    return typeof listBrowserProfiles === 'function' ? listBrowserProfiles(p?.browser || p?.source || 'chrome') : [];
+  });
   h('bookmarks:import-browser', (_o, p = {}) => {
     const { readBrowserBookmarks } = require('./browser-import.js');
-    const res = readBrowserBookmarks(p?.browser || p?.source || 'chrome');
+    const res = readBrowserBookmarks(p?.browser || p?.source || 'chrome', p?.profileDir ? { profileDir: p.profileDir } : undefined);
     const r = store.importBookmarks(res.nodes, { name: `Imported from ${res.label}` }); emitAll(); return r;
   });
   h('bookmarks:export', async (o) => {
@@ -240,7 +271,8 @@ function registerIpc({ ipcMain, appController, dialogModule = null, shellModule 
       store.updateSetting('appearance', 'verticalCollapsed', false, { privateMode: o.privateMode });
     }
     if ((p.section === 'privacy' || p.section === 'system') && ['proxyMode', 'proxyRules', 'proxyBypass'].includes(p.key)) await appController.sessionManager?.applyProxy?.();
-    if (p.section === 'privacy' && ['doNotTrack', 'gpc', 'httpsOnly'].includes(p.key)) appController.sessionManager?.applyPrivacy?.();
+    if (p.section === 'privacy' && ['doNotTrack', 'gpc', 'httpsOnly', 'blockThirdPartyCookies', 'adblockExceptions'].includes(p.key)) appController.sessionManager?.applyPrivacy?.();
+    if (p.section === 'privacy' && ['secureDns', 'secureDnsProvider'].includes(p.key)) appController.applySecureDns?.();
     if (p.section === 'languages' && ['spellCheck', 'preferred'].includes(p.key)) appController.sessionManager?.applySpellCheck?.();
     const latest = store.getSettings();
     if (p.section === 'appearance' && p.key === 'theme') appController.syncNativeTheme?.(latest?.appearance?.theme);
@@ -259,6 +291,7 @@ function registerIpc({ ipcMain, appController, dialogModule = null, shellModule 
     }
     await appController.sessionManager?.applyProxy?.();
     appController.sessionManager?.applyPrivacy?.();
+    appController.applySecureDns?.();
     appController.sessionManager?.applySpellCheck?.();
     appController.syncNativeTheme?.(next?.appearance?.theme);
     for (const c of appController.windows?.values?.() || []) if (!c.closed) { c.applySettings?.(next); appController.emitState?.(c); }
@@ -295,7 +328,9 @@ function registerIpc({ ipcMain, appController, dialogModule = null, shellModule 
         it.keys = it.bindings[0] || ''; store.updateSetting('system', 'shortcuts', cur);
       }
     }
-    emitAll(); return store.getSettingsRaw().system.shortcuts;
+    const latest = store.getSettings();
+    for (const c of appController.windows?.values?.() || []) if (!c.closed) { c.applySettings?.(latest); appController.emitState?.(c); }
+    return store.getSettingsRaw().system.shortcuts;
   });
   h('profile:update', (_o, p = {}) => {
     const pe = store.getSettingsRaw().people || {}, list = (pe.profiles || [{ id: 'prof-1', name: 'Default', color: '#3551d2', avatar: 'default' }]).map((x) => ({ ...x }));
@@ -350,7 +385,50 @@ function registerIpc({ ipcMain, appController, dialogModule = null, shellModule 
     emitAll(); return rec;
   });
   h('ublock:toggle', () => { const v = store.setUblockEnabled(!store.data.ublockEnabled); emitAll(); return v; });
-  h('ublock:purge', () => { store.data.ublockBlockedTotal = 0; store.scheduleSave(); emitAll(); return true; });
+  h('ublock:purge', () => {
+    store.data.ublockBlockedTotal = 0;
+    for (const c of appController.windows?.values?.() || []) {
+      if (!c.closed) c.tabs?.blockedByWcId?.clear?.();
+    }
+    store.scheduleSave(); emitAll(); return true;
+  });
+  h('ublock:toggle-site', (_o, rawOrigin) => {
+    const { normalizeAllowlistHost } = require('./session-manager.js');
+    const norm = normalizeAllowlistHost(rawOrigin);
+    if (!norm) return { allowlisted: false, exceptions: [] };
+    const cur = [...(store.getSettingsRaw().privacy?.adblockExceptions || [])];
+    const filtered = cur.filter((x) => normalizeAllowlistHost(x) !== norm);
+    let allowlisted = false;
+    if (filtered.length === cur.length) { filtered.push(norm); allowlisted = true; }
+    store.updateSetting('privacy', 'adblockExceptions', filtered);
+    appController.sessionManager?.applyPrivacy?.();
+    emitAll();
+    return { allowlisted, exceptions: filtered };
+  });
+  h('search:suggest', async (o, rawQuery) => {
+    const q = String(rawQuery || '').trim();
+    const sr = store.getSettingsRaw()?.search || {};
+    if (o.privateMode || !sr.remoteSuggestions || q.length < 2 || q.length > 200) return [];
+    const fetchFn = electron.net?.fetch || globalThis.fetch;
+    if (typeof fetchFn !== 'function') return [];
+    const engine = sr.defaultEngine || sr.engine || 'Google';
+    const enc = encodeURIComponent(q);
+    const endpoint = engine === 'Bing' ? `https://api.bing.com/osjson.aspx?query=${enc}`
+      : engine === 'DuckDuckGo' ? `https://duckduckgo.com/ac/?q=${enc}&type=list`
+      : engine === 'Ecosia' ? `https://ac.ecosia.org/autocomplete?q=${enc}&type=list`
+      : engine === 'Baidu' ? `https://suggestion.baidu.com/su?wd=${enc}&action=opensearch`
+      : `https://suggestqueries.google.com/complete/search?client=firefox&q=${enc}`;
+    const ac = new AbortController();
+    const timer = setTimeout(() => ac.abort(), 1500);
+    timer.unref?.();
+    try {
+      const res = await fetchFn(endpoint, { signal: ac.signal, headers: { Accept: 'application/json' } });
+      if (!res?.ok) return [];
+      const data = await res.json();
+      const rawList = Array.isArray(data?.[1]) ? data[1] : [];
+      return rawList.filter((x) => typeof x === 'string' && x.trim()).slice(0, 5);
+    } catch { return []; } finally { clearTimeout(timer); }
+  });
 
   h('downloads:choose-folder', async (o) => { const p = await withDialog(o, () => dialog?.showOpenDialog?.(o.browserWindow, { title: 'Choose Download Folder', properties: ['openDirectory'] })); if (!p || p.canceled || !p.filePaths?.[0]) return null; store.updateSetting('downloads', 'folder', p.filePaths[0]); emitAll(); return p.filePaths[0]; });
   h('downloads:action', (o, p = {}) => o.downloads?.action?.({ id: p.id, action: p.action, mode: o.privateMode ? 'private' : 'normal' }));
@@ -376,7 +454,10 @@ function registerIpc({ ipcMain, appController, dialogModule = null, shellModule 
     emitAll(); return r;
   });
   h('extensions:dev-mode', (_o, v) => { store.setDeveloperMode(Boolean(v)); emitAll(); return Boolean(v); });
-  ipcMain.handle('extensions:bridge', (e, p = {}) => appController.extensions?.bridge?.(e, p.method, p.args));
+  ipcMain.handle('extensions:bridge', (e, p) => {
+    const { method, args } = p && typeof p === 'object' ? p : {};
+    return appController.extensions?.bridge?.(e, method, args);
+  });
 
   h('files:open', async (o, k) => { const p = await withDialog(o, () => dialog?.showOpenDialog?.(o.browserWindow, { title: 'Open File', properties: [k === 'directory' ? 'openDirectory' : 'openFile'] })); return (!p || p.canceled || !p.filePaths?.[0]) ? false : o.navigate(pathToFileURL(p.filePaths[0]).href); });
   h('files:save-page', async (o) => {

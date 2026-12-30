@@ -90,10 +90,10 @@ const { normalizeSessionRestore } = require('../src/main/store');
       const bytes = new Uint8Array([0, 1, 128, 255]);
       const upload = await manager.bridge(event, 'network.fetch', { id: 'put', url, method: 'PUT', body: bytes });
       assert.deepEqual([...upload.body], [...bytes]);
-      await assert.rejects(manager.bridge(event, 'network.fetch', { id: 'redirect', url: url + 'redirect' }), /尚未授权/);
+      await assert.rejects(manager.bridge(event, 'network.fetch', { id: 'redirect', url: url + 'redirect' }), /not been granted/i);
       await manager.bridge(event, 'permissions.remove', { origins });
       assert.equal(await manager.bridge(event, 'permissions.contains', { origins }), false);
-      await assert.rejects(manager.bridge(event, 'network.fetch', { id: 'revoked', url }), /尚未授权/);
+      await assert.rejects(manager.bridge(event, 'network.fetch', { id: 'revoked', url }), /not been granted/i);
       assert.equal(manager.requests.size, 0);
     } finally { server.closeAllConnections(); await new Promise(resolve => server.close(resolve)); }
     console.log('PASS: host permission scopes, consent, persistence, real HTTP GET/PUT, cookie filtering, redirect rejection, revocation');
