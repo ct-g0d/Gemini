@@ -121,6 +121,7 @@ class AppController {
         const sid = tab?.view?.webContents?.id; if (sid === undefined) return false;
         const hasDl = dlSet instanceof Set ? dlSet.has(String(sid)) : Boolean(controller?.downloads?.getActiveRecords?.(privateMode)?.some((r) => r.sourceTabId === String(sid)));
         if (hasDl) return true;
+        if (controller?.permissionManager?.hasAnyFileSystemGrantForOrigin?.(tab?.url || tab?.view?.webContents?.getURL?.() || '')) return true;
         if (opts?.forThrottling) return Boolean(this.sessionManager?.hasInFlightNetwork?.(sid) || this.sessionManager?.isWebContentsNetworkBusy?.(sid));
         return Boolean(this.sessionManager?.isWebContentsNetworkBusy?.(sid));
       },

@@ -366,11 +366,23 @@ const { Store, DEFAULT_SHORTCUTS } = require('../src/main/store.js');
     const reqId1 = shownSheets[0].payload.requestId;
     assert.equal(pm.respondFileSystemRestricted(reqId1, 'allow', 'w-fsa'), true);
     assert.equal(restrictedRes1, 'allow', 'clicking Allow passes allow callback');
+    assert.equal(pm.hasAnyFileSystemGrantForOrigin('https://cyan-dl.pages.dev/album/1'), true, 'tracks active origin fileSystem grant for tab throttling/sleep guard');
+
+    // Re-selecting the same already-allowed restricted folder auto-allows without re-opening the overlay sheet
+    let restrictedRepeat = null;
+    ses.emit('file-system-access-restricted', {}, {
+      origin: 'https://cyan-dl.pages.dev',
+      path: 'C:\\Users\\test\\Downloads',
+      isDirectory: true,
+      webContents: tabWc,
+    }, (act) => { restrictedRepeat = act; });
+    assert.equal(restrictedRepeat, 'allow', 'already-allowed restricted folder auto-allows in same session');
+    assert.equal(shownSheets.length, 1, 'does not re-open overlay sheet for already-allowed folder');
 
     let restrictedRes2 = null;
     ses.emit('file-system-access-restricted', {}, {
       origin: 'https://cyan-dl.pages.dev',
-      path: 'C:\\Users\\test\\Downloads',
+      path: 'C:\\Users\\test\\Documents',
       isDirectory: true,
       webContents: tabWc,
     }, (act) => { restrictedRes2 = act; });
@@ -401,6 +413,62 @@ const { Store, DEFAULT_SHORTCUTS } = require('../src/main/store.js');
     );
     pm.clearSession();
     assert.equal(pm.grantedFileSystem.size, 0, 'clearSession clears in-memory fileSystem grants');
+    assert.equal(pm.hasAnyFileSystemGrantForOrigin('https://cyan-dl.pages.dev/'), false);
+  }
+
+  // 8. sleepTab does not detach view on beforeunload veto, respects sleepBlocked, and keeps vetoed tab unthrottled
+  {
+    const removed = [];
+    const container = {
+      children: [],
+      addChildView(v) { if (!this.children.includes(v)) this.children.push(v); },
+      removeChildView(v) { removed.push(v); this.children = this.children.filter((x) => x !== v); },
+    };
+    const makeMockView = () => {
+      const wc = new EventEmitter();
+      wc.id = Math.floor(Math.random() * 10000);
+      wc.throttled = null;
+      wc.closeCalls = 0;
+      wc.url = 'https://cyan-dl.pages.dev/';
+      wc.getURL = () => wc.url;
+      wc.getTitle = () => 'cyan-dl';
+      wc.isDestroyed = () => false;
+      wc.isCurrentlyAudible = () => false;
+      wc.setBackgroundThrottling = (v) => { wc.throttled = Boolean(v); };
+      wc.setAudioMuted = () => {};
+      wc.setZoomFactor = () => {};
+      wc.setWindowOpenHandler = () => {};
+      wc.loadURL = (u) => { wc.url = u; return Promise.resolve(); };
+      wc.close = () => { wc.closeCalls += 1; queueMicrotask(() => wc.emit('will-prevent-unload')); };
+      wc.navigationHistory = { getAllEntries: () => [{ url: wc.url, title: 'cyan-dl' }], getActiveIndex: () => 0, canGoBack: () => false, canGoForward: () => false };
+      return { webContents: wc, visible: false, setVisible(v) { this.visible = Boolean(v); }, setBounds() {}, setBorderRadius() {} };
+    };
+    let fakeNow = Date.parse('2026-12-30T10:00:00.000Z');
+    const tc = new TabController({
+      container,
+      createView: makeMockView,
+      sleepIdleMs: 60_000,
+      now: () => new Date(fakeNow),
+    });
+    const id1 = tc.createTab('https://cyan-dl.pages.dev/', true);
+    const id2 = tc.createTab('https://example.com/', true);
+    assert.ok(id1 && id2);
+    const bgTab = tc.getTab(id1);
+    bgTab.view.webContents.emit('did-stop-loading');
+    fakeNow += 120_000;
+    const slept1 = await tc.sleepTab(bgTab);
+    assert.equal(slept1, false, 'beforeunload veto cancels sleep');
+    assert.equal(bgTab.sleepBlocked, true, 'vetoed tab marked sleepBlocked');
+    assert.equal(removed.length, 0, 'vetoed sleep must NOT detach tab view via removeChildView');
+    assert.equal(bgTab.view.webContents.throttled, false, 'vetoed tab kept unthrottled');
+    const closeCountAfterFirst = bgTab.view.webContents.closeCalls;
+    fakeNow += 120_000;
+    const slept2 = await tc.sleepTab(bgTab);
+    assert.equal(slept2, false, 'subsequent sweep skips sleepBlocked tab');
+    assert.equal(bgTab.view.webContents.closeCalls, closeCountAfterFirst, 'sleepBlocked tab is not probed with wc.close() again');
+    // Navigating to a new page clears sleepBlocked
+    bgTab.view.webContents.emit('did-navigate', {}, 'https://other.example/');
+    assert.equal(bgTab.sleepBlocked, false, 'did-navigate clears sleepBlocked');
   }
 
   console.log('PASS: backend parity & UI upgrades regression suite.');

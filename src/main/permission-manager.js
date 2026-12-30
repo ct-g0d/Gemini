@@ -232,6 +232,13 @@ class PermissionManager {
     return true;
   }
 
+  hasAnyFileSystemGrantForOrigin(originValue) {
+    const origin = normalizeOrigin(originValue);
+    if (!origin) return false;
+    const grants = this.grantedFileSystem.get(origin);
+    return Boolean(grants && grants.size > 0);
+  }
+
   hasGrantedFileSystemPermission(originValue, details = {}) {
     const origin = normalizeOrigin(originValue);
     if (!origin || !isSecureOrigin(origin)) return false;
@@ -274,10 +281,15 @@ class PermissionManager {
     if (this.getDecision(origin, 'fileSystem') === 'block' || this.getDefault('fileSystem') === 'block') return deny();
     const owner = this.ownerFor(webContents);
     if (!owner || owner.browserWindow?.isDestroyed?.()) return deny();
-    const overlay = this.overlayFor(owner);
-    if (!overlay) return deny();
     const targetPath = typeof details?.path === 'string' ? details.path.trim() : '';
     const isDirectory = Boolean(details?.isDirectory);
+    if (targetPath && this.hasGrantedFileSystemPermission(origin, { filePath: targetPath, isDirectory, fileAccessType: 'writable' })) {
+      try { callback('allow'); } catch {}
+      return true;
+    }
+    const overlay = this.overlayFor(owner);
+    if (!overlay) return deny();
+    owner.noteOwnedFocusHandoff?.(500);
     const requestId = String(this.idFactory());
     const entry = this.trackPending(this.pendingFsRestricted, requestId, {
       owner,

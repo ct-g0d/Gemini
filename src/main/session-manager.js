@@ -4,7 +4,7 @@ const { installLocalFiles } = require('./local-files.js');
 
 const GOOGLE_AUTH_HOST = /(^|\.)(accounts\.google\.[a-z.]+|accounts\.youtube\.com|myaccount\.google\.[a-z.]+|gds\.google\.com)$/i;
 const FIREFOX_AUTH_VERSION = '137.0';
-const BG_RESOURCE_TYPES = new Set(['xhr', 'media', 'webSocket', 'object']);
+const BG_RESOURCE_TYPES = new Set(['xhr', 'media', 'webSocket', 'object', 'other']);
 const HTTPS_UPGRADE_TTL_MS = 10_000;
 const HTTPS_FALLBACK_TTL_MS = 5 * 60_000;
 // Native C++ URL patterns for Chromium's network service — 0 JS calls on 99%+ of web requests!
@@ -283,8 +283,8 @@ class SessionManager {
     if (this.headerGuardedSessions.has(s)) return;
     this.headerGuardedSessions.add(s);
 
-    // Non-blocking observers for background XHR/fetch/media/WebSocket activity (Chromium reports fetch() as 'xhr')
-    const bgFilter = { urls: ['http://*/*', 'https://*/*', 'ws://*/*', 'wss://*/*'], types: ['xhr', 'media', 'webSocket', 'object'] };
+    // Non-blocking observers for background XHR/fetch/media/WebSocket activity (Chromium reports fetch() as 'xhr' or 'other')
+    const bgFilter = { urls: ['http://*/*', 'https://*/*', 'ws://*/*', 'wss://*/*'], types: ['xhr', 'media', 'webSocket', 'object', 'other'] };
     if (typeof s.webRequest?.onSendHeaders === 'function') {
       try { s.webRequest.onSendHeaders(bgFilter, (d) => this._noteNetworkStart(d?.webContentsId, d?.id)); } catch {}
     }
