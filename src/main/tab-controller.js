@@ -349,7 +349,7 @@ class TabController {
   parkTabView(tab) {
     if (!tab || tab.destroyed || !tab.view) return false;
     if (tab.viewState !== 'parked') { safeCall(tab.view, 'setVisible', false); tab.viewState = 'parked'; }
-    const keepUnthrottled = (!tab.muted && (tab.mediaPlaying || this.isTabAudible(tab))) || Boolean(this.isTabBusy(tab, null, { forThrottling: true }));
+    const keepUnthrottled = (!tab.muted && (tab.mediaPlaying || this.isTabAudible(tab))) || Boolean(tab.sleepBlocked) || Boolean(this.isTabBusy(tab, null, { forThrottling: true }));
     this.setBackgroundThrottling(tab, !keepUnthrottled);
     return true;
   }
@@ -661,6 +661,7 @@ class TabController {
     bind('did-navigate', (_e, url) => {
       if (tab.destroyed || isErrorDataUrl(url)) return;
       tab.pendingNavUrl = '';
+      tab.sleepBlocked = false;
       if (tab._mainFrameLoading || tab.loading) tab.loadProgress = Math.max(tab.loadProgress || 0, 0.65);
       tab.errorPage = false;
       try { const prevHost = new URL(tab.url).host, nextHost = new URL(url).host; if (prevHost !== nextHost) { tab.favicon = ''; tab.faviconResolved = false; } } catch {}
@@ -841,7 +842,7 @@ class TabController {
     const sp = this.getActiveSplit();
     if (sp && (sp.left.id === tab.id || sp.right.id === tab.id)) return false;
     if (!force) {
-      if (tab.pinned) return false;
+      if (tab.pinned || tab.sleepBlocked) return false;
       if (this.sleepIdleMs <= 0) return false;
       const nowMs = Date.parse(nowIso(this.now));
       if (tab.lastAudibleAt && Number.isFinite(nowMs) && (nowMs - tab.lastAudibleAt) < MEDIA_SLEEP_GRACE_MS) return false;
@@ -905,12 +906,12 @@ class TabController {
         return false;
       }
     }
-    // Capture navigation history before wc.close() destroys the underlying WebContents
+    // Capture navigation history before wc.close() destroys the underlying WebContents.
+    // Keep the view attached and event listeners intact until we know beforeunload did not veto sleep,
+    // so active background work (e.g. File System Access archives) is never detached or disrupted on veto.
     const nhBefore = navHistory(wc);
     const navEntriesBefore = safeCall(nhBefore, 'getAllEntries');
     const idxBefore = safeCall(nhBefore, 'getActiveIndex');
-    this.detachTabEvents(tab); safeCall(view, 'setVisible', false);
-    if (wasAttached) { safeCall(this.container, 'removeChildView', view); tab.viewAttached = false; }
     const vetoed = await new Promise((resolve) => {
       if (!wc || typeof wc.close !== 'function' || safeCall(wc, 'isDestroyed')) return resolve(false);
       let done = false;
@@ -922,10 +923,13 @@ class TabController {
     });
     tab.sleepInFlight = false;
     if (vetoed) {
-      this.attachTabEvents(tab);
-      if (wasAttached) { safeCall(this.container, 'addChildView', view, 0); tab.viewAttached = true; }
-      tab.viewState = 'parked'; tab.sleepBlocked = true; this.notify(); return false;
+      tab.sleepBlocked = true;
+      tab.lastActiveAt = nowIso(this.now);
+      this.setBackgroundThrottling(tab, false);
+      this.notify(); return false;
     }
+    if (wasAttached) { safeCall(this.container, 'removeChildView', view); tab.viewAttached = false; }
+    this.detachTabEvents(tab); safeCall(view, 'setVisible', false);
     const nh = navHistory(wc);
     const navEntries = (Array.isArray(navEntriesBefore) && navEntriesBefore.length) ? navEntriesBefore : safeCall(nh, 'getAllEntries');
     const entries = Array.isArray(navEntries) && navEntries.length ? navEntries : [{ url: tab.url, title: tab.title }];
