@@ -84,6 +84,8 @@ class AppController {
           if (dc?.payload?.id) controller?.permissionManager?.cancelDisplayCapture?.(dc.payload.id, controller.id);
           const dev = opts.find((o) => o?.action === 'device-cancel' || o?.action === 'device-select');
           if (dev?.payload?.id) controller?.permissionManager?.cancelDeviceChoice?.(dev.payload.id, controller.id);
+          const fsa = opts.find((o) => o?.action === 'fsa-restricted-deny' || o?.action === 'fsa-restricted-allow');
+          if (fsa?.payload?.id) controller?.permissionManager?.respondFileSystemRestricted?.(fsa.payload.id, 'deny', controller.id);
           const cu = opts.find((o) => o?.action === 'close-tab-stay');
           if (cu?.payload?.resolve) cu.payload.resolve(false);
           else if (cu?.payload?.tabId) this.settleBeforeUnload?.(cu.payload.tabId, false);
@@ -414,6 +416,9 @@ class AppController {
       'display-capture-cancel': () => { c.permissionManager?.cancelDisplayCapture?.(payload.id, c.id); c.overlay?.dismiss?.('sheet'); return true; },
       'device-select': () => { const ok = c.permissionManager?.respondDeviceChoice?.(payload.id, payload.deviceId, c.id); c.overlay?.dismiss?.('sheet'); return Boolean(ok); },
       'device-cancel': () => { c.permissionManager?.cancelDeviceChoice?.(payload.id, c.id); c.overlay?.dismiss?.('sheet'); return true; },
+      'fsa-restricted-allow': () => { const ok = c.permissionManager?.respondFileSystemRestricted?.(payload.id, 'allow', c.id); c.overlay?.dismiss?.('sheet'); return Boolean(ok); },
+      'fsa-restricted-retry': () => { const ok = c.permissionManager?.respondFileSystemRestricted?.(payload.id, 'tryAgain', c.id); c.overlay?.dismiss?.('sheet'); return Boolean(ok); },
+      'fsa-restricted-deny': () => { c.permissionManager?.respondFileSystemRestricted?.(payload.id, 'deny', c.id); c.overlay?.dismiss?.('sheet'); return true; },
       'close-tab-leave': () => { const ok = this.settleBeforeUnload(payload.tabId, true); c.overlay?.dismiss?.('sheet'); return ok; },
       'close-tab-stay': () => { const ok = this.settleBeforeUnload(payload.tabId, false); c.overlay?.dismiss?.('sheet'); return ok; },
       back: () => c.tabs.goBack(), forward: () => c.tabs.goForward(), reload: () => c.tabs.reload(), print: () => c.tabs.print(),

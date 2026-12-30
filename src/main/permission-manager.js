@@ -1,12 +1,14 @@
 const crypto = require('node:crypto');
+const path = require('node:path');
 
 const DEVICE_CAPABILITIES = new Set(['usb', 'hid', 'serial']);
 const MAX_DEVICE_CHOICES = 8;
-const PERMISSION_ALLOWLIST = new Set(['media', 'geolocation', 'notifications', 'clipboard-read', 'clipboard-sanitized-write', 'display-capture', 'fullscreen', 'pointerLock', 'keyboardLock', 'mediaKeySystem', 'speaker-selection', ...DEVICE_CAPABILITIES]);
+const PERMISSION_ALLOWLIST = new Set(['media', 'geolocation', 'notifications', 'clipboard-read', 'clipboard-sanitized-write', 'display-capture', 'fullscreen', 'pointerLock', 'keyboardLock', 'mediaKeySystem', 'speaker-selection', 'fileSystem', ...DEVICE_CAPABILITIES]);
 const ALWAYS_ALLOWED = new Set(['microphone', 'camera', 'geolocation', 'notifications', 'mediaKeySystem', 'speaker-selection']);
 const BLOCK_PERSISTED = new Set([...ALWAYS_ALLOWED]);
 const DELEGABLE_SUBFRAMES = new Set(['media', 'fullscreen', 'mediaKeySystem', 'speaker-selection']);
-const NEVER_PERSISTED = new Set(['clipboard-read', 'clipboard-sanitized-write', 'display-capture', 'fullscreen', 'pointerLock', 'keyboardLock']);
+const NEVER_PERSISTED = new Set(['clipboard-read', 'clipboard-sanitized-write', 'display-capture', 'fullscreen', 'pointerLock', 'keyboardLock', 'fileSystem']);
+const FSA_RESTRICTED_ACTIONS = new Set(['allow', 'tryAgain', 'deny']);
 const KNOWN_CAPABILITIES = new Set([...PERMISSION_ALLOWLIST, ...ALWAYS_ALLOWED]);
 const DECISIONS = new Set(['allow-once', 'allow-always', 'block']);
 const VALID_SETTINGS = new Set(['ask', ...DECISIONS]);
@@ -100,6 +102,14 @@ function devicePayload(deviceType, device) {
   return { id, deviceId: id, name: String(name).trim().slice(0, 128) || 'Device', deviceType };
 }
 
+function normalizeFsPath(p) {
+  if (typeof p !== 'string' || !p.trim()) return '';
+  try {
+    const resolved = path.resolve(p.trim());
+    return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+  } catch { return ''; }
+}
+
 function resolveFrameWebContents(details = {}) {
   if (details.webContents) return details.webContents;
   if (details.frame?.webContents) return details.frame.webContents;
@@ -117,7 +127,7 @@ class PermissionManager {
       prompt: prompt || ((request) => this.defaultPrompt(request)),
       promptTimeoutMs: Math.max(1, Number.isFinite(Number(promptTimeoutMs)) ? Number(promptTimeoutMs) : 30000),
       onState: typeof onState === 'function' ? onState : () => {},
-      decisions: new Map(), defaults: new Map(), grantedDevices: new Set(), pending: new Map(), pendingDisplay: new Map(), pendingDevice: new Map(), attachedSessions: new WeakSet(), installedSessions: new WeakSet(), lastResolution: null, revision: 0,
+      decisions: new Map(), defaults: new Map(), grantedDevices: new Set(), grantedFileSystem: new Map(), pending: new Map(), pendingDisplay: new Map(), pendingDevice: new Map(), pendingFsRestricted: new Map(), attachedSessions: new WeakSet(), installedSessions: new WeakSet(), lastResolution: null, revision: 0,
     });
   }
 
@@ -203,6 +213,123 @@ class PermissionManager {
     return true;
   }
 
+  grantFileSystemPermission(originValue, details = {}) {
+    const origin = normalizeOrigin(originValue);
+    if (!origin || !isSecureOrigin(origin)) return false;
+    const normPath = normalizeFsPath(details?.filePath || details?.path || '');
+    const writable = details?.fileAccessType !== 'readable';
+    const isDirectory = Boolean(details?.isDirectory);
+    let grants = this.grantedFileSystem.get(origin);
+    if (!grants) { grants = new Map(); this.grantedFileSystem.set(origin, grants); }
+    const existing = grants.get(normPath);
+    if (existing) {
+      existing.isDirectory = existing.isDirectory || isDirectory;
+      existing.writable = existing.writable || writable;
+    } else {
+      grants.set(normPath, { path: normPath, isDirectory, writable });
+    }
+    this.notify();
+    return true;
+  }
+
+  hasGrantedFileSystemPermission(originValue, details = {}) {
+    const origin = normalizeOrigin(originValue);
+    if (!origin || !isSecureOrigin(origin)) return false;
+    if (this.getDecision(origin, 'fileSystem') === 'block' || this.getDefault('fileSystem') === 'block') return false;
+    const grants = this.grantedFileSystem.get(origin);
+    if (!grants?.size) return false;
+    const wantWritable = details?.fileAccessType === 'writable';
+    const normPath = normalizeFsPath(details?.filePath || details?.path || '');
+    if (!normPath) return [...grants.values()].some((g) => !wantWritable || g.writable);
+    for (const g of grants.values()) {
+      if (wantWritable && !g.writable) continue;
+      if (!g.path || normPath === g.path) return true;
+      if (g.isDirectory) {
+        const prefix = g.path.endsWith(path.sep) ? g.path : `${g.path}${path.sep}`;
+        if (normPath.startsWith(prefix)) return true;
+      }
+    }
+    return false;
+  }
+
+  handleFileSystemRequest({ webContents, requestingOrigin, details = {} } = {}) {
+    const origin = normalizeOrigin(pickOrigin(requestingOrigin, details) || webContents?.getURL?.() || '');
+    if (!origin || !isSecureOrigin(origin)) return false;
+    if (this.getDecision(origin, 'fileSystem') === 'block' || this.getDefault('fileSystem') === 'block') return false;
+    const owner = this.ownerFor(webContents);
+    if (!owner || owner.browserWindow?.isDestroyed?.()) return false;
+    const tab = owner.tabs?.getTabByWebContents?.(webContents);
+    const tabOrigin = normalizeOrigin(tab?.url || webContents?.getURL?.() || '');
+    if (tabOrigin && tabOrigin !== origin) return false;
+    this.grantFileSystemPermission(origin, details);
+    return true;
+  }
+
+  handleFileSystemRestricted({ details = {}, callback } = {}) {
+    if (typeof callback !== 'function') return false;
+    const deny = () => { try { callback('deny'); } catch {} return false; };
+    const webContents = resolveFrameWebContents(details);
+    const origin = normalizeOrigin(details?.origin || details?.frame?.origin || details?.frame?.url || webContents?.getURL?.() || '');
+    if (this.headless || !origin || !isSecureOrigin(origin)) return deny();
+    if (this.getDecision(origin, 'fileSystem') === 'block' || this.getDefault('fileSystem') === 'block') return deny();
+    const owner = this.ownerFor(webContents);
+    if (!owner || owner.browserWindow?.isDestroyed?.()) return deny();
+    const overlay = this.overlayFor(owner);
+    if (!overlay) return deny();
+    const targetPath = typeof details?.path === 'string' ? details.path.trim() : '';
+    const isDirectory = Boolean(details?.isDirectory);
+    const requestId = String(this.idFactory());
+    const entry = this.trackPending(this.pendingFsRestricted, requestId, {
+      owner,
+      webContents,
+      expectedOrigin: origin,
+      timeoutValue: 'deny',
+      extra: { origin, path: targetPath, isDirectory, callback },
+      onSettle: (action) => {
+        const safeAction = FSA_RESTRICTED_ACTIONS.has(action) ? action : 'deny';
+        const valid = !owner.closed && !owner.browserWindow?.isDestroyed?.() && !this.isStale({ owner, webContents }, origin);
+        if (safeAction === 'allow' && valid) {
+          this.grantFileSystemPermission(origin, { filePath: targetPath, isDirectory, fileAccessType: 'writable' });
+          try { callback('allow'); } catch {}
+        } else if (safeAction === 'tryAgain' && valid) {
+          owner.noteOwnedFocusHandoff?.(800);
+          try { callback('tryAgain'); } catch {}
+        } else {
+          try { callback('deny'); } catch {}
+        }
+      },
+    });
+    const shown = (() => {
+      try {
+        return Boolean(overlay.show({
+          surfaceType: 'sheet',
+          payload: {
+            label: 'Folder access',
+            title: isDirectory ? 'Allow access to this folder?' : 'Allow access to this file?',
+            message: `${origin} wants to access "${targetPath || 'this location'}". Chrome restricts this folder by default to protect personal or system files.`,
+            panelWidth: 440,
+            panelHeight: 230,
+            requestId,
+            options: [
+              { label: 'Allow', action: 'fsa-restricted-allow', payload: { id: requestId } },
+              { label: 'Choose another folder', action: 'fsa-restricted-retry', payload: { id: requestId } },
+              { label: 'Cancel', action: 'fsa-restricted-deny', payload: { id: requestId } },
+            ],
+          },
+        }));
+      } catch { return false; }
+    })();
+    if (!shown) { entry.settle('deny', 'overlay-unavailable'); return false; }
+    return true;
+  }
+
+  respondFileSystemRestricted(id, action, ownerId = null) {
+    const p = FSA_RESTRICTED_ACTIONS.has(action) ? this.getOwnedPending(this.pendingFsRestricted, id, ownerId) : null;
+    if (!p) return false;
+    if (action !== 'deny' && this.isStale(p, p.origin)) { p.settle('deny', 'stale-origin'); return false; }
+    return p.settle(action, 'responded');
+  }
+
   attachToSession(ses) {
     if (!ses || typeof ses.on !== 'function' || this.attachedSessions.has(ses)) return false;
     this.attachedSessions.add(ses);
@@ -219,6 +346,9 @@ class PermissionManager {
     ses.on('select-serial-port', (event, portList, webContents, callback) => {
       const origin = webContents?.getURL?.() || '';
       this.handleDeviceSelect('serial', { event, deviceList: portList, webContents, origin, callback });
+    });
+    ses.on('file-system-access-restricted', (event, details, callback) => {
+      this.handleFileSystemRestricted({ event, details, callback });
     });
     return true;
   }
@@ -312,7 +442,26 @@ class PermissionManager {
     return { request, owner };
   }
 
-  check(opts = {}) { const p = this.prepareRequest(opts); return 'fast' in p ? p.fast : this.evaluate(p.request, false); }
+  check(opts = {}) {
+    if (opts?.permission === 'fileSystem') {
+      const origin = normalizeOrigin(pickOrigin(opts.requestingOrigin, opts.details) || opts.webContents?.getURL?.() || '');
+      if (!origin || !isSecureOrigin(origin)) return false;
+      if (this.getDecision(origin, 'fileSystem') === 'block' || this.getDefault('fileSystem') === 'block') return false;
+      if (opts.webContents) {
+        const owner = this.ownerFor(opts.webContents);
+        if (!owner || owner.browserWindow?.isDestroyed?.()) return false;
+        const tab = owner.tabs?.getTabByWebContents?.(opts.webContents);
+        const tabOrigin = normalizeOrigin(tab?.url || opts.webContents?.getURL?.() || '');
+        if (tabOrigin && tabOrigin !== origin) return false;
+      }
+      if (this.hasGrantedFileSystemPermission(origin, opts.details)) return true;
+      // Electron invokes setPermissionCheckHandler('fileSystem') for OS-picker handles with details.filePath
+      // (and always passes isMainFrame=false); allow user-picked handles while file-system-access-restricted guards protected folders.
+      return Boolean(normalizeFsPath(opts.details?.filePath || opts.details?.path || ''));
+    }
+    const p = this.prepareRequest(opts);
+    return 'fast' in p ? p.fast : this.evaluate(p.request, false);
+  }
 
   /** Register a pending permission or display-capture request with shared timeout, destroy, and origin-change teardown. */
   trackPending(map, id, { owner, webContents, expectedOrigin, timeoutValue, extra = {}, onSettle }) {
@@ -344,6 +493,7 @@ class PermissionManager {
     return entry;
   }
   async request(opts = {}) {
+    if (opts?.permission === 'fileSystem') return this.handleFileSystemRequest(opts);
     const prepared = this.prepareRequest(opts);
     if ('fast' in prepared) return prepared.fast;
     const { request, owner } = prepared, { webContents } = opts;
@@ -413,6 +563,7 @@ class PermissionManager {
     if (!origin) return false;
     for (const key of this.decisions.keys()) if (key.startsWith(`${origin}|`)) this.decisions.delete(key);
     for (const key of this.grantedDevices) if (key.startsWith(`${origin}|`)) this.grantedDevices.delete(key);
+    this.grantedFileSystem.delete(origin);
     if (!this.privateMode) this.store?.resetPermissions?.(origin);
     this.notify();
     return true;
@@ -432,9 +583,10 @@ class PermissionManager {
     for (const p of [...this.pending.values()]) if (predicate(p)) cleared = p.resolve('block', pendingReason) || cleared;
     for (const p of [...this.pendingDisplay.values()]) if (predicate(p)) cleared = p.settle(null) || cleared;
     for (const p of [...this.pendingDevice.values()]) if (predicate(p)) cleared = p.settle('', pendingReason) || cleared;
+    for (const p of [...this.pendingFsRestricted.values()]) if (predicate(p)) cleared = p.settle('deny', pendingReason) || cleared;
     return cleared;
   }
-  clearSession() { this.clearMatching(() => true, 'cancelled'); this.decisions.clear(); this.defaults.clear(); this.grantedDevices.clear(); this.notify(); return true; }
+  clearSession() { this.clearMatching(() => true, 'cancelled'); this.decisions.clear(); this.defaults.clear(); this.grantedDevices.clear(); this.grantedFileSystem.clear(); this.notify(); return true; }
   clearOwner(ownerId) { return this.clearMatching((p) => p.ownerId === ownerId, 'owner-closed'); }
   clearWebContents(webContents) { return this.clearMatching((p) => p.webContents === webContents, 'webcontents-destroyed'); }
   getPendingState() { return [...this.pending.values()].map((p) => ({ id: p.id, ownerId: p.ownerId, origin: p.requestingOrigin, capability: p.capability, capabilities: [...p.capabilities], deadlineAt: p.deadlineAt })); }
