@@ -415,11 +415,13 @@ class TabController {
       if (t.view && (t.viewAttached || t.viewState !== 'parked' || t.backgroundThrottling === false)) this.parkTabView(t);
     }
   }
-  setViewsSuppressed(s) {
+  setViewsSuppressed(s, { detach = false } = {}) {
     this.viewsSuppressed = Boolean(s);
     if (this.viewsSuppressed) {
       this.hideAllViews();
-      for (const t of this.tabs.values()) if (t.view && t.viewAttached) this.detachTabView(t);
+      if (detach) {
+        for (const t of this.tabs.values()) if (t.view && t.viewAttached) this.detachTabView(t);
+      }
     }
     return this.viewsSuppressed;
   }

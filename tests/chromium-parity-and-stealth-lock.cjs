@@ -142,17 +142,18 @@ async function runUnitTests() {
   const tab = wc.tabs.getActive();
   assert.equal(win.contentView.children.includes(tab.view), true);
 
-  // Blur masks opacity to 0, detaches remote tab, and schedules reveal
+  // Blur masks opacity to 0, hides remote tab without detaching it (preserves open native file/folder pickers), and schedules reveal
   win._focused = false;
   win.emit('blur');
   assert.equal(wc.stealthCover, true);
   assert.equal(tab.view.visible, false);
-  assert.equal(win.contentView.children.includes(tab.view), false, 'remote tab view detached under stealth cover');
+  assert.equal(win.contentView.children.includes(tab.view), true, 'blur keeps remote tab view attached so open file/folder pickers are not aborted');
   assert.ok(win.opacityHistory.includes(0), 'blur synchronously masks window opacity to 0');
 
-  // Lock-screen arrives AFTER blur already set stealthCover=true -> MUST still set screenLocked and force opacity 0
+  // Lock-screen arrives AFTER blur already set stealthCover=true -> MUST still set screenLocked, detach view, and force opacity 0
   wc.enterStealthCover('lock-screen');
   assert.equal(wc.screenLocked, true);
+  assert.equal(win.contentView.children.includes(tab.view), false, 'lock-screen detaches remote tab view to prevent Win+L unlock flash');
   assert.equal(win.getOpacity(), 0, 'lock-screen forces opacity 0 even when stealthCover was already true');
   await new Promise((r) => setTimeout(r, 30));
   assert.equal(win.getOpacity(), 0, 'window stays masked at opacity 0 while screen is locked');
@@ -167,10 +168,37 @@ async function runUnitTests() {
   assert.equal(wc.stealthCover, true, 'unlock stays in ChatGPT stealth cover');
   assert.equal(tab.view.visible, false, 'browsed tab remains hidden after unlock');
 
-  // Owned focus (e.g. DevTools open) must NOT block lock-screen stealth
+  // Ctrl+Alt shortcut stealth hides view WITHOUT detaching it (so showDirectoryPicker / file pickers survive Ctrl+Alt)
   wc.exitStealthCover('shortcut');
   assert.equal(wc.stealthCover, false);
   assert.equal(win.contentView.children.includes(tab.view), true, 'active tab re-attached on exitStealthCover');
+  wc.toggleStealthCover('shortcut');
+  assert.equal(wc.stealthCover, true);
+  assert.equal(tab.view.visible, false, 'shortcut stealth hides tab view');
+  assert.equal(win.contentView.children.includes(tab.view), true, 'shortcut stealth keeps tab view attached so native pickers are not cancelled');
+  wc.toggleStealthCover('shortcut');
+  assert.equal(wc.stealthCover, false);
+  assert.equal(tab.view.visible, true, 'exiting shortcut stealth restores tab view visibility');
+
+  // Native renderer modal dialog (WM_ENABLE=0 / isEnabled=false, e.g. showDirectoryPicker) must prevent blur stealth
+  win.isEnabled = () => false;
+  wc.handleWin32ModalMessage(0x000A, 0, 0);
+  win._focused = false;
+  win.emit('blur');
+  assert.equal(wc.stealthCover, false, 'blur skips stealth while native OS file/folder picker disables owner window');
+  win.isEnabled = () => true;
+  wc.handleWin32ModalMessage(0x000A, 1, 0);
+  wc.ownedFocusGraceUntil = 0;
+
+  // In-process WM_ACTIVATE deactivation (e.g. renderer picker before WM_ENABLE) skips blur stealth, external app (lParam=0) enters stealth
+  wc.handleWin32ModalMessage(0x0006, 0, Buffer.from([1, 0, 0, 0, 0, 0, 0, 0]));
+  assert.ok(wc._winInProcessDeactivateUntil > Date.now(), 'in-process WM_ACTIVATE sets short grace window');
+  wc.handleWin32ModalMessage(0x0006, 0, Buffer.alloc(8));
+  assert.equal(wc._winInProcessDeactivateUntil, 0, 'external app WM_ACTIVATE clears in-process grace');
+  win._focused = true;
+  win.emit('focus');
+
+  // Owned focus (e.g. DevTools open) must NOT block lock-screen stealth
   ownedFocus = true;
   win._focused = false;
   win.emit('blur');
@@ -178,6 +206,7 @@ async function runUnitTests() {
   wc.enterStealthCover('lock-screen');
   assert.equal(wc.stealthCover, true, 'lock-screen overrides owned focus guard');
   assert.equal(wc.screenLocked, true);
+  assert.equal(win.contentView.children.includes(tab.view), false, 'lock-screen detaches tab even after owned focus');
   assert.equal(win.getOpacity(), 0);
 
   // Focus event while screenLocked recovers opacity so window can never be stuck invisible

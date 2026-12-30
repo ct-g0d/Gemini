@@ -119,7 +119,7 @@ class AppController {
         const sid = tab?.view?.webContents?.id; if (sid === undefined) return false;
         const hasDl = dlSet instanceof Set ? dlSet.has(String(sid)) : Boolean(controller?.downloads?.getActiveRecords?.(privateMode)?.some((r) => r.sourceTabId === String(sid)));
         if (hasDl) return true;
-        if (opts?.forThrottling) return Boolean(this.sessionManager?.hasInFlightNetwork?.(sid));
+        if (opts?.forThrottling) return Boolean(this.sessionManager?.hasInFlightNetwork?.(sid) || this.sessionManager?.isWebContentsNetworkBusy?.(sid));
         return Boolean(this.sessionManager?.isWebContentsNetworkBusy?.(sid));
       },
       onContextMenu: (o, t, p, wc) => this.showContextMenu(o, t, p, wc),
@@ -527,6 +527,12 @@ class AppController {
       if (checkWc(owner.shellWebContents)) return true;
       for (const tab of owner.tabs?.tabs?.values?.() || []) if (checkWc(tab.view?.webContents)) return true;
     } catch {}
+    if (Date.now() < (owner._winInProcessDeactivateUntil || 0)) {
+      const anotherManagedFocused = [...this.windows.values()].some(
+        (w) => w !== owner && !w.closed && w.browserWindow && !w.browserWindow.isDestroyed?.() && w.browserWindow.isFocused?.(),
+      );
+      if (!anotherManagedFocused) return true;
+    }
     return false;
   }
 
