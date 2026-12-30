@@ -54,10 +54,10 @@ class AppController {
     }
   }
 
-  createWindow({ mode = 'normal', ensureInitialTab = true, deferShow = false } = {}) {
+  createWindow({ mode = 'normal', ensureInitialTab = true, deferShow = false, skipStealthStart = false } = {}) {
     const privateMode = mode === 'private';
     const targetSession = privateMode ? this.sessionManager.acquirePrivateSession() : this.sessionManager.getNormalSession();
-    const windowId = this.idFactory(), bw = this.createBrowserWindow({ mode, privateMode, deferShow });
+    const windowId = this.idFactory(), bw = this.createBrowserWindow({ mode, privateMode, deferShow, skipStealthStart });
     const sessionPartition = privateMode ? this.sessionManager.privatePartition : this.sessionManager.normalPartition;
     const settings = this.store.getSettingsRaw?.() || this.store.getSettings?.() || {};
 
@@ -82,6 +82,8 @@ class AppController {
           const d = opts.find((o) => o?.action === 'cert-deny'); if (d?.payload?.id) this.certificateManager?.deny?.(d.payload.id);
           const dc = opts.find((o) => o?.action === 'display-capture-cancel' || o?.action === 'display-capture-source');
           if (dc?.payload?.id) controller?.permissionManager?.cancelDisplayCapture?.(dc.payload.id, controller.id);
+          const dev = opts.find((o) => o?.action === 'device-cancel' || o?.action === 'device-select');
+          if (dev?.payload?.id) controller?.permissionManager?.cancelDeviceChoice?.(dev.payload.id, controller.id);
           const cu = opts.find((o) => o?.action === 'close-tab-stay');
           if (cu?.payload?.resolve) cu.payload.resolve(false);
           else if (cu?.payload?.tabId) this.settleBeforeUnload?.(cu.payload.tabId, false);
@@ -97,7 +99,15 @@ class AppController {
 
     controller = new WindowController({
       id: windowId, browserWindow: bw, mode, sessionPartition, privateMode, overlayController, atmosphereOverlay, screenModule: this.screenModule,
-      viewFactory: (o = {}) => this.createRemoteView({ session: targetSession, sessionPartition, privateMode, stealthCover: Boolean(o?.stealthCover) }),
+      resolvePartition: (containerId) => {
+        if (privateMode || !containerId) return sessionPartition;
+        const people = this.store.getSettingsRaw?.()?.people || {};
+        if (!people.containersEnabled) return sessionPartition;
+        const ctr = (people.containers || []).find((x) => x && x.id === containerId);
+        const entry = this.sessionManager?.ensureContainerSession?.(containerId, { temporary: Boolean(ctr?.temporary) });
+        return entry?.partition || sessionPartition;
+      },
+      viewFactory: (o = {}) => this.createRemoteView({ session: targetSession, sessionPartition: o?.sessionPartition || sessionPartition, privateMode, stealthCover: Boolean(o?.stealthCover) }),
       normalizeUrl: this.normalizeUrl, newTabUrl: () => (privateMode ? '' : this.extensions?.newTabUrl() || ''),
       onPopup: ({ url }) => { if (isHttpUrl(url)) controller.createTab(url, true); },
       onWindowOpen: (req) => this.handleWindowOpen(controller, req),
@@ -119,7 +129,7 @@ class AppController {
       onPrivateClose: (o) => this.requestWindowClose(o, true), onNormalClose: (o) => this.requestWindowClose(o, false),
       onState: (o, opts) => this.emitState(o, opts), onClosed: (o) => this.removeWindow(o),
       onTabStateSaved: (t, s) => this.handleTabStateSaved(controller, t, s), stateProvider: (o) => this.stateFor(o),
-      deferLocalViews: true, stealthEnabled: this.stealthEnabled, startInStealthCover: this.stealthEnabled && !privateMode,
+      deferLocalViews: true, stealthEnabled: this.stealthEnabled, startInStealthCover: this.stealthEnabled && !privateMode && !skipStealthStart,
       stealthCoverUrl: this.stealthCoverUrl,
       onHideToTray: this.trayEnabled ? (o, r) => this.hideWindowToTray(o, r) : null,
       canHideToTray: (o) => this.shouldHideToTray(o),
@@ -164,9 +174,10 @@ class AppController {
     const uboEnabled = this.store.data?.ublockEnabled !== false;
     const uboBlockedTotal = this.store.data?.ublockBlockedTotal || 0;
     const userExts = this.extensions?.list?.() || [];
+    const ruleCount = this.sessionManager?.getAdblockRuleCount?.() || 0;
     const uboBuiltIn = {
-      id: 'ext-ubo', name: 'uBlock Origin', version: '1.63.2', builtin: true, enabled: uboEnabled,
-      desc: `Built-in privacy & ad blocker (${uboBlockedTotal.toLocaleString()} requests blocked).`,
+      id: 'ext-ubo', name: 'Built-in Ad & Tracker Blocker', version: '1.63.2', builtin: true, enabled: uboEnabled,
+      desc: `Network ad & tracker blocker (${ruleCount} domain rules • ${uboBlockedTotal.toLocaleString()} blocked).`,
       permissions: ['webRequest', 'webRequestBlocking', '<all_urls>'],
     };
     const extensions = userExts.some((e) => e.id === 'ext-ubo') ? userExts : [uboBuiltIn, ...userExts];
@@ -241,6 +252,7 @@ class AppController {
       { label: 'Reload', action: 'reload' },
       { type: 'separator' },
       { label: 'Save as…', action: 'save-page' },
+      { label: 'Save as PDF…', action: 'print-pdf' },
       { label: 'Print…', action: 'print' },
       ...(isHttpUrl(tab?.url) ? [{ label: 'View page source', action: 'view-source' }] : []),
       { type: 'separator' },
@@ -400,9 +412,12 @@ class AppController {
       'auth-cancel': () => this.settleHttpAuth(payload.id, null),
       'display-capture-source': () => { const ok = c.permissionManager?.respondDisplayCapture?.(payload.id, payload.sourceId, c.id); c.overlay?.dismiss?.('sheet'); return Boolean(ok); },
       'display-capture-cancel': () => { c.permissionManager?.cancelDisplayCapture?.(payload.id, c.id); c.overlay?.dismiss?.('sheet'); return true; },
+      'device-select': () => { const ok = c.permissionManager?.respondDeviceChoice?.(payload.id, payload.deviceId, c.id); c.overlay?.dismiss?.('sheet'); return Boolean(ok); },
+      'device-cancel': () => { c.permissionManager?.cancelDeviceChoice?.(payload.id, c.id); c.overlay?.dismiss?.('sheet'); return true; },
       'close-tab-leave': () => { const ok = this.settleBeforeUnload(payload.tabId, true); c.overlay?.dismiss?.('sheet'); return ok; },
       'close-tab-stay': () => { const ok = this.settleBeforeUnload(payload.tabId, false); c.overlay?.dismiss?.('sheet'); return ok; },
       back: () => c.tabs.goBack(), forward: () => c.tabs.goForward(), reload: () => c.tabs.reload(), print: () => c.tabs.print(),
+      'print-pdf': () => c.shellWebContents?.send?.('files:shortcut', 'print-pdf'),
       devtools: () => { c.noteOwnedFocusHandoff?.(400); return c.tabs.openDevTools(); },
       'save-page': () => c.shellWebContents?.send?.('files:shortcut', 'save-page'),
       'cert-allow': () => { const ok = this.certificateManager?.allow?.(payload.id); c.overlay?.dismiss?.('sheet'); return Boolean(ok); },
@@ -564,6 +579,23 @@ class AppController {
   }
 
   createPrivateWindow() { return this.createWindow({ mode: 'private' }); }
+  detachTabToNewWindow(sourceWin, tabId) {
+    if (!sourceWin || sourceWin.closed || !tabId) return { ok: false };
+    const tab = sourceWin.tabs?.getTab?.(tabId);
+    if (!tab || tab.destroyed || (sourceWin.tabs?.tabs?.size || 0) <= 1) return { ok: false };
+    const nextWin = this.createWindow({ mode: sourceWin.mode, ensureInitialTab: false, deferShow: false, skipStealthStart: true });
+    if (!nextWin) return { ok: false };
+    const snap = sourceWin.tabs?.extractTabForDetach?.(tabId);
+    if (!snap) { try { nextWin.finalizeClose?.(); } catch {} return { ok: false }; }
+    nextWin.tabs.createTab(snap.localUrl || snap.url, true, {
+      title: snap.title, favicon: snap.favicon, pinned: snap.pinned, pinnedUrl: snap.pinnedUrl,
+      muted: snap.muted, zoomFactor: snap.zoomFactor, containerId: snap.containerId,
+      localPage: snap.localPage, localSection: snap.localSection, navigationHistory: snap.navigationHistory,
+    });
+    this.emitState(sourceWin, { immediate: true });
+    this.emitState(nextWin, { immediate: true });
+    return { ok: true, windowId: nextWin.id };
+  }
   setPopupManager(m) { this.popupManager = m || null; return this.popupManager; }
   setCertificateManager(m) { this.certificateManager = m || null; return this.certificateManager; }
 

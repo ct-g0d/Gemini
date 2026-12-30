@@ -305,9 +305,9 @@ function guardDefaultSessionCookies(defaultSession) {
   });
 }
 
-function createBrowserWindow({ privateMode = false, deferShow = false } = {}) {
+function createBrowserWindow({ privateMode = false, deferShow = false, skipStealthStart = false } = {}) {
   const useNativeTitleBar = process.platform === 'win32';
-  const startsInStealth = Boolean(stealthEnabled && !privateMode);
+  const startsInStealth = Boolean(stealthEnabled && !privateMode && !skipStealthStart);
   const additionalArguments = [];
   if (startsInStealth) additionalArguments.push('--gemini-stealth-start');
   if (useNativeTitleBar) additionalArguments.push('--gemini-native-titlebar');
@@ -340,10 +340,52 @@ function createBrowserWindow({ privateMode = false, deferShow = false } = {}) {
   return window;
 }
 
+const FONT_SIZE_PX = Object.freeze({ small: 14, medium: 16, large: 20, xlarge: 24 });
+const DOH_SERVERS = Object.freeze({
+  'Cloudflare (1.1.1.1)': 'https://cloudflare-dns.com/dns-query',
+  'Google (8.8.8.8)': 'https://dns.google/dns-query',
+  'Quad9 (9.9.9.9)': 'https://dns.quad9.net/dns-query',
+  NextDNS: 'https://dns.nextdns.io',
+});
+
+function applySecureDnsPref(privacy = {}) {
+  if (typeof app?.configureHostResolver !== 'function') return false;
+  try {
+    if (!privacy?.secureDns) {
+      app.configureHostResolver({ secureDnsMode: 'off', secureDnsServers: [] });
+      return true;
+    }
+    const provider = String(privacy.secureDnsProvider || 'OS default').trim();
+    const server = DOH_SERVERS[provider] || (/^https:\/\/\S+/i.test(provider) ? provider : '');
+    if (server) app.configureHostResolver({ secureDnsMode: 'secure', secureDnsServers: [server] });
+    else app.configureHostResolver({ secureDnsMode: 'automatic', secureDnsServers: [] });
+    return true;
+  } catch { return false; }
+}
+
+function remoteFontWebPrefs() {
+  try {
+    const ap = appController?.store?.getSettingsRaw?.()?.appearance || {};
+    const defaultFontSize = FONT_SIZE_PX[ap.fontSize] || 16;
+    const minimumFontSize = Math.max(0, Math.min(36, Math.round(Number(ap.minFontSize) || 0)));
+    return {
+      defaultFontSize,
+      minimumFontSize,
+      defaultFontFamily: {
+        standard: ap.fontSans || 'Inter',
+        sansSerif: ap.fontSans || 'Inter',
+        serif: ap.fontSerif || 'Times New Roman',
+        monospace: ap.fontFixed || 'Consolas',
+      },
+    };
+  } catch { return {}; }
+}
+
 function createRemoteView({ sessionPartition, privateMode = false, stealthCover = false }) {
   const view = new WebContentsView({
     webPreferences: {
       ...SECURE_PREFS,
+      ...(stealthCover ? {} : remoteFontWebPrefs()),
       preload: path.join(__dirname, stealthCover ? 'stealth-preload.js' : 'password-preload.js'),
       plugins: true,
       partition: sessionPartition,
@@ -452,6 +494,8 @@ function buildControllers() {
     isDarkTheme: () => preferDarkSurface(),
     syncNativeTheme,
   });
+  appController.applySecureDns = () => applySecureDnsPref(store.getSettingsRaw?.()?.privacy || {});
+  appController.applySecureDns();
   appController.storeNotice = loadResult.notice || null;
   appController.setPopupManager(new PopupManager({
     iconPath: shellIconPath(),
@@ -669,7 +713,7 @@ app.on('before-quit', (event) => {
   destroyAppTray();
   try { appController?.flush(); } catch {}
   if (quitStorageFlushed) return;
-  const sessions = [appController?.sessionManager?.normalSession, appController?.sessionManager?.privateSession].filter(Boolean);
+  const sessions = appController?.sessionManager?.getAllSessions?.() || [appController?.sessionManager?.normalSession, appController?.sessionManager?.privateSession].filter(Boolean);
   if (!sessions.length) return;
   quitStorageFlushed = true;
   event.preventDefault();

@@ -89,6 +89,7 @@ class WindowController {
     const bw = opts.browserWindow;
     this.tabs = this.tabController = new TabController({
       ownerId: opts.id, container: bw.contentView, sessionPartition: opts.sessionPartition || 'persist:main', privateMode: isPriv,
+      resolvePartition: opts.resolvePartition || null,
       normalizeUrl: opts.normalizeUrl, newTabUrl: opts.newTabUrl, onState: () => this.emitState(), onWindowShouldClose: () => this.close(),
       onFocusShell: () => this.focusShell(), onFocusRemote: (t) => this.focusRemote(t),
       onFindShortcut: () => { this.focusShell(); this.shellWebContents?.send?.('tabs:find-shortcut'); },
@@ -252,10 +253,13 @@ class WindowController {
   applySettings(s = {}) {
     const mode = s.performance?.memorySaverMode || 'balanced';
     this.zenMode = Boolean(s.appearance?.zen);
+    const pageZoom = Number(s.appearance?.pageZoom);
     this.tabs.setTabSettings({
       closeWindowWithLastTab: s.tabs?.closeWindowWithLastTab, restoreRecentlyClosedLimit: s.tabs?.restoreRecentlyClosedLimit,
       newTabNextToActive: s.behavior?.newTabNextToActive,
       sleepIdleMs: s.performance?.memorySaver === false ? 0 : (mode === 'maximum' ? 300_000 : mode === 'moderate' ? 2_700_000 : 900_000),
+      defaultZoomFactor: Number.isFinite(pageZoom) && pageZoom >= 25 && pageZoom <= 500 ? pageZoom / 100 : 1,
+      customShortcuts: Array.isArray(s.system?.shortcuts) ? s.system.shortcuts : null,
     });
     this.syncTitleBarOverlay();
   }

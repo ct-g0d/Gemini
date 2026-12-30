@@ -7,11 +7,39 @@ const CERT_MESSAGE_BY_ERROR = new Map([
   ['ERR_CERT_REVOKED', 'The certificate has been revoked'],
   ['ERR_CERT_WEAK_SIGNATURE_ALGORITHM', 'The certificate uses a weak signature algorithm'],
   ['ERR_SSL_PINNED_KEY_NOT_IN_CERT_CHAIN', 'The certificate failed public-key pinning verification'],
+  ['ERR_CERT_SYMANTEC_LEGACY', 'The certificate was issued by a distrusted legacy Symantec CA'],
+  ['ERR_CERT_KNOWN_INTERCEPTION_BLOCKED', 'The certificate was blocked due to known interception'],
+]);
+const NON_BYPASSABLE_CERT_ERRORS = new Set([
+  'ERR_SSL_PINNED_KEY_NOT_IN_CERT_CHAIN',
+  'ERR_CERT_REVOKED',
+  'ERR_CERT_SYMANTEC_LEGACY',
+  'ERR_CERT_KNOWN_INTERCEPTION_BLOCKED',
 ]);
 const describeCertError = (e) => {
   if (typeof e !== 'string' || !e) return 'Certificate verification failed';
   return CERT_MESSAGE_BY_ERROR.get(e) || CERT_MESSAGE_BY_ERROR.get(e.replace(/^net::/i, '')) || e;
 };
+const isNonBypassableCertError = (e) => {
+  if (typeof e !== 'string' || !e) return false;
+  const normalized = e.replace(/^net::/i, '').trim();
+  if (NON_BYPASSABLE_CERT_ERRORS.has(normalized)) return true;
+  return /hsts/i.test(normalized);
+};
+const formatCertDate = (ts) => {
+  if (!ts || !Number.isFinite(Number(ts))) return '';
+  const d = new Date(Number(ts) * 1000);
+  return Number.isNaN(d.getTime()) ? '' : d.toISOString().slice(0, 10);
+};
+const extractCertDetails = (certificate, error) => ({
+  subject: certificate?.subjectName || '',
+  issuer: certificate?.issuerName || '',
+  validFrom: formatCertDate(certificate?.validStart),
+  validTo: formatCertDate(certificate?.validExpiry),
+  fingerprint: certificate?.fingerprint || '',
+  serialNumber: certificate?.serialNumber || '',
+  errorCode: String(error || ''),
+});
 
 function overrideKeyFor(url = '', certificate = null, owner = null) {
   let origin = '';
@@ -70,7 +98,7 @@ class CertificateManager {
       const nextId = q.shift();
       const next = this.pending.get(nextId);
       if (!next) continue;
-      if (next.overrideKey && this.allowedOverrides.has(next.overrideKey)) {
+      if (!next.nonBypassable && next.overrideKey && this.allowedOverrides.has(next.overrideKey)) {
         this.decide(nextId, true);
         continue;
       }
@@ -85,7 +113,7 @@ class CertificateManager {
           }
           return;
         }
-        if (live.overrideKey && this.allowedOverrides.has(live.overrideKey)) {
+        if (!live.nonBypassable && live.overrideKey && this.allowedOverrides.has(live.overrideKey)) {
           this.decide(nextId, true);
           return;
         }
@@ -97,22 +125,30 @@ class CertificateManager {
   }
 
   _present(entry) {
-    const { id, owner, webContents, url, error } = entry;
+    const { id, owner, webContents, url, error, nonBypassable, certDetails } = entry;
     if (!owner || owner.closed) { this.deny(id); return false; }
     this.activeByOwner.set(owner, id);
     let shown = null;
+    const options = nonBypassable
+      ? [{ label: 'Go Back', action: 'cert-deny', payload: { id } }]
+      : [
+          { label: 'Back to safety', action: 'cert-deny', payload: { id } },
+          { label: 'Proceed anyway (unsafe)', action: 'cert-allow', payload: { id } },
+        ];
+    const message = nonBypassable
+      ? `${describeCertError(error)}: ${url}. This certificate error cannot be bypassed for your security.`
+      : `${describeCertError(error)}: ${url}. Proceeding may expose your account and browsing data.`;
     try {
       shown = owner.overlay?.show?.({
         surfaceType: 'sheet', invokingWebContents: webContents,
         payload: {
           label: 'Security',
           title: 'Your connection is not private',
-          message: `${describeCertError(error)}: ${url}. Proceeding may expose your account and browsing data.`,
+          message,
+          nonBypassable: Boolean(nonBypassable),
+          certDetails,
           panelWidth: 460, panelHeight: 260,
-          options: [
-            { label: 'Back to safety', action: 'cert-deny', payload: { id } },
-            { label: 'Proceed anyway (unsafe)', action: 'cert-allow', payload: { id } },
-          ],
+          options,
         },
       });
     } catch {}
@@ -125,21 +161,26 @@ class CertificateManager {
     try { event?.preventDefault?.(); } catch {}
     if (typeof callback !== 'function') return null;
     if (!owner || owner.closed) { try { callback(false); } catch {} return null; }
+    const nonBypassable = isNonBypassableCertError(error);
+    const certDetails = extractCertDetails(certificate, error);
     const overrideKey = overrideKeyFor(url, certificate, owner);
-    if (overrideKey && this.allowedOverrides.has(overrideKey)) {
+    if (!nonBypassable && overrideKey && this.allowedOverrides.has(overrideKey)) {
       try { callback(true); } catch {}
       return 'override';
     }
     if (overrideKey) {
       for (const existing of this.pending.values()) {
-        if (existing.owner === owner && existing.overrideKey === overrideKey) {
+        if (existing.owner === owner && existing.overrideKey === overrideKey && Boolean(existing.nonBypassable) === nonBypassable) {
           this._attachCallback(existing, webContents, callback);
           return existing.id;
         }
       }
     }
     const id = `cert-${this.nextId++}`;
-    const entry = { id, owner, overrideKey, callbacks: [], webContents, url: String(url || ''), error, at: this.now() };
+    const entry = {
+      id, owner, overrideKey, nonBypassable, certDetails,
+      callbacks: [], webContents, url: String(url || ''), error, at: this.now(),
+    };
     this.pending.set(id, entry);
     this._attachCallback(entry, webContents, callback);
     if (this.activeByOwner.has(owner)) {
@@ -154,12 +195,13 @@ class CertificateManager {
   decide(id, allow) {
     const r = typeof id === 'string' ? this.pending.get(id) : null;
     if (!r) return false;
+    if (allow === true && r.nonBypassable) return false;
     this.pending.delete(id);
     const callbacks = r.callbacks.splice(0, r.callbacks.length);
     for (const item of callbacks) {
       try { item.webContents?.removeListener?.('destroyed', item.onDestroy); } catch {}
     }
-    if (allow === true && r.overrideKey) this.allowedOverrides.add(r.overrideKey);
+    if (allow === true && !r.nonBypassable && r.overrideKey) this.allowedOverrides.add(r.overrideKey);
     for (const item of callbacks) { try { item.callback(allow === true); } catch {} }
     if (this.activeByOwner.get(r.owner) === id) {
       this.activeByOwner.delete(r.owner);
@@ -171,4 +213,11 @@ class CertificateManager {
   deny(id) { return this.decide(id, false); }
 }
 
-module.exports = { CERT_MESSAGE_BY_ERROR, CertificateManager, describeCertError };
+module.exports = {
+  CERT_MESSAGE_BY_ERROR,
+  NON_BYPASSABLE_CERT_ERRORS,
+  CertificateManager,
+  describeCertError,
+  isNonBypassableCertError,
+  extractCertDetails,
+};

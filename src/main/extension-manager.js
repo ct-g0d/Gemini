@@ -4,6 +4,18 @@ const crypto = require('node:crypto');
 const execFile = require('node:util').promisify(require('node:child_process').execFile);
 const { SEARCH_ENGINES } = require('./navigation');
 
+const MAX_STORAGE_BYTES = 10 * 1024 * 1024;
+const BLOCKED_STORAGE_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+function sanitizeStorageObject(value) {
+  const out = {};
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return out;
+  for (const [k, v] of Object.entries(value)) {
+    if (!BLOCKED_STORAGE_KEYS.has(k) && v !== undefined) out[k] = v;
+  }
+  return out;
+}
+
 function hostPattern(value) {
   if (value === '<all_urls>') value = '*://*/*';
   const match = typeof value === 'string' && value.length <= 8192 && /^(https?|\*):\/\/(\*|\*\.[^/]+|[^/*]+)\/.*$/.exec(value);
@@ -30,14 +42,14 @@ function canAccess(record, url) {
   } catch { return false; }
 }
 function extensionPage(root, relative) {
-  if (typeof relative !== 'string' || !relative || relative.includes('\\')) throw new Error('扩展页面路径无效');
+  if (typeof relative !== 'string' || !relative || relative.includes('\\')) throw new Error('Invalid extension page path');
   const result = path.resolve(root, relative);
-  if (!result.startsWith(path.resolve(root) + path.sep)) throw new Error('扩展页面必须位于扩展目录内');
+  if (!result.startsWith(path.resolve(root) + path.sep)) throw new Error('Extension page must reside within the extension directory');
   return result;
 }
 async function readManifest(root) {
   const manifest = JSON.parse(await fs.readFile(path.join(root, 'manifest.json'), 'utf8'));
-  if (![2, 3].includes(manifest.manifest_version) || typeof manifest.name !== 'string' || typeof manifest.version !== 'string') throw new Error('不是有效的 Chrome 扩展');
+  if (![2, 3].includes(manifest.manifest_version) || typeof manifest.name !== 'string' || typeof manifest.version !== 'string') throw new Error('Not a valid Chrome extension');
   for (const page of [manifest.chrome_url_overrides?.newtab, (manifest.action || manifest.browser_action)?.default_popup]) {
     if (page) await fs.access(extensionPage(root, page));
   }
@@ -47,7 +59,52 @@ async function readManifest(root) {
 class ExtensionManager {
   constructor({ appController, session, directory, dialog, BrowserWindow }) {
     Object.assign(this, { appController, session, directory, dialog, BrowserWindow });
-    this.records = []; this.popups = new Map(); this.busy = false; this.requests = new Map(); this.writeChain = Promise.resolve(); this.preloadRegistered = false;
+    this.records = []; this.popups = new Map(); this.busy = false; this.requests = new Map(); this.writeChain = Promise.resolve(); this.storageChains = new Map(); this.preloadRegistered = false;
+  }
+  storagePath(key) {
+    if (typeof key !== 'string' || !/^[a-f0-9-]{36}$/.test(key)) throw new Error('Invalid extension key');
+    return path.join(this.directory, '.storage', `${key}.json`);
+  }
+  withStorageLock(key, fn) {
+    const prev = this.storageChains.get(key) || Promise.resolve();
+    const next = prev.catch(() => {}).then(fn);
+    this.storageChains.set(key, next);
+    next.finally(() => { if (this.storageChains.get(key) === next) this.storageChains.delete(key); });
+    return next;
+  }
+  async readStorage(key) {
+    try {
+      const parsed = JSON.parse(await fs.readFile(this.storagePath(key), 'utf8'));
+      return sanitizeStorageObject(parsed);
+    } catch (error) {
+      if (error.code === 'ENOENT') return {};
+      throw error;
+    }
+  }
+  async writeStorage(key, data) {
+    const serialized = JSON.stringify(sanitizeStorageObject(data));
+    if (Buffer.byteLength(serialized, 'utf8') > MAX_STORAGE_BYTES) throw new Error('Extension storage exceeds 10 MB');
+    const file = this.storagePath(key);
+    await fs.mkdir(path.dirname(file), { recursive: true });
+    const tmp = `${file}.tmp`;
+    await fs.writeFile(tmp, serialized, 'utf8');
+    await fs.rename(tmp, file);
+  }
+  resolveTargetUrl(record, rawUrl) {
+    if (typeof rawUrl !== 'string' || !rawUrl.trim()) throw new Error('Invalid tab URL');
+    let parsed;
+    try { parsed = new URL(rawUrl.trim()); } catch { throw new Error('Invalid tab URL'); }
+    if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+      if (parsed.username || parsed.password) throw new Error('Invalid tab URL');
+      return parsed.href;
+    }
+    if (parsed.protocol === 'chrome-extension:' && parsed.hostname === record.id) {
+      const rel = decodeURIComponent(parsed.pathname.replace(/^\/+/, ''));
+      if (!rel || rel.includes('\\')) throw new Error('Invalid extension page path');
+      extensionPage(path.join(this.directory, record.key), rel);
+      return parsed.href;
+    }
+    throw new Error('URL scheme is not allowed');
   }
   ensurePreloadRegistered() {
     if (this.preloadRegistered || typeof this.session?.registerPreloadScript !== 'function') return;
@@ -72,7 +129,7 @@ class ExtensionManager {
   async initialize() {
     try { this.records = JSON.parse(await fs.readFile(path.join(this.directory, 'installed.json'), 'utf8')); }
     catch (error) { if (error.code !== 'ENOENT') throw error; }
-    if (!Array.isArray(this.records) || this.records.some((r) => !/^[a-f0-9-]{36}$/.test(r.key))) throw new Error('扩展安装记录无效');
+    if (!Array.isArray(this.records) || this.records.some((r) => !/^[a-f0-9-]{36}$/.test(r.key))) throw new Error('Invalid extension registry');
     const enabled = this.records.filter((r) => r.enabled);
     if (enabled.length) this.ensurePreloadRegistered();
     await Promise.all(enabled.map((r) => this.load(r).catch((e) => { r.error = e.message; })));
@@ -83,11 +140,11 @@ class ExtensionManager {
     record.id = extension.id; record.manifest = extension.manifest; delete record.error;
   }
   async fetch(record, sender, args) {
-    if (typeof args.id !== 'string' || args.id.length > 64 || !canAccess(record, args.url)) throw new Error('尚未授权访问此网站');
-    if (args.body && (!(args.body instanceof Uint8Array) || args.body.byteLength > 64 * 1024 * 1024)) throw new Error('请求内容超过 64 MB');
-    if (!['follow', 'error', 'manual', undefined].includes(args.redirect)) throw new Error('无效的重定向选项');
+    if (typeof args.id !== 'string' || args.id.length > 64 || !canAccess(record, args.url)) throw new Error('Access to this site has not been granted');
+    if (args.body && (!(args.body instanceof Uint8Array) || args.body.byteLength > 64 * 1024 * 1024)) throw new Error('Request body exceeds 64 MB');
+    if (!['follow', 'error', 'manual', undefined].includes(args.redirect)) throw new Error('Invalid redirect option');
     const key = `${sender.id}:${args.id}`;
-    if (this.requests.has(key)) throw new Error('重复的请求');
+    if (this.requests.has(key)) throw new Error('Duplicate request');
     const headers = new Headers(args.headers || []);
     for (const name of [...headers.keys()]) if (/^(host|cookie|cookie2|connection|origin|referer|content-length|sec-.*)$/i.test(name)) headers.delete(name);
     const controller = new AbortController(), timer = setTimeout(() => controller.abort(), 120000);
@@ -95,11 +152,11 @@ class ExtensionManager {
     let url = args.url, method = args.method || 'GET', body = args.body;
     try {
       for (let redirects = 0; redirects <= 20; redirects++) {
-        if (!record.enabled || !canAccess(record, url)) throw new Error('尚未授权访问此网站');
+        if (!record.enabled || !canAccess(record, url)) throw new Error('Access to this site has not been granted');
         const res = await this.session.fetch(url, { method, headers, body, redirect: 'manual', credentials: args.credentials === 'include' ? 'include' : 'omit', cache: args.cache, signal: controller.signal });
         if ([301, 302, 303, 307, 308].includes(res.status) && res.headers.has('location') && args.redirect !== 'manual') {
           await res.body?.cancel();
-          if (args.redirect === 'error') throw new Error('请求不允许重定向');
+          if (args.redirect === 'error') throw new Error('Redirects are not allowed for this request');
           const next = new URL(res.headers.get('location'), url).href;
           if (new URL(next).origin !== new URL(url).origin) { headers.delete('authorization'); headers.delete('cookie'); }
           if ((res.status === 303 && method !== 'HEAD') || ([301, 302].includes(res.status) && method === 'POST')) { method = 'GET'; body = undefined; headers.delete('content-type'); }
@@ -108,13 +165,13 @@ class ExtensionManager {
         // ponytail: buffer at most 64 MiB; use streaming IPC if larger downloads are needed.
         const chunks = []; let size = 0;
         for await (const chunk of res.body || []) {
-          if ((size += chunk.byteLength) > 64 * 1024 * 1024) { controller.abort(); throw new Error('响应内容超过 64 MB'); }
+          if ((size += chunk.byteLength) > 64 * 1024 * 1024) { controller.abort(); throw new Error('Response body exceeds 64 MB'); }
           chunks.push(Buffer.from(chunk));
         }
-        if (!record.enabled || !canAccess(record, url)) throw new Error('网站访问权限已撤销');
+        if (!record.enabled || !canAccess(record, url)) throw new Error('Site access permission was revoked');
         return { status: res.status, statusText: res.statusText, headers: [...res.headers].filter(([k]) => !/^set-cookie2?$/i.test(k)), body: Buffer.concat(chunks), url, redirected: redirects > 0 };
       }
-      throw new Error('重定向次数过多');
+      throw new Error('Too many redirects');
     } finally { clearTimeout(timer); this.requests.delete(key); }
   }
   list() {
@@ -130,10 +187,10 @@ class ExtensionManager {
   }
   allows(url) { try { const u = new URL(url); return u.protocol === 'chrome-extension:' && Boolean(this.session.extensions.getExtension(u.hostname)); } catch { return false; } }
   async import(owner, kind) {
-    if (!['directory', 'zip'].includes(kind)) throw new Error('无效的导入类型');
+    if (!['directory', 'zip'].includes(kind)) throw new Error('Invalid import type');
     owner.beginNativeDialog?.();
     let selected;
-    try { selected = await this.dialog.showOpenDialog(owner.browserWindow, { title: '导入扩展', properties: [kind === 'zip' ? 'openFile' : 'openDirectory'], ...(kind === 'zip' ? { filters: [{ name: '扩展 ZIP', extensions: ['zip'] }] } : {}) }); }
+    try { selected = await this.dialog.showOpenDialog(owner.browserWindow, { title: 'Import Extension', properties: [kind === 'zip' ? 'openFile' : 'openDirectory'], ...(kind === 'zip' ? { filters: [{ name: 'Extension ZIP', extensions: ['zip'] }] } : {}) }); }
     finally { owner.endNativeDialog?.(); }
     if (selected.canceled) return false;
     const key = crypto.randomUUID(), destination = path.join(this.directory, key);
@@ -154,16 +211,16 @@ class ExtensionManager {
       for (const item of await fs.readdir(source, { withFileTypes: true })) if (item.isDirectory()) candidates.push(path.join(source, item.name), path.join(source, item.name, 'dist'));
       let root;
       for (const c of candidates) { try { await fs.access(path.join(c, 'manifest.json')); root = c; break; } catch {} }
-      if (!root) throw new Error('未找到 manifest.json；请选择扩展成品目录');
+      if (!root) throw new Error('manifest.json not found; select a built extension directory');
       const manifest = await readManifest(root), permissions = [...(manifest.permissions || []), ...(manifest.host_permissions || [])];
       owner.beginNativeDialog?.();
       let approval;
-      try { approval = await this.dialog.showMessageBox(owner.browserWindow, { type: 'question', title: '安装扩展', message: `安装 ${manifest.name} ${manifest.version}？`, detail: `请求权限：${permissions.join('、') || '无'}\n扩展将在普通浏览窗口运行。Electron 仅支持部分 Chrome 扩展 API。`, buttons: ['取消', '安装'], defaultId: 0, cancelId: 0 }); }
+      try { approval = await this.dialog.showMessageBox(owner.browserWindow, { type: 'question', title: 'Install Extension', message: `Install ${manifest.name} ${manifest.version}?`, detail: `Requested permissions: ${permissions.join(', ') || 'None'}\nExtensions run in standard browser windows. Electron supports a subset of Chrome extension APIs.`, buttons: ['Cancel', 'Install'], defaultId: 0, cancelId: 0 }); }
       finally { owner.endNativeDialog?.(); }
       if (approval.response !== 1) { await fs.rm(destination, { recursive: true, force: true }); return false; }
       if (root !== destination) {
         const staging = destination + '-copy';
-        await fs.cp(root, staging, { recursive: true, filter: async (p) => { if ((await fs.lstat(p)).isSymbolicLink()) throw new Error('扩展目录不支持符号链接'); return true; } });
+        await fs.cp(root, staging, { recursive: true, filter: async (p) => { if ((await fs.lstat(p)).isSymbolicLink()) throw new Error('Symbolic links are not supported in extension directories'); return true; } });
         await fs.rm(destination, { recursive: true, force: true });
         await fs.rename(staging, destination);
       }
@@ -176,7 +233,7 @@ class ExtensionManager {
   }
   async change(key, action) {
     const record = this.records.find((r) => r.key === key);
-    if (!record || !['enable', 'disable', 'remove'].includes(action)) throw new Error('无效的扩展操作');
+    if (!record || !['enable', 'disable', 'remove'].includes(action)) throw new Error('Invalid extension action');
     if (action === 'enable') { await this.load(record); record.enabled = true; }
     else {
       record.enabled = false;
@@ -191,34 +248,45 @@ class ExtensionManager {
       if (action === 'remove') this.records = this.records.filter((item) => item !== record);
     }
     await this.save();
-    if (action === 'remove') await fs.rm(path.join(this.directory, record.key), { recursive: true, force: true });
+    if (action === 'remove') {
+      await fs.rm(path.join(this.directory, record.key), { recursive: true, force: true });
+      await fs.rm(this.storagePath(record.key), { force: true });
+    }
     return true;
   }
   async popup(owner, key) {
     const record = this.records.find((r) => r.key === key && r.enabled && !r.error);
     const relative = (record?.manifest.action || record?.manifest.browser_action)?.default_popup;
-    if (!relative) throw new Error('扩展没有可用的弹出窗口');
+    if (!relative) throw new Error('Extension does not have a popup page');
     owner.noteOwnedFocusHandoff?.(350);
-    const win = new this.BrowserWindow({ parent: owner.browserWindow, width: 390, height: 520, resizable: false, show: false, autoHideMenuBar: true, title: record.manifest.name, webPreferences: { partition: this.session.partition || 'persist:main', sandbox: true, contextIsolation: true, nodeIntegration: false } });
+    const win = new this.BrowserWindow({ parent: owner.browserWindow, width: 390, height: 520, minWidth: 300, minHeight: 240, maxWidth: 800, maxHeight: 800, resizable: true, show: false, autoHideMenuBar: true, title: record.manifest.name, webPreferences: { partition: this.session.partition || 'persist:main', sandbox: true, contextIsolation: true, nodeIntegration: false } });
     this.popups.set(win, { owner, record, tab: owner.tabs.getActive() });
     win.on('closed', () => this.popups.delete(win));
     win.on('blur', () => win.close());
-    win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+    win.webContents.setWindowOpenHandler((details) => {
+      if (typeof details?.url === 'string' && !owner.closed) {
+        try {
+          const parsed = new URL(details.url);
+          if (parsed.protocol === 'http:' || parsed.protocol === 'https:') owner.createTab(parsed.href, true);
+        } catch {}
+      }
+      return { action: 'deny' };
+    });
     win.webContents.on('will-navigate', (event, url) => { if (!url.startsWith(`chrome-extension://${record.id}/`)) event.preventDefault(); });
     win.once('ready-to-show', () => win.show());
     try { await win.loadURL(`chrome-extension://${record.id}/${relative}`); } catch (error) { win.close(); throw error; }
     return true;
   }
   async bridge(event, method, args = {}) {
-    if (typeof method !== 'string' || !args || typeof args !== 'object' || Array.isArray(args)) throw new Error('无效的扩展调用参数');
+    if (typeof method !== 'string' || !args || typeof args !== 'object' || Array.isArray(args)) throw new Error('Invalid extension call arguments');
     const frame = event.senderFrame;
-    if (!frame || frame !== event.sender.mainFrame || event.sender.session !== this.session || !this.allows(frame.url)) throw new Error('不受信任的扩展调用');
+    if (!frame || frame !== event.sender.mainFrame || event.sender.session !== this.session || !this.allows(frame.url)) throw new Error('Untrusted extension call');
     const record = this.records.find((r) => r.id === new URL(frame.url).hostname && r.enabled);
-    if (!record) throw new Error('扩展未启用');
+    if (!record) throw new Error('Extension is not enabled');
     const context = [...this.popups].find(([w]) => w.webContents === event.sender)?.[1] || null;
     let owner = context?.owner || null;
     if (!owner) for (const w of this.appController.windows.values()) if ([...w.tabs.tabs.values()].some((t) => t.view?.webContents === event.sender)) { owner = w; break; }
-    if (!owner || owner.privateMode) throw new Error('扩展无法访问此窗口');
+    if (!owner || owner.privateMode) throw new Error('Extension cannot access this window');
     if (method === 'network.fetch') return this.fetch(record, event.sender, args);
     if (method === 'network.abort') { this.requests.get(`${event.sender.id}:${args.id}`)?.controller.abort(); return; }
     const permissions = [...(record.manifest.permissions || []), ...(record.granted || [])];
@@ -239,7 +307,7 @@ class ExtensionManager {
       if (granted) return true;
       owner.beginNativeDialog?.();
       let result;
-      try { result = await this.dialog.showMessageBox(owner.browserWindow, { title: '扩展权限', message: `允许 ${record.manifest.name} 访问以下内容？`, detail: [...(requested.length ? ['浏览器书签'] : []), ...origins].join('\n'), buttons: ['拒绝', '允许'], defaultId: 0, cancelId: 0 }); }
+      try { result = await this.dialog.showMessageBox(owner.browserWindow, { title: 'Extension Permissions', message: `Allow ${record.manifest.name} to access the following?`, detail: [...(requested.length ? ['Browser bookmarks'] : []), ...origins].join('\n'), buttons: ['Deny', 'Allow'], defaultId: 0, cancelId: 0 }); }
       finally { owner.endNativeDialog?.(); }
       if (result.response !== 1) return false;
       record.granted = [...new Set([...(record.granted || []), ...requested])];
@@ -261,15 +329,101 @@ class ExtensionManager {
       const tab = context.tab;
       return tab && !tab.destroyed ? [{ id: tab.view?.webContents.id, active: true, url: tab.url, title: tab.title, favIconUrl: tab.favicon }] : [];
     }
+    if (method === 'tabs.create') {
+      const url = args.url === undefined ? '' : this.resolveTargetUrl(record, args.url);
+      const active = args.active !== false;
+      const tabId = owner.createTab(url, active);
+      const tab = typeof tabId === 'string' ? owner.tabs.getTab?.(tabId) : null;
+      return { id: tab?.view?.webContents?.id ?? tabId, active, url: tab?.url || url, title: tab?.title || '' };
+    }
+    if (method === 'tabs.update') {
+      const hasTabId = args.tabId !== undefined && args.tabId !== null;
+      let tab;
+      if (hasTabId) {
+        if (typeof args.tabId !== 'number' || !Number.isInteger(args.tabId)) throw new Error('Invalid tab id');
+        tab = [...owner.tabs.tabs.values()].find((t) => !t.destroyed && t.view?.webContents?.id === args.tabId) || null;
+        if (!tab) throw new Error(`No tab with id: ${args.tabId}`);
+      } else {
+        tab = owner.tabs.getActive?.() || null;
+      }
+      let resolvedUrl;
+      if (args.url !== undefined) {
+        resolvedUrl = this.resolveTargetUrl(record, args.url);
+        const isTargetActive = !hasTabId || tab === owner.tabs.getActive?.();
+        if (isTargetActive) {
+          owner.tabs.navigateActive(resolvedUrl);
+          tab = owner.tabs.getActive?.() || tab;
+        } else {
+          Object.assign(tab, { localPage: null, localSection: null, localUrl: '', url: resolvedUrl, _mainFrameLoading: true, loading: true, loadProgress: 0.12, failed: false, crashed: false });
+          if (typeof tab.view?.webContents?.loadURL === 'function') Promise.resolve(tab.view.webContents.loadURL(resolvedUrl)).catch(() => {});
+          owner.tabs.notify?.();
+        }
+      }
+      if (!tab) return null;
+      const active = tab === owner.tabs.getActive?.();
+      const canReadTabInfo = permissions.includes('tabs') || Boolean(context && permissions.includes('activeTab') && (tab === context.tab || active));
+      return canReadTabInfo
+        ? { id: tab.view?.webContents?.id, active, url: tab.url || resolvedUrl || '', title: tab.title || '' }
+        : { id: tab.view?.webContents?.id, active };
+    }
+    if (method === 'runtime.openOptionsPage') {
+      const page = record.manifest.options_ui?.page || record.manifest.options_page;
+      if (!page) throw new Error('Extension does not have an options page');
+      await fs.access(extensionPage(path.join(this.directory, record.key), page));
+      const url = new URL(page, `chrome-extension://${record.id}/`).href;
+      owner.createTab(url, true);
+      return true;
+    }
+    if (method.startsWith('storage.local.') && permissions.includes('storage')) {
+      return this.withStorageLock(record.key, async () => {
+        if (method === 'storage.local.get') {
+          const data = await this.readStorage(record.key);
+          const { keys } = args;
+          if (keys === undefined || keys === null) return JSON.parse(JSON.stringify(data));
+          if (typeof keys === 'string') return Object.hasOwn(data, keys) ? { [keys]: JSON.parse(JSON.stringify(data[keys])) } : {};
+          if (Array.isArray(keys)) {
+            const out = {};
+            for (const k of keys) if (typeof k === 'string' && !BLOCKED_STORAGE_KEYS.has(k) && Object.hasOwn(data, k)) out[k] = data[k];
+            return JSON.parse(JSON.stringify(out));
+          }
+          if (typeof keys === 'object') {
+            const out = sanitizeStorageObject(keys);
+            for (const k of Object.keys(out)) if (Object.hasOwn(data, k)) out[k] = data[k];
+            return JSON.parse(JSON.stringify(out));
+          }
+          throw new Error('Invalid storage.local.get keys');
+        }
+        if (method === 'storage.local.set') {
+          if (!args.items || typeof args.items !== 'object' || Array.isArray(args.items)) throw new Error('Invalid storage.local.set items');
+          const data = await this.readStorage(record.key);
+          Object.assign(data, sanitizeStorageObject(args.items));
+          await this.writeStorage(record.key, data);
+          return;
+        }
+        if (method === 'storage.local.remove') {
+          const list = typeof args.keys === 'string' ? [args.keys] : (Array.isArray(args.keys) ? args.keys : null);
+          if (!list) throw new Error('Invalid storage.local.remove keys');
+          const data = await this.readStorage(record.key);
+          for (const k of list) if (typeof k === 'string' && !BLOCKED_STORAGE_KEYS.has(k)) delete data[k];
+          await this.writeStorage(record.key, data);
+          return;
+        }
+        if (method === 'storage.local.clear') {
+          await this.writeStorage(record.key, {});
+          return;
+        }
+        throw new Error('Unauthorized or unsupported extension API');
+      });
+    }
     if (method === 'search.query' && permissions.includes('search')) {
-      if (typeof args.text !== 'string' || args.text.length > 8192 || !['CURRENT_TAB', 'NEW_TAB', 'NEW_WINDOW', undefined].includes(args.disposition)) throw new Error('搜索参数无效');
+      if (typeof args.text !== 'string' || args.text.length > 8192 || !['CURRENT_TAB', 'NEW_TAB', 'NEW_WINDOW', undefined].includes(args.disposition)) throw new Error('Invalid search parameters');
       const url = `${SEARCH_ENGINES[this.appController.store.getSettings()?.search?.engine] || SEARCH_ENGINES.Google}${encodeURIComponent(args.text)}`;
       if (args.disposition === 'NEW_WINDOW') this.appController.createWindow({ ensureInitialTab: false }).createTab(url, true);
       else if (args.disposition === 'NEW_TAB') owner.createTab(url, true);
       else owner.tabs.navigateActive(url);
       return;
     }
-    throw new Error('未授权或尚未支持的扩展 API');
+    throw new Error('Unauthorized or unsupported extension API');
   }
 }
 module.exports = { ExtensionManager, extensionPage, readManifest, hostCovers, canAccess };

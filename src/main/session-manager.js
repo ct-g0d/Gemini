@@ -7,21 +7,74 @@ const FIREFOX_AUTH_VERSION = '137.0';
 const BG_RESOURCE_TYPES = new Set(['xhr', 'media', 'webSocket', 'object']);
 const HTTPS_UPGRADE_TTL_MS = 10_000;
 const HTTPS_FALLBACK_TTL_MS = 5 * 60_000;
-// Native C++ URL patterns for Chromium's network service — 0 JS calls on 99.9% of web requests!
-const AD_URL_PATTERNS = [
-  '*://*.doubleclick.net/*', '*://*.googlesyndication.com/*', '*://*.googleadservices.com/*',
-  '*://*.adservice.google.com/*', '*://*.adnxs.com/*', '*://*.adsrvr.org/*', '*://*.amazon-adsystem.com/*',
-  '*://*.criteo.com/*', '*://*.outbrain.com/*', '*://*.taboola.com/*', '*://*.scorecardresearch.com/*',
-  '*://*.quantserve.com/*', '*://*.hotjar.com/*', '*://*.mixpanel.com/*', '*://*.segment.io/*',
-  '*://*.moatads.com/*', '*://*.rubiconproject.com/*', '*://*.pubmatic.com/*', '*://*.openx.net/*',
-];
+// Native C++ URL patterns for Chromium's network service — 0 JS calls on 99%+ of web requests!
 const AD_HOST_SUFFIXES = [
-  'doubleclick.net', 'googlesyndication.com', 'googleadservices.com',
-  'adservice.google.com', 'adnxs.com', 'adsrvr.org', 'amazon-adsystem.com',
-  'criteo.com', 'outbrain.com', 'taboola.com', 'scorecardresearch.com',
-  'quantserve.com', 'hotjar.com', 'mixpanel.com', 'segment.io',
-  'moatads.com', 'rubiconproject.com', 'pubmatic.com', 'openx.net',
+  'doubleclick.net', 'googlesyndication.com', 'googleadservices.com', 'adservice.google.com',
+  'pagead2.googlesyndication.com', 'tpc.googlesyndication.com', 'google-analytics.com', 'googletagmanager.com',
+  'adnxs.com', 'adsrvr.org', 'amazon-adsystem.com', 'criteo.com', 'criteo.net',
+  'outbrain.com', 'taboola.com', 'scorecardresearch.com', 'quantserve.com', 'quantcount.com',
+  'hotjar.com', 'mixpanel.com', 'segment.io', 'segment.com', 'moatads.com',
+  'rubiconproject.com', 'pubmatic.com', 'openx.net', 'casalemedia.com', 'indexww.com',
+  'smartadserver.com', 'adform.net', 'adroll.com', 'advertising.com', 'bidswitch.net',
+  'bluekai.com', 'chartbeat.com', 'chartbeat.net', 'clicktale.net', 'comscore.com',
+  'contextweb.com', 'crazyegg.com', 'demdex.net', 'doubleverify.com', 'exelator.com',
+  'eyeota.net', 'flashtalking.com', 'fullstory.com', 'heapanalytics.com', 'iasds01.com',
+  'adsafeprotected.com', 'imrworldwide.com', 'intentiq.com', 'krxd.net', 'liadm.com',
+  'lijit.com', 'liveintent.com', 'lkqd.net', 'mathtag.com', 'media.net',
+  'mediavine.com', 'mgid.com', 'ml314.com', 'newrelic.com', 'nr-data.net',
+  'omtrdc.net', 'onetrust.com', 'optimizely.com', 'parsely.com', 'permutive.com',
+  'pixel.wp.com', 'popads.net', 'popcash.net', 'propellerads.com', 'revcontent.com',
+  'rfihub.com', 'rlcdn.com', 'sharethrough.com', 'simpli.fi', 'skimresources.com',
+  'spotxchange.com', 'tapad.com', 'teads.tv', 'tidaltv.com', 'tremorhub.com',
+  'tribalfusion.com', 'turn.com', 'yieldmo.com', 'zemanta.com', 'zedo.com',
+  '3lift.com', '33across.com', 'amplitude.com', 'branch.io', 'bugsnag.com',
+  'clarity.ms', 'connect.facebook.net', 'bat.bing.com', 'analytics.tiktok.com', 'ads-twitter.com',
+  'static.ads-twitter.com', 'sc-static.net', 'tr.snapchat.com', 'ct.pinterest.com', 'px.ads.linkedin.com',
 ];
+const AD_URL_PATTERNS = AD_HOST_SUFFIXES.map((d) => `*://*.${d}/*`);
+const MULTI_PART_PUBLIC_SUFFIXES = new Set([
+  'co.uk', 'org.uk', 'gov.uk', 'ac.uk', 'com.au', 'net.au', 'org.au', 'co.jp', 'ne.jp', 'or.jp',
+  'com.br', 'com.cn', 'net.cn', 'org.cn', 'com.hk', 'com.tw', 'co.kr', 'co.in', 'com.sg', 'co.nz',
+  'com.mx', 'com.tr', 'com.ua', 'com.ar', 'co.za', 'com.my', 'com.ph', 'com.vn', 'com.pk',
+]);
+function extractRegistrableDomain(hostname = '') {
+  const h = String(hostname || '').toLowerCase().replace(/\.$/, '');
+  if (!h || h === 'localhost' || /^\d+(?:\.\d+){3}$/.test(h) || h.includes(':')) return h;
+  const parts = h.split('.');
+  if (parts.length <= 2) return h;
+  const lastTwo = parts.slice(-2).join('.');
+  if (MULTI_PART_PUBLIC_SUFFIXES.has(lastTwo) && parts.length >= 3) return parts.slice(-3).join('.');
+  return lastTwo;
+}
+function isThirdPartyRequest(requestUrl = '', firstPartyUrl = '') {
+  if (!requestUrl || !firstPartyUrl) return false;
+  try {
+    const req = new URL(requestUrl);
+    const top = new URL(firstPartyUrl);
+    if (!['http:', 'https:'].includes(req.protocol) || !['http:', 'https:'].includes(top.protocol)) return false;
+    const reqDom = extractRegistrableDomain(req.hostname);
+    const topDom = extractRegistrableDomain(top.hostname);
+    return Boolean(reqDom && topDom && reqDom !== topDom);
+  } catch { return false; }
+}
+function normalizeAllowlistHost(raw = '') {
+  let s = String(typeof raw === 'string' ? raw : (raw?.origin || '')).trim().toLowerCase();
+  if (!s) return '';
+  try {
+    const u = new URL(s.includes('://') ? s : `https://${s}`);
+    if (u.protocol === 'http:' || u.protocol === 'https:') s = u.hostname.toLowerCase();
+  } catch {}
+  return s.replace(/^www\./, '').replace(/\.$/, '');
+}
+function isOriginAllowlisted(firstPartyUrl = '', exceptions = []) {
+  if (!firstPartyUrl || !Array.isArray(exceptions) || !exceptions.length) return false;
+  const host = normalizeAllowlistHost(firstPartyUrl);
+  if (!host) return false;
+  return exceptions.some((raw) => {
+    const entry = normalizeAllowlistHost(raw);
+    return Boolean(entry && (host === entry || host.endsWith(`.${entry}`)));
+  });
+}
 const AUTH_HEADER_URLS = [
   'https://accounts.google.com/*', 'https://accounts.google.co.uk/*', 'https://accounts.google.co.jp/*',
   'https://accounts.google.co.in/*', 'https://accounts.google.co.kr/*', 'https://accounts.google.ca/*',
@@ -118,6 +171,7 @@ class SessionManager {
       privatePermissionManager: null, privateDownloadManager: null, normalPermissionManager: null, normalDownloadManager: null,
       normalProxyReady: Promise.resolve(true), privateProxyReady: Promise.resolve(true),
       normalProxySettled: true, privateProxySettled: true,
+      containerSessions: new Map(),
       headerGuardedSessions: new WeakSet(), observedSessions: new WeakSet(), httpsStateBySession: new WeakMap(),
       googleAuthWebContentsIds: new Set(), firefoxUaWebContentsIds: new Set(), trackedWebContents: new WeakSet(),
       wcNetworkActivity: new Map(), _headerFilterWildcard: new WeakMap(),
@@ -295,6 +349,8 @@ class SessionManager {
     const httpsOnly = Boolean(pv.httpsOnly);
     const sendDnt = Boolean(pv.doNotTrack);
     const sendGpc = Boolean(pv.gpc);
+    const block3p = Boolean(pv.blockThirdPartyCookies);
+    const adblockExceptions = Array.isArray(pv.adblockExceptions) ? pv.adblockExceptions : [];
 
     if (typeof s.webRequest.onBeforeRequest === 'function') {
       const filter = httpsOnly ? { urls: ['http://*/*', ...AD_URL_PATTERNS] } : { urls: AD_URL_PATTERNS };
@@ -313,23 +369,53 @@ class SessionManager {
           }
         }
         if (details?.resourceType !== 'mainFrame' && this.ublockEnabledProvider?.() && (!httpsOnly || isAdUrl(url))) {
-          this.onBlockedRequest?.(details.webContentsId, url);
-          return cb({ cancel: true });
+          const topUrl = details?.frame?.top?.url || details?.referrer || '';
+          if (!isOriginAllowlisted(topUrl, adblockExceptions)) {
+            this.onBlockedRequest?.(details.webContentsId, url);
+            return cb({ cancel: true });
+          }
         }
         cb({});
       });
     }
 
-    this._installBeforeSendHeaders(s, { ua, sendDnt, sendGpc });
+    this._installBeforeSendHeaders(s, { ua, sendDnt, sendGpc, blockThirdPartyCookies: block3p });
+    this._installHeadersReceived(s, { blockThirdPartyCookies: block3p });
   }
 
-  _installBeforeSendHeaders(s, { ua = this.userAgentProvider?.() || '', sendDnt = false, sendGpc = false } = {}) {
+  _installHeadersReceived(s, { blockThirdPartyCookies = false } = {}) {
+    if (!s?.webRequest || typeof s.webRequest.onHeadersReceived !== 'function') return;
+    // Never overwrite or clear main.js's guardDefaultSessionCookies listener on defaultSession.
+    if (s === this.sessionModule.defaultSession) return;
+    if (!blockThirdPartyCookies) {
+      try { s.webRequest.onHeadersReceived(null); } catch {}
+      return;
+    }
+    s.webRequest.onHeadersReceived({ urls: ['http://*/*', 'https://*/*'] }, (details, cb) => {
+      const url = details?.url || '';
+      const wcId = Number.isInteger(details?.webContentsId) ? details.webContentsId : null;
+      if (details?.resourceType === 'mainFrame' || isGoogleAuthUrl(url) || isLoopbackUrl(url) || (wcId !== null && this.googleAuthWebContentsIds.has(wcId))) return cb({});
+      const topUrl = details?.frame?.top?.url || details?.referrer || '';
+      if (!topUrl || !isThirdPartyRequest(url, topUrl)) return cb({});
+      const resp = details?.responseHeaders;
+      if (!resp || typeof resp !== 'object') return cb({});
+      let stripped = false;
+      const next = {};
+      for (const [k, v] of Object.entries(resp)) {
+        if (k.toLowerCase() === 'set-cookie') { stripped = true; continue; }
+        next[k] = v;
+      }
+      cb(stripped ? { responseHeaders: next } : {});
+    });
+  }
+
+  _installBeforeSendHeaders(s, { ua = this.userAgentProvider?.() || '', sendDnt = false, sendGpc = false, blockThirdPartyCookies = false } = {}) {
     if (!s?.webRequest || typeof s.webRequest.onBeforeSendHeaders !== 'function') return;
     const normalUa = ua || browserUserAgent();
     const hintEntries = Object.entries(clientHintHeaders(normalUa));
     const hintNames = new Set(hintEntries.map(([n]) => n.toLowerCase()));
     const authUa = googleAuthUserAgent();
-    const wildcard = Boolean(sendDnt || sendGpc || this.googleAuthWebContentsIds.size > 0 || this.firefoxUaWebContentsIds.size > 0);
+    const wildcard = Boolean(sendDnt || sendGpc || blockThirdPartyCookies || this.googleAuthWebContentsIds.size > 0 || this.firefoxUaWebContentsIds.size > 0);
     this._headerFilterWildcard.set(s, wildcard);
     const filter = wildcard ? { urls: ['http://*/*', 'https://*/*'] } : { urls: AUTH_HEADER_URLS };
     s.webRequest.onBeforeSendHeaders(filter, (details, cb) => {
@@ -356,7 +442,13 @@ class SessionManager {
           restoredUa = true;
         }
       }
-      if (restoredUa || loopback || !(sendDnt || sendGpc)) {
+      if (blockThirdPartyCookies && details?.resourceType !== 'mainFrame' && !loopback) {
+        const topUrl = details?.frame?.top?.url || details?.referrer || '';
+        if (topUrl && isThirdPartyRequest(url, topUrl)) {
+          for (const k in headers) if (k.toLowerCase() === 'cookie') delete headers[k];
+        }
+      }
+      if (restoredUa || loopback || !(sendDnt || sendGpc || blockThirdPartyCookies)) {
         for (const k in headers) if (hintNames.has(k.toLowerCase())) delete headers[k];
         for (const [k, v] of hintEntries) headers[k] = v;
       }
@@ -366,23 +458,30 @@ class SessionManager {
     });
   }
 
+  getAllSessions() {
+    const out = [this.sessionModule.defaultSession, this.normalSession, this.privateSession];
+    for (const entry of this.containerSessions.values()) if (entry?.session) out.push(entry.session);
+    return out.filter(Boolean);
+  }
+
+  getAdblockRuleCount() { return AD_HOST_SUFFIXES.length; }
+
   _syncHeaderFilter() {
     let pv = {};
     try { pv = this.privacySettingsProvider?.() || {}; } catch {}
     const sendDnt = Boolean(pv.doNotTrack);
     const sendGpc = Boolean(pv.gpc);
-    const wantWildcard = Boolean(sendDnt || sendGpc || this.googleAuthWebContentsIds.size > 0 || this.firefoxUaWebContentsIds.size > 0);
+    const block3p = Boolean(pv.blockThirdPartyCookies);
+    const wantWildcard = Boolean(sendDnt || sendGpc || block3p || this.googleAuthWebContentsIds.size > 0 || this.firefoxUaWebContentsIds.size > 0);
     const ua = this.userAgentProvider?.() || '';
-    for (const s of [this.sessionModule.defaultSession, this.normalSession, this.privateSession]) {
+    for (const s of this.getAllSessions()) {
       if (!s || this._headerFilterWildcard.get(s) === wantWildcard) continue;
-      this._installBeforeSendHeaders(s, { ua, sendDnt, sendGpc });
+      this._installBeforeSendHeaders(s, { ua, sendDnt, sendGpc, blockThirdPartyCookies: block3p });
     }
   }
 
   applyPrivacy() {
-    this.applyPrivacyTo(this.sessionModule.defaultSession);
-    this.applyPrivacyTo(this.normalSession);
-    this.applyPrivacyTo(this.privateSession);
+    for (const s of this.getAllSessions()) this.applyPrivacyTo(s);
     return true;
   }
 
@@ -401,8 +500,9 @@ class SessionManager {
   }
 
   applySpellCheck() {
-    this.applySpellCheckTo(this.normalSession);
-    this.applySpellCheckTo(this.privateSession);
+    for (const s of this.getAllSessions()) {
+      if (s !== this.sessionModule.defaultSession) this.applySpellCheckTo(s);
+    }
     return true;
   }
 
@@ -461,7 +561,53 @@ class SessionManager {
     if (!s || typeof s.setProxy !== 'function') return Promise.resolve(false);
     try { return Promise.resolve(s.setProxy(this.proxyConfig())).then(() => true).catch(() => false); } catch { return Promise.resolve(false); }
   }
-  applyProxy() { return Promise.all([this.applyProxyTo(this.sessionModule.defaultSession), this.applyProxyTo(this.normalSession), this.applyProxyTo(this.privateSession)]).then((r) => r.some(Boolean)); }
+  applyProxy() { return Promise.all(this.getAllSessions().map((s) => this.applyProxyTo(s))).then((r) => r.some(Boolean)); }
+
+  partitionForContainer(containerId, { temporary = false } = {}) {
+    const safe = String(containerId || '').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 48);
+    if (!safe) return this.normalPartition;
+    return temporary ? `container-temp-${safe}` : `persist:container-${safe}`;
+  }
+
+  ensureContainerSession(containerId, { temporary = false } = {}) {
+    const key = String(containerId || '').trim();
+    if (!key) return { session: this.getNormalSession(), partition: this.normalPartition };
+    const existing = this.containerSessions.get(key);
+    if (existing) return existing;
+    this.getNormalSession();
+    const partition = this.partitionForContainer(key, { temporary });
+    const s = this.sessionModule.fromPartition(partition, { cache: !temporary });
+    this.applySpellCheckTo(s);
+    this.configureSessionHeaders(s);
+    installLocalFiles(s);
+    const pm = this.normalPermissionManager;
+    const dm = this.normalDownloadManager || this.createDownloadManager({ session: s, privateMode: false });
+    pm?.install?.(s);
+    dm?.install?.(s, { privateMode: false });
+    if (this.proxyConfig().mode !== 'system') this.applyProxyTo(s).catch(() => {});
+    const entry = { session: s, partition, permissionManager: pm, downloadManager: dm, temporary: Boolean(temporary) };
+    this.containerSessions.set(key, entry);
+    return entry;
+  }
+
+  async removeContainerSession(containerId) {
+    const key = String(containerId || '').trim();
+    if (!key) return false;
+    const entry = this.containerSessions.get(key);
+    this.containerSessions.delete(key);
+    const targets = [];
+    if (entry?.session) targets.push(entry.session);
+    else {
+      try { targets.push(this.sessionModule.fromPartition(this.partitionForContainer(key, { temporary: false }), { cache: true })); } catch {}
+      try { targets.push(this.sessionModule.fromPartition(this.partitionForContainer(key, { temporary: true }), { cache: false })); } catch {}
+    }
+    for (const s of targets) {
+      for (const fn of [() => s?.clearStorageData?.(), () => s?.clearCache?.(), () => s?.clearAuthCache?.(), () => s?.clearHostResolverCache?.(), () => s?.clearCodeCaches?.()]) {
+        try { await fn(); } catch {}
+      }
+    }
+    return targets.length > 0;
+  }
 
   getNormalSession() {
     if (!this.normalSession) { const c = this.createSession(this.normalPartition, false); this.normalSession = c.session; this.normalPermissionManager = c.permissionManager; this.normalDownloadManager = c.downloadManager; }
@@ -486,4 +632,8 @@ class SessionManager {
   async clearPrivateNow() { while (this.privateReferenceCount > 0) await this.releasePrivateSession(); return true; }
 }
 
-module.exports = { SessionManager, browserAcceptLanguages, browserUserAgent, clientHintHeaders, isGoogleAuthUrl, googleAuthUserAgent };
+module.exports = {
+  SessionManager, browserAcceptLanguages, browserUserAgent, clientHintHeaders,
+  isGoogleAuthUrl, googleAuthUserAgent, extractRegistrableDomain, isThirdPartyRequest,
+  normalizeAllowlistHost, isOriginAllowlisted, AD_HOST_SUFFIXES,
+};

@@ -78,13 +78,38 @@ function registerPasswordIpc({ ipcMain, appController, safeStorage, filePath }) 
       return [...records.filter(r => r !== prev), { id: prev?.id || crypto.randomUUID(), origin: entry.origin, username: entry.username, password: entry.password }];
     });
   });
-  ipcMain.handle('passwords:fill', async (event, username = '') => {
+  ipcMain.handle('passwords:fill', async (event, arg = '') => {
     ownerFor(event, true);
-    if (typeof username !== 'string' || username.length > 1024) throw new Error('Invalid username');
+    let username = '';
+    let requestedOrigin = null;
+    let requestedId = null;
+    if (typeof arg === 'string') {
+      username = arg;
+    } else if (arg && typeof arg === 'object') {
+      if (arg.username !== undefined && typeof arg.username !== 'string') throw new Error('Invalid username');
+      username = arg.username || '';
+      if (arg.origin !== undefined && typeof arg.origin !== 'string') throw new Error('Invalid origin');
+      requestedOrigin = arg.origin || null;
+      if (arg.id !== undefined && typeof arg.id !== 'string') throw new Error('Invalid password id');
+      requestedId = arg.id || null;
+    } else if (arg != null) {
+      throw new Error('Invalid username');
+    }
+    if (username.length > 1024) throw new Error('Invalid username');
     const origin = originOf(event.sender), matches = (await read()).filter(r => r.origin === origin);
     ownerFor(event, true);
     if (originOf(event.sender) !== origin) return null;
-    const selected = username ? matches.find(r => r.username === username) : matches.length === 1 ? matches[0] : null;
+    if (requestedOrigin && requestedOrigin !== origin) return null;
+    if (!requestedId && !username && matches.length > 1) {
+      return { multiple: true, accounts: matches.map(m => ({ id: m.id, username: m.username })) };
+    }
+    const selected = requestedId
+      ? matches.find(r => r.id === requestedId)
+      : username
+        ? matches.find(r => r.username === username)
+        : matches.length === 1
+          ? matches[0]
+          : null;
     return selected ? { username: selected.username, password: selected.password } : null;
   });
   ipcMain.handle('passwords:list', async event => (ownerFor(event), (await read()).map(({ id, origin, username }) => ({ id, origin, username }))));

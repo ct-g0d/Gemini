@@ -101,7 +101,7 @@ const FAVICON_DL = vecSvg(VEC.download); const FAVICON_GLOBE = vecSvg(VEC.globe)
 const NTP_TILES = [ { title: 'Wikipedia',   url: 'https://wikipedia.org' }, { title: 'GitHub',      url: 'https://github.com' }, { title: 'Helium',      url: 'https://helium.computer' },
 { title: 'MDN Docs',    url: 'https://developer.mozilla.org' }, { title: 'Hacker News', url: 'https://news.ycombinator.com' },
 { title: 'NTS Radio',   url: 'https://nts.live/infinite-mixtapes' }, { title: 'Can I use',   url: 'https://caniuse.com/view-transitions' }, { title: 'Settings',    url: 'helium://settings/appearance' },
-]; let appState = null; let omniItems = []; let omniIndex = -1; let omniReqSeq = 0; let omniForQuery = ''; let omniArrowSelected = false; let omniOriginalInput = ''; let pendingOverlayFocusEl = null; let overlayFocusSeq = 0; let lastActiveTabId = null; let lastActiveUrl = null; let dragTabId = null; let tabDrag = null;
+]; let appState = null; let omniItems = []; let omniIndex = -1; let omniReqSeq = 0; let omniSuggestTimer = 0; let omniForQuery = ''; let omniArrowSelected = false; let omniOriginalInput = ''; let pendingOverlayFocusEl = null; let overlayFocusSeq = 0; let lastActiveTabId = null; let lastActiveUrl = null; let dragTabId = null; let horizontalDragCanceled = false; let tabDrag = null;
 let pendingRenderState = null; let verticalInitialized = false; let knownVerticalTabIds = new Set(); let lastVerticalRenderSig = ''; let verticalHoverBlockUntil = 0;
 let verticalFloatTimer = null; let splitDropTimer = null; let splitDropPendingSide = null; let toastTimer = null; let zenTopTimer = null; let zenSideTimer = null; let zenWindowTimer = null;
 let zenHoverTimer = null; let zenLastCursor = null; let zenSideContextOpen = false; let overlaySidebarHovered = false; let overlayZenTopHovered = false; let overlayWarmedForEdge = false; let progressTimer = null; let progressResetTimer = null; let lastProgressTabId = null;
@@ -742,7 +742,7 @@ showTabHoverCard(tid, el);
 }); el.addEventListener('mouseleave', () => scheduleHideTabHoverCard(75));
 if (!isVertical) {
 el.addEventListener('dragstart', (e) => {
-hideTabHoverCard(); dragTabId = tabId; el.classList.add('is-dragging');
+hideTabHoverCard(); dragTabId = tabId; horizontalDragCanceled = false; el.classList.add('is-dragging');
 if (e.dataTransfer) {
 e.dataTransfer.effectAllowed = 'move';
 try { e.dataTransfer.setData('text/plain', tabId); } catch {} }
@@ -758,8 +758,25 @@ el.addEventListener('drop', (e) => {
 e.preventDefault(); e.stopPropagation(); const pos = el.classList.contains('is-drag-over-after') ? 'after' : 'before'; const srcId = dragTabId; dragTabId = null; clearTabDragIndicators();
 cancelSplitDropHover(); const srcTab = (appState?.tabs || []).find((x) => x.id === srcId); const cur = liveTab();
 if (srcId && srcId !== tabId && Boolean(srcTab?.pinned) === Boolean(cur.pinned)) api.reorderTab(srcId, tabId, pos); });
-el.addEventListener('dragend', () => { dragTabId = null; clearTabDragIndicators(); cancelSplitDropHover(); }); }
+el.addEventListener('dragend', (e) => {
+const srcId = dragTabId; const canceled = horizontalDragCanceled; dragTabId = null; horizontalDragCanceled = false; clearTabDragIndicators(); cancelSplitDropHover();
+if (!srcId || canceled) return;
+const srcTab = (appState?.tabs || []).find((x) => x.id === srcId);
+if (srcTab && !srcTab.pinned && (appState?.tabs?.length || 0) > 1 && isOutsideDetachThreshold(e)) api.detachTab?.(srcId); }); }
 return el; }
+function isOutsideDetachThreshold(ev) {
+if (!ev || typeof ev.clientX !== 'number' || typeof ev.clientY !== 'number') return false;
+return ev.clientX < -48 || ev.clientX > window.innerWidth + 48 || ev.clientY < -48 || ev.clientY > window.innerHeight + 48; }
+async function saveActivePageAsPdf() {
+if (typeof api.printToPdf !== 'function') return;
+try {
+const res = await api.printToPdf?.();
+if (!res || res.canceled) return;
+if (res.ok === false || res.error) { showToast(`Save PDF failed: ${res.error || 'error'}`); return; }
+const savedPath = String(res.filePath || res.path || res.fileName || res.filename || '').trim();
+const name = savedPath ? savedPath.split(/[\\/]/).pop() : '';
+showToast(name ? `Saved PDF: ${name}` : 'Saved PDF');
+} catch (err) { showToast(`Save PDF failed: ${err?.message || 'error'}`); } }
 let lastVerticalStructSig = ''; let lastLocationDisplayKey = ''; let atmoRectsDirty = true;
 function renderVerticalStrip() {
 const pinnedBox = $('vertical-pinned'); const sep = $('vertical-pinned-sep'); const list = $('vertical-tabstrip');
@@ -873,14 +890,15 @@ btn.addEventListener('click', () => api.navigate(bm.url)); btn.addEventListener(
 btn.addEventListener('contextmenu', (e) => { e.preventDefault(); e.stopPropagation(); openBookmarkContextMenu(bm, e.clientX, e.clientY); });
 bar.appendChild(btn); } }
 async function renderOmnibox(raw) {
-const reqSeq = ++omniReqSeq; const popup = $('omnibox-popup'); const bar = $('location-bar'); const rawStr = String(raw || ''); syncInputHasValue();
+const reqSeq = ++omniReqSeq; if (omniSuggestTimer) { clearTimeout(omniSuggestTimer); omniSuggestTimer = 0; }
+const popup = $('omnibox-popup'); const bar = $('location-bar'); const rawStr = String(raw || ''); syncInputHasValue();
 omniItems = []; omniIndex = -1; omniArrowSelected = false; omniForQuery = rawStr.trim();
 if (!bar.classList.contains('is-focused') && !bar.classList.contains('has-input')) { popup.hidden = true; bar.setAttribute('aria-expanded', 'false'); return; }
 const sr = (appState && appState.settings && appState.settings.search) || {}; const engine = ['Google', 'Bing', 'Baidu', 'DuckDuckGo', 'Ecosia'].includes(sr.defaultEngine) ? sr.defaultEngine : 'Google';
 const q = rawStr.trim(); const items = [];
+const isUrlQuery = q ? looksLikeDirectUrl(q) : false;
 if (q) {
-const isUrl = looksLikeDirectUrl(q);
-items.push({ kind: isUrl ? 'url' : 'search', primary: q, secondary: isUrl ? 'Visit' : `Search with ${engine}`, tag: null, action: () => api.navigate(q) }); }
+items.push({ kind: isUrlQuery ? 'url' : 'search', primary: q, secondary: isUrlQuery ? 'Visit' : `Search with ${engine}`, tag: null, action: () => api.navigate(q) }); }
 if (sr.localBookmarks !== false && appState && Array.isArray(appState.bookmarks)) {
 const ql = q.toLowerCase();
 for (const bm of appState.bookmarks) {
@@ -894,7 +912,10 @@ if (items.some((x) => x.secondary === h.url)) continue; items.push({ kind: 'hist
 } }
 if (reqSeq !== omniReqSeq) return;
 omniItems = items.slice(0, 7); omniIndex = omniItems.length ? 0 : -1; omniForQuery = q; omniArrowSelected = false;
+const paintPopup = ({ preserveSelection = false } = {}) => {
 if (!omniItems.length) { popup.hidden = true; bar.setAttribute('aria-expanded', 'false'); return; }
+if (!preserveSelection) omniIndex = 0;
+else if (omniIndex < 0 || omniIndex >= omniItems.length) omniIndex = 0;
 popup.innerHTML = '';
 omniItems.forEach((it, idx) => {
 const row = document.createElement('div'); row.className = 'h-omni-row' + (idx === omniIndex ? ' is-selected' : '');
@@ -911,8 +932,32 @@ if (topOmni) {
 const cand = topOmni.kind === 'url' ? (/^https?:\/\//i.test(topOmni.primary) ? topOmni.primary : `https://${topOmni.primary}`) : (isRemoteUrl(topOmni.secondary) ? topOmni.secondary : '');
 if (cand && /^https?:/i.test(cand)) api.preconnect?.(cand);
 }
-scheduleOverlayMirror(); }
-function closeOmnibox() { ++omniReqSeq; $('omnibox-popup').hidden = true; $('location-bar').setAttribute('aria-expanded', 'false'); omniItems = []; omniIndex = -1; omniForQuery = ''; omniArrowSelected = false; scheduleOverlayMirror(); }
+scheduleOverlayMirror(); };
+paintPopup();
+if (sr.remoteSuggestions === true && !appState?.incognito && !appState?.privateMode && q.length >= 2 && !isUrlQuery && typeof api.querySearchSuggestions === 'function') {
+omniSuggestTimer = setTimeout(async () => {
+omniSuggestTimer = 0;
+if (reqSeq !== omniReqSeq) return;
+if (!bar.classList.contains('is-focused') && !bar.classList.contains('has-input')) return;
+let suggs = null;
+try { suggs = await api.querySearchSuggestions?.(q); } catch { return; }
+if (reqSeq !== omniReqSeq) return;
+if (!bar.classList.contains('is-focused') && !bar.classList.contains('has-input')) return;
+const arr = Array.isArray(suggs) ? suggs : (Array.isArray(suggs?.suggestions) ? suggs.suggestions : []);
+const seen = new Set(omniItems.filter((x) => x.kind === 'search').map((x) => x.primary.toLowerCase()));
+const extras = [];
+for (const rawS of arr) {
+const text = String(typeof rawS === 'string' ? rawS : (rawS?.text || rawS?.query || '')).trim();
+if (!text || seen.has(text.toLowerCase())) continue;
+seen.add(text.toLowerCase());
+extras.push({ kind: 'search', primary: text, secondary: `Search with ${engine}`, tag: null, action: () => api.navigate(text) });
+if (extras.length >= 4) break;
+}
+if (!extras.length) return;
+omniItems = [...omniItems, ...extras];
+paintPopup({ preserveSelection: true });
+}, 160); } }
+function closeOmnibox() { ++omniReqSeq; if (omniSuggestTimer) { clearTimeout(omniSuggestTimer); omniSuggestTimer = 0; } $('omnibox-popup').hidden = true; $('location-bar').setAttribute('aria-expanded', 'false'); omniItems = []; omniIndex = -1; omniForQuery = ''; omniArrowSelected = false; scheduleOverlayMirror(); }
 function highlightOmniRow({ preview = false } = {}) {
 $('omnibox-popup').querySelectorAll('.h-omni-row').forEach((r, i) => r.classList.toggle('is-selected', i === omniIndex));
 if (preview && omniIndex >= 0 && omniItems[omniIndex]) {
@@ -1077,6 +1122,7 @@ menu.innerHTML = ` <button class="h-menu-item" data-cmd="new-tab" type="button">
 <button class="h-menu-zoom-btn" data-zoom="in" type="button" title="Zoom in">${vecSvg(VEC.add)}</button></div><div class="h-menu-zoom-sep"></div>
 <button class="h-menu-zoom-btn h-menu-zoom-btn--single" data-cmd="fullscreen" type="button" title="Full screen (F11)">${vecSvg(VEC.fullscreen)}</button></div><div class="h-menu-sep"></div>
 <button class="h-menu-item" data-cmd="print" type="button">${ic('print')}<span class="h-menu-text">Print…</span><kbd>Ctrl+P</kbd></button>
+<button class="h-menu-item" data-cmd="save-pdf" type="button">${ic('fileSave')}<span class="h-menu-text">Save as PDF…</span></button>
 <button class="h-menu-item" data-sub="find-edit" type="button">${ic('findInPage')}<span class="h-menu-text">Find and edit</span>${subArrow}</button>
 <button class="h-menu-item" data-sub="save-share" type="button">${ic('fileSave')}<span class="h-menu-text">Save and share</span>${subArrow}</button>
 <button class="h-menu-item" data-sub="more-tools" type="button">${ic('homeRepairService')}<span class="h-menu-text">More tools</span>${subArrow}</button><div class="h-menu-sep"></div>
@@ -1172,7 +1218,7 @@ const p = getAppearance(); const tab = getActiveTab(); if (cmd === 'new-tab') ap
 else if (cmd === 'new-window') api.openNewWindow?.({ incognito: false }); else if (cmd === 'new-incognito') api.openNewWindow?.({ incognito: true });
 else if (cmd === 'downloads') openInternalTab('helium://downloads'); else if (cmd === 'extensions') openInternalTab('helium://extensions'); else if (cmd === 'clear-data') openModal('delete-data');
 else if (cmd === 'fullscreen') { api.toggleFullscreen ? api.toggleFullscreen() : (document.fullscreenElement ? document.exitFullscreen?.() : document.documentElement.requestFullscreen?.()); }
-else if (cmd === 'print') (api.print ? api.print() : window.print()); else if (cmd === 'about') openInternalTab('helium://settings/about');
+else if (cmd === 'print') (api.print ? api.print() : window.print()); else if (cmd === 'save-pdf') saveActivePageAsPdf(); else if (cmd === 'about') openInternalTab('helium://settings/about');
 else if (cmd === 'settings') openInternalTab('helium://settings/appearance'); else if (cmd === 'exit') api.closeWindow();
 else if (cmd === 'bookmark-tab') openBookmarkBubble(); else if (cmd === 'toggle-bookmarks-bar') api.updateSetting('appearance', 'bookmarksBar', !p.bookmarksBar);
 else if (cmd === 'side-bookmarks') api.setSidePanel(true, 'bookmarks'); else if (cmd === 'side-customize') openInternalTab('helium://settings/appearance');
@@ -1405,25 +1451,63 @@ ${appState.extensions.map((ext) => { const eid = ext.key || ext.id; return ` <di
 el.querySelectorAll('[data-ext-id]').forEach((b) => b.addEventListener('click', () => api.toggleExtension(b.dataset.extId).then(() => { renderExtensionsBubble(el); scheduleOverlayMirror(); })));
 el.querySelector('[data-nav]').addEventListener('click', () => { closePopups(); openInternalTab('helium://extensions'); }); }
 function renderUblockBubble(el) {
-const tab = getActiveTab(); let host = 'this page';
-try { host = new URL(tab.url).hostname.replace(/^www\./, ''); } catch {}
+const tab = getActiveTab();
+const normHost = (v) => {
+let s = String(typeof v === 'string' ? v : (v?.origin || '')).trim().toLowerCase();
+if (!s) return '';
+try {
+const u = new URL(s.includes('://') ? s : `https://${s}`);
+if (u.protocol === 'http:' || u.protocol === 'https:') s = u.hostname.toLowerCase();
+} catch {}
+return s.replace(/^www\./, '').replace(/\.$/, '');
+};
+const origin = extractOrigin(tab?.url || '');
+const hasSite = /^https?:\/\//i.test(origin);
+const siteHost = hasSite ? normHost(tab?.url || '') : '';
+const host = siteHost || 'this page';
 const on = appState.ublockEnabled;
+const exceptions = Array.isArray(appState.settings?.privacy?.adblockExceptions) ? appState.settings.privacy.adblockExceptions : [];
+const matchesSite = (entry) => {
+const v = normHost(entry);
+return Boolean(v && siteHost && (v === siteHost || siteHost.endsWith(`.${v}`))); };
+const sitePaused = Boolean(siteHost) && exceptions.some(matchesSite);
+const effectiveOn = on && !sitePaused;
 el.innerHTML = `
-<div class="h-bubble-head"><span class="h-bubble-title">uBlock Origin</span><span class="h-bubble-sub">${esc(host)}</span></div>
-<button type="button" class="h-ubo-power ${on ? '' : 'is-off'}" id="ubo-power-btn" title="Toggle uBlock Origin">
+<div class="h-bubble-head"><span class="h-bubble-title">uBlock Origin</span><span class="h-bubble-sub">${esc(host)}${on && sitePaused ? ' · Paused' : ''}</span></div>
+<button type="button" class="h-ubo-power ${effectiveOn ? '' : 'is-off'}" id="ubo-power-btn" title="${on ? 'Disable blocker globally' : 'Enable blocker globally'}">
 <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 3v8M6.4 6.6a8 8 0 1 0 11.2 0"/></svg>
 </button>
 <div class="h-ubo-stats">
-<div><div class="h-ubo-num">${on ? appState.ublockBlockedPage : 0}</div><div class="h-ubo-lbl">Blocked on page</div></div>
-<div><div class="h-ubo-num">${appState.ublockBlockedTotal.toLocaleString()}</div><div class="h-ubo-lbl">Since install</div></div>
+<div><div class="h-ubo-num">${effectiveOn ? appState.ublockBlockedPage : 0}</div><div class="h-ubo-lbl">Blocked on page</div></div>
+<div><div class="h-ubo-num">${Number(appState.ublockBlockedTotal || 0).toLocaleString()}</div><div class="h-ubo-lbl">Since install</div></div>
 </div>
+${siteHost ? `<button type="button" class="h-btn" style="width:100%;" id="ubo-site-btn" ${on ? '' : 'disabled'}>${sitePaused ? `Resume on ${esc(host)}` : `Pause on ${esc(host)}`}</button>` : ''}
 <div style="display:flex;gap:6px;">
-<button type="button" class="h-btn" style="flex:1;" id="ubo-purge-btn">Filter status</button>
+<button type="button" class="h-btn" style="flex:1;" id="ubo-purge-btn">Reset stats</button>
 <button type="button" class="h-btn" style="flex:1;" data-nav="helium://extensions">Dashboard</button>
 </div>
 `;
 el.querySelector('#ubo-power-btn').addEventListener('click', () => api.toggleUblock().then(() => { renderUblockBubble(el); scheduleOverlayMirror(); }));
-el.querySelector('#ubo-purge-btn').addEventListener('click', () => { showToast('Built-in blocklist is active'); scheduleOverlayMirror(); });
+el.querySelector('#ubo-site-btn')?.addEventListener('click', () => {
+if (!siteHost) return;
+Promise.resolve(api.toggleAdblockSite?.(siteHost)).then((res) => {
+const nextList = Array.isArray(res?.exceptions) ? res.exceptions : (Array.isArray(res) ? res : null);
+const nextPaused = nextList
+? nextList.some(matchesSite)
+: (typeof res?.paused === 'boolean' ? res.paused : (typeof res?.allowlisted === 'boolean' ? res.allowlisted : !sitePaused));
+if (appState?.settings?.privacy) {
+if (nextList) appState.settings.privacy.adblockExceptions = nextList;
+else {
+const cur = Array.isArray(appState.settings.privacy.adblockExceptions) ? [...appState.settings.privacy.adblockExceptions] : [];
+const filtered = cur.filter((x) => !matchesSite(x));
+appState.settings.privacy.adblockExceptions = nextPaused ? [...filtered, siteHost] : filtered;
+}
+}
+showToast(nextPaused ? `Paused blocker on ${host}` : `Resumed blocker on ${host}`);
+renderUblockBubble(el); scheduleOverlayMirror();
+}).catch((err) => showToast(`Could not update allowlist: ${err?.message || 'error'}`)); });
+el.querySelector('#ubo-purge-btn').addEventListener('click', () => {
+Promise.resolve(api.purgeUblockFilters?.()).then(() => { if (appState) { appState.ublockBlockedTotal = 0; appState.ublockBlockedPage = 0; } showToast('Blocked request stats reset'); renderUblockBubble(el); scheduleOverlayMirror(); }).catch((err) => showToast(`Reset failed: ${err?.message || 'error'}`)); });
 el.querySelector('[data-nav]').addEventListener('click', () => { closePopups(); openInternalTab('helium://extensions'); }); }
 function positionSubmenuBeside(subEl, anchorBtn, parentMenuRect) {
 subEl.hidden = false; const ar = anchorBtn.getBoundingClientRect();
@@ -1515,7 +1599,8 @@ actions.push( { icon: 'arrowBack', label: 'Back', disabled: !tab.canGoBack, kbd:
 { sep: true }, { icon: isBookmarked ? 'starFilled' : 'star', label: isBookmarked ? 'Edit bookmark…' : 'Bookmark this page', disabled: isSpecial, kbd: 'Ctrl+D', fn: () => openBookmarkBubble() },
 { icon: 'link', label: 'Copy page URL', disabled: isSpecial, fn: () => { api.copyText(tab.url); showToast('Copied ' + tab.url); } },
 { icon: 'findInPage', label: 'Find in page…', kbd: 'Ctrl+F', fn: () => openFind() }, { icon: 'fileSave', label: 'Save page as…', fn: () => saveActivePageAsHtml() },
-{ icon: 'print', label: 'Print…', kbd: 'Ctrl+P', fn: () => (api.print ? api.print() : window.print()) }, { sep: true }, { icon: 'code', label: 'Inspect', kbd: 'Ctrl+Shift+I', fn: () => toggleDevTools() } );
+{ icon: 'print', label: 'Print…', kbd: 'Ctrl+P', fn: () => (api.print ? api.print() : window.print()) },
+{ icon: 'fileSave', label: 'Save as PDF…', disabled: isSpecial || /^helium:\/\//i.test(tab.url), fn: () => saveActivePageAsPdf() }, { sep: true }, { icon: 'code', label: 'Inspect', kbd: 'Ctrl+Shift+I', fn: () => toggleDevTools() } );
 openContextMenu(actions, e.clientX, e.clientY); }
 const TOOLBAR_HIDE_MAP = { 'btn-home': { key: 'showHome', label: 'Home button' },
 'btn-tab-search': { key: 'showTabSearch', label: 'Search tabs button' }, 'btn-downloads': { key: 'showDownloads', label: 'Downloads button' },
@@ -1622,6 +1707,7 @@ tab.groupId
 ? { icon: 'separateViews', label: 'Remove from group', fn: () => api.setTabGroup?.(tab.id, null) }
 : { icon: 'gridView', label: 'Add to new group', fn: () => api.createGroup({ tabId: tab.id }) } ); }
 const actions = [ { icon: 'add', label: 'New tab below', fn: () => api.createTab({ url: 'helium://newtab', index: idx + 1 }) }, splitItem, ...groupMenuItems,
+{ icon: 'newWindow', label: 'Move tab to new window', disabled: tabs.length <= 1, fn: () => api.detachTab?.(tab.id) },
 { sep: true }, { icon: 'refresh', label: 'Reload', fn: () => { if (tab.id !== appState.activeTabId) api.activateTab(tab.id).then(() => api.reload()); else api.reload(); } },
 { icon: 'duplicate', label: 'Duplicate', fn: () => api.duplicateTab(tab.id) }, { icon: tab.pinned ? 'unpin' : 'pin', label: tab.pinned ? 'Unpin' : 'Pin', fn: () => api.pinTab(tab.id, !tab.pinned) },
 ...(tab.pinned && pinnedUrl && pinnedUrl !== tab.url ? [ { icon: 'history', label: 'Return to pinned URL', fn: () => api.activateTab(tab.id).then(() => api.navigate(pinnedUrl)) },
@@ -1748,7 +1834,7 @@ const p = getAppearance(); if (!p.zen) return; if (zenLastCursor) evaluateZenCur
 else { closeZenTop(ZEN_HOVER_EXIT_MS); closeZenSide(ZEN_HOVER_EXIT_MS); } }
 function closeModal() {
 siteCookiesReqSeq += 1;
-$('modal-backdrop').hidden = true; $('modal-dialog').innerHTML = '';
+$('modal-backdrop').hidden = true; $('modal-dialog').innerHTML = ''; delete $('modal-dialog').dataset.modal;
 scheduleOverlayMirror(); }
 function buildQrSvg(text) {
 const size = 21; let hash = 2166136261;
@@ -1766,7 +1852,7 @@ if (on) rects.push(`<rect x="${c + 2}" y="${r + 2}" width="1" height="1"/>`); } 
 return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${size + 4} ${size + 4}" width="168" height="168" style="background:#fff;border-radius:8px;border:1px solid var(--h-border);"><g fill="#111">${rects.join('')}</g></svg>`;
 }
 function openModal(type, extra = {}) {
-closePopups(); siteCookiesReqSeq += 1; const bd = $('modal-backdrop'); const dlg = $('modal-dialog'); const tab = getActiveTab();
+closePopups(); siteCookiesReqSeq += 1; const bd = $('modal-backdrop'); const dlg = $('modal-dialog'); dlg.dataset.modal = type; const tab = getActiveTab();
 const closeHead = (title) => `<div class="h-modal-head"><h2 class="h-modal-title">${esc(title)}</h2><button type="button" class="h-loc-chip" data-modal-close aria-label="Close">${vecSvg(VEC.close)}</button></div>`;
 if (type === 'delete-data') {
 dlg.innerHTML = ` ${closeHead('Delete browsing data')} <div class="h-modal-body"><div style="display:flex;align-items:center;justify-content:space-between;"><span>Time range</span>
@@ -1847,21 +1933,46 @@ const colors = ['#3551D2', '#2E8B57', '#C96A1B', '#9B4DCA', '#BA1A1A']; dlg.inne
 </div><div class="h-modal-foot"><button type="button" class="h-btn" data-modal-close>Cancel</button><button type="button" class="h-btn h-btn--primary" id="md-cont-save">Add container</button></div>
 `; dlg.querySelector('#md-cont-save').addEventListener('click', () => { const name = dlg.querySelector('#md-cont-name').value.trim(); if (!name) return;
 const color = dlg.querySelector('input[name="cont-col"]:checked')?.value || '#3551D2'; api.addContainer?.({ name, color }); closeModal(); }); } else if (type === 'import-bookmarks') { dlg.innerHTML = `
-${closeHead('Import bookmarks')} <div class="h-modal-body"><label class="h-setting-sub">Import from</label>
+${closeHead('Import bookmarks')} <div class="h-modal-body"><label class="h-setting-sub" for="md-imp-src">Import from</label>
 <select class="h-select" id="md-imp-src"><option value="chrome">Chrome</option><option value="edge">Edge</option><option value="brave">Brave</option><option value="html">HTML file</option></select>
+<div id="md-imp-prof-wrap" hidden style="display:flex;flex-direction:column;gap:6px;"><label class="h-setting-sub" for="md-imp-prof">Browser profile</label>
+<select class="h-select" id="md-imp-prof"></select></div>
 <div class="h-setting-sub" id="md-imp-hint">Reads bookmarks from the selected browser profile.</div></div>
 <div class="h-modal-foot"><button type="button" class="h-btn" data-modal-close>Cancel</button><button type="button" class="h-btn h-btn--primary" id="md-imp-go">Import</button></div>
 `;
-const srcSel = dlg.querySelector('#md-imp-src'); const hintEl = dlg.querySelector('#md-imp-hint');
-srcSel.addEventListener('change', () => { hintEl.textContent = srcSel.value === 'html' ? 'Choose a Netscape HTML bookmarks export file.' : 'Reads bookmarks from the selected browser profile.'; });
+const srcSel = dlg.querySelector('#md-imp-src'); const profWrap = dlg.querySelector('#md-imp-prof-wrap'); const profSel = dlg.querySelector('#md-imp-prof'); const hintEl = dlg.querySelector('#md-imp-hint');
+let impProfSeq = 0;
+const loadBrowserProfiles = async (browser) => {
+const seq = ++impProfSeq;
+profWrap.hidden = true; profSel.innerHTML = '';
+if (browser === 'html') { hintEl.textContent = 'Choose a Netscape HTML bookmarks export file.'; scheduleOverlayMirror(); return; }
+hintEl.textContent = 'Reads bookmarks from the selected browser profile.';
+if (typeof api.listBrowserProfiles !== 'function') { scheduleOverlayMirror(); return; }
+try {
+const res = await api.listBrowserProfiles?.(browser);
+if (bd.hidden || seq !== impProfSeq || !dlg.contains(profSel)) return;
+const rawList = Array.isArray(res) ? res : (Array.isArray(res?.profiles) ? res.profiles : []);
+const profiles = rawList.map((p) => {
+const dir = typeof p === 'string' ? p : String(p?.profileDir || p?.dir || p?.id || p?.folder || '').trim();
+const label = typeof p === 'string' ? p : String(p?.name || p?.label || p?.displayName || dir || 'Profile').trim();
+return { dir, label }; }).filter((p) => p.dir);
+if (profiles.length > 1) {
+profSel.innerHTML = profiles.map((p) => `<option value="${esc(p.dir)}">${esc(p.label)}</option>`).join('');
+profWrap.hidden = false; hintEl.textContent = 'Select which browser profile to import bookmarks from.';
+}
+scheduleOverlayMirror();
+} catch { if (!bd.hidden && seq === impProfSeq) scheduleOverlayMirror(); } };
+srcSel.addEventListener('change', () => { loadBrowserProfiles(srcSel.value); });
+loadBrowserProfiles(srcSel.value);
 dlg.querySelector('#md-imp-go').addEventListener('click', () => {
-const src = srcSel.value; closeModal();
+const src = srcSel.value; const profileDir = !profWrap.hidden && profSel.value ? profSel.value : undefined; closeModal();
 if (src === 'html') {
 api.importBookmarks?.().then((r) => { if (r && !r.canceled) showToast(`Imported ${r.imported ?? 0} bookmarks`); }).catch((err) => showToast(`Import failed: ${err?.message || 'error'}`));
 } else if (typeof api.importBrowserBookmarks === 'function') {
-api.importBrowserBookmarks(src).then((r) => { if (r) showToast(`Imported ${r.imported ?? 0} bookmarks`); }).catch((err) => showToast(`Import failed: ${err?.message || 'error'}`));
+const call = profileDir ? api.importBrowserBookmarks(src, profileDir) : api.importBrowserBookmarks(src);
+call.then((r) => { if (r) showToast(`Imported ${r.imported ?? 0} bookmarks`); }).catch((err) => showToast(`Import failed: ${err?.message || 'error'}`));
 } else {
-api.importBrowserData?.({ source: src, bookmarks: true });
+api.importBrowserData?.({ source: src, bookmarks: true, ...(profileDir ? { profileDir } : {}) });
 } });
 } else if (type === 'add-startup-page') { dlg.innerHTML = `
 ${closeHead('Add a new startup page')}
@@ -1899,11 +2010,12 @@ showToast('Proxy settings applied'); }); } else if (type === 'load-unpacked') { 
 <div class="h-modal-foot"><button type="button" class="h-btn" data-modal-close>Cancel</button><button type="button" class="h-btn h-btn--primary" id="md-ex-save">Load</button></div>
 `; dlg.querySelector('#md-ex-save').addEventListener('click', () => { const name = dlg.querySelector('#md-ex-name').value.trim(); if (!name) return;
 api.addExtension?.({ name, version: dlg.querySelector('#md-ex-ver').value.trim() || '1.0.0', desc: dlg.querySelector('#md-ex-desc').value.trim() || 'Local unpacked extension.' }); closeModal(); });
-} else if (type === 'ext-details') { const ext = (appState.extensions || []).find((e) => (e.id && e.id === extra.extId) || (e.key && e.key === extra.extId)) || appState.extensions[0]; if (!ext) return; const extKey = ext.key || ext.id; dlg.innerHTML = `
-${closeHead(`${ext.name} — Details`)} <div class="h-modal-body"><div><strong>Version:</strong> ${esc(ext.version)}</div><div class="h-setting-sub">${esc(ext.desc || '')}</div>
-<div><strong>Status:</strong> ${ext.enabled ? 'Enabled' : 'Disabled'}${ext.builtin ? ' · Shipped with Helium' : ' · Unpacked'}</div><div><strong>Site access:</strong> On all sites</div></div>
-<div class="h-modal-foot">${ext.popup && ext.enabled && !ext.builtin ? `<button type="button" class="h-btn" id="md-ex-pop">Open popup</button>` : ''}<button type="button" class="h-btn" id="md-ex-tog">${ext.enabled ? 'Disable' : 'Enable'}</button><button type="button" class="h-btn h-btn--primary" data-modal-close>Done</button></div>
-`; dlg.querySelector('#md-ex-pop')?.addEventListener('click', () => api.manageExtension?.('popup', extKey).catch((err) => showToast(err?.message || 'Could not open popup')));
+} else if (type === 'ext-details') { const ext = (appState.extensions || []).find((e) => (e.id && e.id === extra.extId) || (e.key && e.key === extra.extId)) || appState.extensions[0]; if (!ext) return; const extKey = ext.key || ext.id; const isUbo = ext.id === 'ext-ubo' || ext.key === 'ext-ubo'; const descText = isUbo ? `Built-in network ad & tracker blocker with per-site allowlist (${Number(appState.ublockBlockedTotal || 0).toLocaleString()} requests blocked).` : (ext.desc || ''); dlg.innerHTML = `
+${closeHead(`${ext.name} — Details`)} <div class="h-modal-body"><div><strong>Version:</strong> ${esc(ext.version)}</div><div class="h-setting-sub">${esc(descText)}</div>
+<div><strong>Status:</strong> ${ext.enabled ? 'Enabled' : 'Disabled'}${ext.builtin ? ' · Built-in component' : ' · Unpacked'}</div><div><strong>Site access:</strong> On all sites</div></div>
+<div class="h-modal-foot">${isUbo ? `<button type="button" class="h-btn" id="md-ex-reset-stats">Reset stats</button>` : ''}${ext.popup && ext.enabled && !ext.builtin ? `<button type="button" class="h-btn" id="md-ex-pop">Open popup</button>` : ''}<button type="button" class="h-btn" id="md-ex-tog">${ext.enabled ? 'Disable' : 'Enable'}</button><button type="button" class="h-btn h-btn--primary" data-modal-close>Done</button></div>
+`; dlg.querySelector('#md-ex-reset-stats')?.addEventListener('click', () => { Promise.resolve(api.purgeUblockFilters?.()).then(() => { if (appState) { appState.ublockBlockedTotal = 0; appState.ublockBlockedPage = 0; } showToast('Blocked request stats reset'); if (!$('modal-backdrop').hidden && $('modal-dialog')?.dataset?.modal === 'ext-details') openModal('ext-details', extra); }).catch(() => showToast('Failed to reset stats')); });
+dlg.querySelector('#md-ex-pop')?.addEventListener('click', () => api.manageExtension?.('popup', extKey).catch((err) => showToast(err?.message || 'Could not open popup')));
 dlg.querySelector('#md-ex-tog').addEventListener('click', () => { api.toggleExtension(extKey).then(() => openModal('ext-details', extra)); }); } else if (type === 'add-bookmark') {
 const defFolder = extra.folder || 'bar'; dlg.innerHTML = `
 ${closeHead('Add bookmark')}
@@ -2455,6 +2567,14 @@ topItems.forEach((item, i) => { if (i > sourceTopIdx && i <= topDest) item.el.st
 } }
 async function finishVerticalDrag(event) {
 if (!tabDrag || tabDrag.settling) return; const finished = tabDrag; finished.settling = true; const commit = event.type === 'pointerup' && finished.moved;
+const detachTabId = finished.node?.dataset?.tabId;
+const detachTabObj = detachTabId ? (appState?.tabs || []).find((t) => t.id === detachTabId) : null;
+if (commit && !finished.isSplitGroup && detachTabObj && !detachTabObj.pinned && (appState?.tabs?.length || 0) > 1 && isOutsideDetachThreshold(event)) {
+const queued = pendingRenderState;
+clearGroupDropTargets(); clearDragVisuals(finished); tabDrag = null; pendingRenderState = null;
+const recover = () => { if (queued) render(queued); else api.getState?.().then((s) => s && render(s)).catch(() => {}); };
+Promise.resolve(api.detachTab?.(detachTabId)).then((res) => { if (res && res.ok === false) recover(); }).catch(recover);
+return; }
 const plan = commit ? finished.plan : { targetGroupId: finished.originalGroupId, topDest: finished.sourceTopIdx, childDest: finished.sourceChildIdx,
 settleOffset: 0, }; const reduced = root.dataset.reducedMotion === 'true' || matchMedia('(prefers-reduced-motion: reduce)').matches; clearGroupDropTargets();
 if (finished.moved) {
@@ -2556,14 +2676,14 @@ if (clickedTabId) api.activateTab(clickedTabId);
 hideTabHoverCard();
 const isSplitGroup = row.classList.contains('h-vsplit-group');
 tabDrag = { node: row, clickedTabId, isSplitGroup, originalGroupId: null, targetGroupId: null, topItems: null, sourceTopIdx: -1, sourceChildIdx: -1,
-origin: null, stride: 0, gap: 2, stripTop: 0, stripBottom: 0, y: e.clientY, moved: false, settling: false,
+origin: null, stride: 0, gap: 2, stripTop: 0, stripBottom: 0, x: e.clientX, y: e.clientY, moved: false, settling: false,
 lastPlanKey: '', plan: { targetGroupId: null, topDest: -1, childDest: -1, settleOffset: 0 }, };
 vTabList.querySelectorAll('.h-vtab').forEach((t) => {
 const isSel = t.dataset.tabId === clickedTabId; t.classList.toggle('is-active', isSel); t.setAttribute('aria-selected', String(isSel)); });
 try { vTabList.setPointerCapture(e.pointerId); } catch {} });
 vTabList.addEventListener('pointermove', (e) => {
 if (!tabDrag || tabDrag.settling) return; const d = tabDrag;
-if (!d.moved && Math.abs(e.clientY - d.y) < 5) return;
+if (!d.moved && Math.abs(e.clientY - d.y) < 5 && Math.abs(e.clientX - d.x) < 12) return;
 if (!d.topItems && !initVerticalDragGeometry(d)) return;
 const topPad = (d.originalGroupId && d.sourceTopIdx === 0) ? (GROUP_EXIT_RESIST + 16) : 0; const botPad = (d.originalGroupId && d.sourceTopIdx === d.topItems.length - 1) ? (GROUP_EXIT_RESIST + 16) : 0;
 const rawDelta = Math.max( d.stripTop - d.origin.top - topPad, Math.min(d.stripBottom - d.origin.bottom + botPad, e.clientY - d.y) );
@@ -2745,6 +2865,7 @@ if (isTypingKey(e.key)) closeDownloadsBubble();
 document.addEventListener('keydown', (e) => {
 const mod = e.ctrlKey || e.metaKey; const k = e.key.toLowerCase();
 if (k === 'escape') {
+if (dragTabId) { horizontalDragCanceled = true; clearTabDragIndicators(); cancelSplitDropHover(); return; }
 if (tabDrag) { finishVerticalDrag({ type: 'cancel' }); return; }
 if (!$('modal-backdrop').hidden) { closeModal(); return; }
 closePopups(); if (!$('find-bar').hidden) closeFind();
@@ -2838,7 +2959,7 @@ renderTimer = setTimeout(flushQueuedRender, 16);
 }; if (api.onState) api.onState(scheduleRender); if (api.onFocusAddress) api.onFocusAddress(() => { openZenTop(); locInput.focus(); }); if (api.onFindShortcut) api.onFindShortcut(openFind);
 if (api.onBookmarkBarShortcut) api.onBookmarkBarShortcut(() => api.updateSetting('appearance', 'bookmarksBar', !getAppearance().bookmarksBar)); if (api.onToast) api.onToast(showToast);
 if (api.onDismissDownloadsBubble) api.onDismissDownloadsBubble(() => closeDownloadsBubble());
-if (api.onBookmarkShortcut) api.onBookmarkShortcut(() => openBookmarkBubble()); if (api.onFileShortcut) api.onFileShortcut((cmd) => { if (cmd === 'save-page') api.savePage?.(); });
+if (api.onBookmarkShortcut) api.onBookmarkShortcut(() => openBookmarkBubble()); if (api.onFileShortcut) api.onFileShortcut((cmd) => { if (cmd === 'save-page') api.savePage?.(); else if (cmd === 'print-pdf') saveActivePageAsPdf(); });
 if (api.onShortcut) api.onShortcut((cmd) => {
 const p = getAppearance(); if (cmd === 'toggle-sidebar') toggleSidebarMode();
 else if (cmd === 'toggle-zen') api.updateSetting('appearance', 'zen', !p.zen); else if (cmd === 'zen-pin-top' && p.zen) api.updateSetting('appearance', 'zenTopPinned', !p.zenTopPinned);

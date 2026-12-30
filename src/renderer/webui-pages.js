@@ -124,7 +124,7 @@ overflow: hidden; } .he-nav { flex: 0 0 256px; width: 256px; padding: 12px 0 24p
 min-height: 40px; margin: 1px 8px; padding: 0 12px 0 16px; border: 0; border-radius: 8px; background: transparent; color: var(--he-muted); font: inherit; font-size: 13.5px; font-weight: 500; display: flex;
 align-items: center; gap: 16px; text-align: left; cursor: pointer; box-sizing: border-box; } .he-nav-item:hover { background: var(--he-hover); color: var(--he-text); } .he-nav-item.is-active {
 background: var(--he-accent-soft); color: var(--he-text); } .he-nav-item.is-active svg { color: var(--he-accent); } .he-nav-item svg { width: 20px; height: 20px; flex-shrink: 0; opacity: 0.9; } .he-nav-sep { height: 1px;
-margin: 8px 18px; background: var(--he-border-subtle); } /* Scrollable main column: 680px centered */ .he-main { flex: 1; min-width: 0; overflow-y: auto; padding: 16px 28px 64px; box-sizing: border-box; } .he-container {
+margin: 8px 18px; background: var(--he-border-subtle); } /* Scrollable main column: 680px centered */ .he-main { flex: 1; min-width: 0; overflow-y: auto; scrollbar-gutter: stable; padding: 16px 28px 64px; box-sizing: border-box; } .he-container {
 max-width: 680px; width: 100%; margin: 0 auto; } .he-container--wide { max-width: 960px; } /* Section title OUTSIDE card (real settings-section layout) */ .he-section { margin-bottom: 22px; } .he-section-title {
 margin: 0 0 10px 4px; font-size: 14px; font-weight: 500; color: var(--he-text); } .he-card { background: var(--he-card-bg); border-radius: 10px; box-shadow: var(--he-elevation-0); overflow: hidden; }
 .he-card--padded { padding: 16px 20px; } /* Subpage header */ .he-subpage-header { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 14px; min-height: 40px; }
@@ -138,11 +138,11 @@ background: transparent; text-align: left; font: inherit; color: inherit; } .he-
 color: var(--he-muted); line-height: 1.4; } .he-row-end { display: flex; align-items: center; gap: 8px; flex-shrink: 0; } .he-card-subsection { padding: 12px 20px 6px; font-size: 12.5px; font-weight: 500;
 color: var(--he-muted); border-top: 1px solid var(--he-border-subtle); } .he-card-subsection:first-child { border-top: 0; } /* cr-button / cr-icon-button exact radii (8px / 6px), zero pill */ .he-btn { height: 32px;
 padding: 0 14px; border-radius: 8px; border: 1px solid var(--he-border); background: transparent; color: var(--he-accent); font: inherit; font-size: 13px; font-weight: 500; white-space: nowrap; display: inline-flex;
-align-items: center; justify-content: center; gap: 6px; cursor: pointer; } .he-btn:hover { background: var(--he-hover); } .he-btn--primary { border-color: transparent; background: var(--he-accent); color: #ffffff; }
-html[data-theme="dark"] .he-btn--primary { color: #111318; } .he-btn--primary:hover { filter: brightness(1.06); background: var(--he-accent); } .he-btn--neutral { color: var(--he-text); }
-.he-btn--danger { color: #d93025; border-color: rgba(217, 48, 37, 0.35); } html[data-theme="dark"] .he-btn--danger { color: #f28b82; border-color: rgba(242, 139, 130, 0.35); }
+align-items: center; justify-content: center; gap: 6px; cursor: pointer; transition: background-color 90ms ease, border-color 90ms ease, color 90ms ease; } .he-btn:hover:not(:disabled) { background: var(--he-hover); } .he-btn:active:not(:disabled) { background: var(--he-border-subtle); } .he-btn:focus-visible { outline: 2px solid var(--he-accent); outline-offset: 1px; } .he-btn:disabled { opacity: 0.45; cursor: default; } .he-btn--primary { border-color: transparent; background: var(--he-accent); color: #ffffff; }
+html[data-theme="dark"] .he-btn--primary { color: #111318; } .he-btn--primary:hover:not(:disabled) { filter: brightness(1.06); background: var(--he-accent); } .he-btn--primary:active:not(:disabled) { filter: brightness(0.94); background: var(--he-accent); } .he-btn--neutral { color: var(--he-text); }
+.he-btn--danger { color: #d93025; border-color: rgba(217, 48, 37, 0.35); } .he-btn--danger:hover:not(:disabled) { background: rgba(217, 48, 37, 0.08); } html[data-theme="dark"] .he-btn--danger { color: #f28b82; border-color: rgba(242, 139, 130, 0.35); } html[data-theme="dark"] .he-btn--danger:hover:not(:disabled) { background: rgba(242, 139, 130, 0.12); }
 .he-btn--sm { height: 28px; padding: 0 10px; font-size: 12px; } .he-icon-btn { width: 32px; height: 32px; padding: 0; border: 0; border-radius: 6px; background: transparent; color: var(--he-muted); display: inline-flex;
-align-items: center; justify-content: center; cursor: pointer; flex-shrink: 0; } .he-icon-btn:hover { background: var(--he-hover); color: var(--he-text); } .he-icon-btn svg { width: 18px; height: 18px; }
+align-items: center; justify-content: center; cursor: pointer; flex-shrink: 0; transition: background-color 90ms ease, color 90ms ease; } .he-icon-btn:hover:not(:disabled) { background: var(--he-hover); color: var(--he-text); } .he-icon-btn:active:not(:disabled) { background: var(--he-border-subtle); color: var(--he-text); } .he-icon-btn:focus-visible { outline: 2px solid var(--he-accent); outline-offset: -1px; } .he-icon-btn:disabled { opacity: 0.45; cursor: default; } .he-icon-btn svg { width: 18px; height: 18px; }
 /* cr-toggle GM3 geometry (34x18) */ .he-switch { position: relative; width: 34px; height: 18px; border-radius: 999px; border: 1px solid var(--he-muted); background: transparent; cursor: pointer; flex-shrink: 0;
 transition: background-color 140ms ease, border-color 140ms ease; box-sizing: border-box; padding: 0; } .he-switch::after { content: ""; position: absolute; top: 2px; left: 2px; width: 12px; height: 12px;
 border-radius: 50%; background: var(--he-muted); transition: transform 140ms ease, width 140ms ease, height 140ms ease, top 140ms ease, background-color 140ms ease; } .he-switch[aria-checked="true"] {
@@ -266,7 +266,10 @@ html[data-theme="dark"] .he-dl-status--warn { color: #f28b82; } .hw-root, .he-sh
 .hw-sec-title, .he-sec-h { font-size: 15px; font-weight: 620; } .hw-row-title, .he-row-label { font-size: 14px; font-weight: 540; } .hw-row-sub, .he-row-sub { font-size: 13px; font-weight: 460; }
 .hw-btn, .hw-select, .hw-input, .he-btn, .he-select, .he-input { font-size: 13.5px; font-weight: 520; } .hw-search input, .he-search input { font-size: 14px; font-weight: 500; }
 .hw-ext-name, .he-ext-title { font-size: 14.5px; font-weight: 600; } .hw-ext-desc, .he-ext-sub { font-size: 13px; font-weight: 460; } .hw-list-title, .he-item-title { font-size: 14px; font-weight: 540; }
-.hw-list-url, .hw-list-time, .he-item-url { font-size: 12.5px; font-weight: 460; } `;
+.hw-list-url, .hw-list-time, .he-item-url { font-size: 12.5px; font-weight: 460; } .he-tabular { font-variant-numeric: tabular-nums; }
+.he-nav-item:active, .he-row--clickable:active { background: var(--he-border-subtle); }
+.he-nav-item:focus-visible, .he-row--clickable:focus-visible, .he-switch:focus-visible, .he-search-clear:focus-visible, .he-atmo-pill:focus-visible, .he-layout-card:focus-visible, .he-sp-seg-btn:focus-visible { outline: 2px solid var(--he-accent); outline-offset: -1px; }
+@media (prefers-reduced-motion: reduce) { .he-switch, .he-switch::after, .he-btn, .he-icon-btn, .he-theme-swatch-btn, .he-atmo-pill { transition: none !important; } } `;
 document.head.appendChild(style); }
 function esc(str) {
 return String(str ?? '')
@@ -309,7 +312,7 @@ function restoreFocusState(root, snap) {
 if (!snap || !snap.id || !root) return; const el = root.querySelector(`#${CSS.escape(snap.id)}`); if (!el) return;
 try { el.focus({ preventScroll: true }); } catch { try { el.focus(); } catch {} }
 if (snap.start !== null && typeof el.setSelectionRange === 'function') { try { el.setSelectionRange(snap.start, snap.end, snap.dir || undefined); } catch {} } }
-const uiState = { settingsQuery: '', shortcutsQuery: '', servicesOriginDraft: null, servicesOriginInvalid: false, noiseInputDraft: '', lastSettingsRouteKey: '', lastSettingsScrollTop: 0,
+const uiState = { settingsQuery: '', shortcutsQuery: '', noiseInputDraft: '', lastSettingsRouteKey: '', lastSettingsScrollTop: 0,
 bmFolder: 'bar', bmExpanded: new Set(['bar', 'other']), bmQuery: '', bmScrollTop: 0, spSubView: 'main',
 histQuery: '', histViewMode: 'date', histSelectedIds: new Set(), histScrollTop: 0, histRemoteResults: null, histSearchSeq: 0, lastHistRev: -1,
 dlQuery: '', dlScrollTop: 0, extQuery: '', extScrollTop: 0,
@@ -479,7 +482,15 @@ const isCur = prof.id === activeProf.id;
 return ` <div class="he-row"><div class="he-row-start"> ${profileAvatarMarkup(prof, 32)} <div class="he-row-text"><div class="he-row-label ${isCur ? 'he-row-label--strong' : ''}">${esc(prof.name)}</div>
 <div class="he-row-sub">${isCur ? 'Current profile' : 'Local profile'}</div></div></div><div style="display:flex;gap:8px;align-items:center;"> ${isCur ? '<span class="he-badge">Active</span>'
 : `<button type="button" class="he-btn he-btn--sm" data-switch-prof="${esc(prof.id)}">Switch</button>`} </div></div> `;
-}).join('')} </div></section> `; } function buildManageProfileSubpage() { const profiles = pp.profiles || [{ id: 'prof-1', name: pp.profileName || 'Person 1', color: '#3450d1', avatar: 'default' }];
+}).join('')} </div></section><section class="he-section"><div style="display:flex;align-items:center;justify-content:space-between;margin:0 0 8px 2px;"><h2 class="he-section-title" style="margin:0;">Tab containers</h2>
+<button type="button" class="he-btn he-btn--sm" id="he-add-container-btn">Add container</button></div><div class="he-card">
+${toggleHtml({ sec: 'people', key: 'containersEnabled', checked: Boolean(pp.containersEnabled), label: 'Enable tab containers', sub: 'Container tabs use isolated cookies and site storage so logins stay separated per container.', })}
+${(pp.containers || []).length ? (pp.containers || []).map((c) => ` <div class="he-row he-row--compact"><div class="he-row-start">
+<span class="he-container-icon-badge">${containerIconSvg(c.icon, c.color)}</span><div class="he-row-text"><div class="he-row-label">${esc(c.name)}</div>
+<div class="he-row-sub">Isolated cookies &amp; storage</div></div></div><div class="he-row-end">
+<button type="button" class="he-btn he-btn--sm he-btn--neutral" data-edit-container="${esc(c.id)}">Edit</button>
+<button type="button" class="he-btn he-btn--sm he-btn--danger" data-remove-container="${esc(c.id)}">Remove</button></div></div> `).join('')
+: '<div class="he-row"><span class="he-row-sub">No containers yet. Add a container to isolate cookies and storage across tabs.</span></div>'} </div></section> `; } function buildManageProfileSubpage() { const profiles = pp.profiles || [{ id: 'prof-1', name: pp.profileName || 'Person 1', color: '#3450d1', avatar: 'default' }];
 const activeProf = profiles.find((p) => p.id === pp.activeProfileId) || profiles[0]; const profColors = ['#3450d1', '#1a73e8', '#2e8b57', '#c96a1b', '#9b4dca', '#d93025', '#007b83', '#5f6368']; return `
 <div class="he-subpage-header"><div class="he-subpage-left"><button type="button" class="he-icon-btn" data-nav-sub="people" aria-label="Back to Profiles">${ICONS.arrowBack}</button>
 <h2 class="he-subpage-title">Customize profile</h2></div></div><div class="he-card"><div class="he-row"><div class="he-row-start" style="gap:14px;"> ${profileAvatarMarkup(activeProf, 48)}
@@ -537,7 +548,14 @@ return `<section class="he-section"><div style="display:flex;align-items:center;
 Privacy signals communicate your preferences, but do not determine how websites will act. Global Privacy Control is more likely to be respected than Do Not Track. </p><div class="he-card">
 ${toggleHtml({ sec: 'privacy', key: 'gpc', checked: pr.gpc !== false, label: 'Global Privacy Control', sub: 'Tell websites to not sell or share your personal data', })}
 ${toggleHtml({ sec: 'privacy', key: 'doNotTrack', checked: pr.doNotTrack, label: 'Send a "Do Not Track" signal with your browsing traffic', sub: 'Ask sites to not track you, but they\'re unlikely to comply',
-})} </div></section> `; } function buildPrivacyClearDataSubpage() { const coe = pr.clearOnExit || {}; return ` <div class="he-subpage-header"><div class="he-subpage-left">
+})} </div></section><section class="he-section"><h2 class="he-section-title">Secure DNS</h2><div class="he-card">
+${toggleHtml({ sec: 'privacy', key: 'secureDns', checked: Boolean(pr.secureDns), label: 'Use secure DNS (DNS-over-HTTPS)', sub: 'Encrypt domain lookups with your selected DNS provider', })}
+${pr.secureDns ? selectHtml({ sec: 'privacy', key: 'secureDnsProvider', value: pr.secureDnsProvider || 'OS default', label: 'DNS provider', indented: true, options: [
+{ value: 'OS default', label: 'OS default' },
+{ value: 'Cloudflare (1.1.1.1)', label: 'Cloudflare (1.1.1.1)' },
+{ value: 'Google (8.8.8.8)', label: 'Google (8.8.8.8)' },
+{ value: 'Quad9 (9.9.9.9)', label: 'Quad9 (9.9.9.9)' },
+], }) : ''} </div></section> `; } function buildPrivacyClearDataSubpage() { const coe = pr.clearOnExit || {}; return ` <div class="he-subpage-header"><div class="he-subpage-left">
 <button type="button" class="he-icon-btn" data-nav-sub="privacy" aria-label="Back to Privacy and security">${ICONS.arrowBack}</button><h2 class="he-subpage-title">Delete browsing data</h2></div></div>
 <p class="he-subpage-desc">Clear saved history, downloads, cookies, and cache</p><section class="he-section"><h2 class="he-section-title">Delete now</h2><div class="he-card"><div class="he-row">
 <div class="he-row-text"><div class="he-row-label">Time range</div></div><select class="he-select" id="he-clear-now-range" aria-label="Time range"><option value="last-hour">Last hour</option>
@@ -573,15 +591,14 @@ ${toggleHtml({ sec: 'performance', key: 'memorySaver', checked: pf.memorySaver, 
 ${pf.memorySaver ? selectHtml({ sec: 'performance', key: 'memorySaverMode', value: pf.memorySaverMode, label: 'Memory Saver intensity', indented: true, options: [
 { value: 'moderate', label: 'Moderate' }, { value: 'balanced', label: 'Balanced (Recommended)' }, { value: 'maximum',  label: 'Maximum' }, ], }) : ''}
 ${toggleHtml({ sec: 'performance', key: 'dimHibernatedTabs', checked: pf.dimHibernatedTabs !== false, label: 'Differentiate hibernated tabs', sub: 'Display hibernated tab icons in grayscale', })} </div>
-</section><section class="he-section"><h2 class="he-section-title">Speed</h2><div class="he-card">
-${toggleHtml({ sec: 'performance', key: 'preloadPages', checked: pf.preloadPages, label: 'Preload pages', sub: 'Helium preloads pages that you might visit for faster browsing and searching', })} </div>
 </section>
 `; } function buildSearchSection() { const allowedEngines = ['Google', 'Bing', 'Baidu', 'DuckDuckGo', 'Ecosia']; const currentEngine = allowedEngines.includes(sr.defaultEngine) ? sr.defaultEngine : 'Google'; const engineOptions = [
 { value: 'Google', label: 'Google' }, { value: 'Bing', label: 'Bing' }, { value: 'Baidu', label: 'Baidu' }, { value: 'DuckDuckGo', label: 'DuckDuckGo' }, { value: 'Ecosia', label: 'Ecosia' }, ]; return ` <section class="he-section"><h2 class="he-section-title">Search engine</h2>
 <div class="he-card"> ${selectHtml({ sec: 'search', key: 'defaultEngine', value: currentEngine, label: 'Search engine used in the address bar', options: engineOptions, })} </div></section>
 <section class="he-section"><h2 class="he-section-title">Address bar</h2><div class="he-card"><div class="he-card-subsection">Local suggestions</div>
 ${toggleHtml({ sec: 'search', key: 'localHistory', checked: sr.localHistory !== false, label: 'Show browsing history', indented: true, })}
-${toggleHtml({ sec: 'search', key: 'localBookmarks', checked: sr.localBookmarks !== false, label: 'Show bookmarks', indented: true, })} </div></section>
+${toggleHtml({ sec: 'search', key: 'localBookmarks', checked: sr.localBookmarks !== false, label: 'Show bookmarks', indented: true, })}
+${toggleHtml({ sec: 'search', key: 'remoteSuggestions', checked: sr.remoteSuggestions === true, label: 'Remote search suggestions', sub: 'Off by default. Sends non-URL queries typed in the address bar to your selected search engine.', })} </div></section>
 `; } function buildDefaultBrowserSection() { const isDef = Boolean(s.defaultBrowser?.isDefault); return ` <section class="he-section"><h2 class="he-section-title">Default browser</h2><div class="he-card">
 <div class="he-row"><div class="he-row-text"><div class="he-row-label">${isDef ? 'Helium is your default browser' : 'Make Helium your default browser'}</div></div>
 <button type="button" class="he-btn ${isDef ? '' : 'he-btn--primary'}" id="he-default-browser-btn"> ${isDef ? 'Default browser' : 'Make default'} </button></div></div></section>
@@ -594,9 +611,9 @@ ${st.mode === 'specific' ? ` ${pages.map((p, idx) => ` <div class="he-row he-row
 <div class="he-row he-row--indented he-row--compact" style="justify-content:flex-start;gap:8px;"><button type="button" class="he-btn he-btn--sm" data-open-modal="add-startup-page">Add a new page</button>
 <button type="button" class="he-btn he-btn--sm he-btn--neutral" id="he-startup-use-current">Use current pages</button></div> ` : ''} </div></section> `; }
 function buildLanguagesSection() {
-return ` <section class="he-section"><h2 class="he-section-title">Languages</h2><div class="he-card"> ${selectHtml({ sec: 'languages', key: 'uiLanguage', value: lg.uiLanguage, label: 'Preferred languages', options: [
-{ value: 'English (United States)', label: 'English (United States)' }, { value: 'English (United Kingdom)', label: 'English (United Kingdom)' }, { value: 'Deutsch',                  label: 'Deutsch' },
-{ value: 'Français',                 label: 'Français' }, { value: '日本語',                    label: '日本語' }, ], })} </div></section> `; }
+return ` <section class="he-section"><h2 class="he-section-title">Languages</h2><div class="he-card">
+${toggleHtml({ sec: 'languages', key: 'spellCheck', checked: Boolean(lg.spellCheck), label: 'Check spelling while you type', sub: 'Uses the built-in browser spell checker for editable text fields', })}
+</div></section> `; }
 function buildDownloadsSection() {
 return ` <section class="he-section"><h2 class="he-section-title">Downloads</h2><div class="he-card"><div class="he-row"><div class="he-row-text"><div class="he-row-label">Location</div>
 <div class="he-row-sub">${esc(dl.location)}</div></div><button type="button" class="he-btn" data-open-modal="download-location">Change</button></div> ${toggleHtml({
@@ -791,17 +808,22 @@ if (homeCustomInp) { homeCustomInp.addEventListener('change', () => api.updateSe
 const spPos = scope.querySelector('#he-side-panel-pos');
 if (spPos) { spPos.addEventListener('change', () => api.updateSetting('appearance', 'sidePanelRight', spPos.value === 'right')); }
 const fontsBtn = scope.querySelector('[data-open-custom-fonts]');
-if (fontsBtn) { fontsBtn.addEventListener('click', () => { showWebUiDialog({ title: 'Customize fonts',
+if (fontsBtn) { fontsBtn.addEventListener('click', () => {
+const curMin = Math.max(0, Math.min(24, Math.round(Number(ap.minFontSize) || 0)));
+showWebUiDialog({ title: 'Customize fonts',
 bodyHtml: ` <label style="display:flex;justify-content:space-between;align-items:center;"><span>Standard / Sans-serif font</span><select class="he-select" id="dlg-font-sans">
 ${['Segoe UI', 'Inter', 'Arial', 'Roboto'].map((f) => `<option ${ap.fontSans === f ? 'selected' : ''}>${f}</option>`).join('')} </select></label>
 <label style="display:flex;justify-content:space-between;align-items:center;"><span>Serif font</span><select class="he-select" id="dlg-font-serif">
 ${['Times New Roman', 'Georgia', 'Merriweather'].map((f) => `<option ${ap.fontSerif === f ? 'selected' : ''}>${f}</option>`).join('')} </select></label>
 <label style="display:flex;justify-content:space-between;align-items:center;"><span>Fixed-width font</span><select class="he-select" id="dlg-font-fixed">
-${['Consolas', 'Cascadia Mono', 'JetBrains Mono', 'Courier New'].map((f) => `<option ${ap.fontFixed === f ? 'selected' : ''}>${f}</option>`).join('')} </select></label> `,
+${['Consolas', 'Cascadia Mono', 'JetBrains Mono', 'Courier New'].map((f) => `<option ${ap.fontFixed === f ? 'selected' : ''}>${f}</option>`).join('')} </select></label>
+<label style="display:flex;justify-content:space-between;align-items:center;gap:12px;"><span>Minimum font size</span><span style="display:inline-flex;align-items:center;gap:6px;"><input type="number" class="he-input he-tabular" id="dlg-font-min" min="0" max="24" step="1" value="${curMin}" style="width:76px;" aria-label="Minimum font size in pixels" /><span class="he-row-sub" style="margin:0;">px</span></span></label>
+<div class="he-row-sub" style="margin:2px 0 0;">Font family and minimum size changes apply to newly opened tabs.</div> `,
 footHtml: `<button type="button" class="he-btn" data-he-dlg-close>Close</button><button type="button" class="he-btn he-btn--primary" id="dlg-fonts-save">Save</button>`, onMount(bd, close) {
 bd.querySelector('#dlg-fonts-save').addEventListener('click', async () => {
+const minSize = Math.max(0, Math.min(24, Math.round(Number(bd.querySelector('#dlg-font-min').value) || 0)));
 await api.updateSetting('appearance', 'fontSans', bd.querySelector('#dlg-font-sans').value); await api.updateSetting('appearance', 'fontSerif', bd.querySelector('#dlg-font-serif').value);
-await api.updateSetting('appearance', 'fontFixed', bd.querySelector('#dlg-font-fixed').value); close(); showToast('Font preferences updated'); }); }, });
+await api.updateSetting('appearance', 'fontFixed', bd.querySelector('#dlg-font-fixed').value); await api.updateSetting('appearance', 'minFontSize', minSize); close(); showToast('Font preferences updated (applies to new tabs)'); }); }, });
 }); }
 const activeProfForWire = (pp.profiles || []).find((p) => p.id === pp.activeProfileId) || (pp.profiles || [])[0]; const manageNameInp = scope.querySelector('#he-manage-prof-name');
 if (manageNameInp && activeProfForWire) {
@@ -951,25 +973,6 @@ if (res === true || res?.ok === true) showToast('Passwords exported');
 } catch (err) { showToast(err?.message || 'Export failed'); }
 });
 wirePwRemove(scope);
-scope.querySelectorAll('[data-push-mode]').forEach((r) => {
-r.addEventListener('change', () => {
-pr.pushServerMode = r.dataset.pushMode; renderSettingsMainContent(scope); api.updateSetting('privacy', 'pushServerMode', r.dataset.pushMode);
-if (r.dataset.pushMode === 'custom') { scope.querySelector('#he-push-custom-input')?.focus(); }
-}); }); const pushCustom = scope.querySelector('#he-push-custom-input');
-if (pushCustom) { pushCustom.addEventListener('change', () => api.updateSetting('privacy', 'customPushServer', pushCustom.value.trim())); }
-const originInp = scope.querySelector('#he-services-origin-input');
-if (originInp) {
-originInp.addEventListener('input', () => {
-uiState.servicesOriginDraft = originInp.value; const v = originInp.value.trim(); let ok = !v;
-if (v) { try { const u = new URL(v); ok = u.protocol === 'https:' && Boolean(u.host); } catch { ok = false; } }
-uiState.servicesOriginInvalid = !ok; originInp.classList.toggle('he-input--invalid', !ok); });
-originInp.addEventListener('change', () => {
-const v = originInp.value.trim() || 'https://services.helium.imput.net';
-try {
-const u = new URL(v);
-if (u.protocol === 'https:' && u.host) {
-uiState.servicesOriginDraft = null; uiState.servicesOriginInvalid = false; api.updateSetting('privacy', 'servicesOrigin', u.origin); showToast('Updated Helium services endpoint'); }
-} catch {} }); }
 const noiseInp = scope.querySelector('#he-noise-ex-input'); const noiseAdd = scope.querySelector('#he-noise-ex-add');
 if (noiseInp) noiseInp.addEventListener('input', () => { uiState.noiseInputDraft = noiseInp.value; });
 if (noiseAdd && noiseInp) {
@@ -1065,18 +1068,23 @@ slotEl.querySelector('#he-ext-unpacked')?.addEventListener('click', () => {
 if (ctx.api.manageExtension) ctx.api.manageExtension('import-directory').then((r) => { if (r) ctx.showToast('Extension loaded'); }); else window.__heliumModal?.('load-unpacked');
 });
 slotEl.querySelector('#he-ext-zip')?.addEventListener('click', () => { ctx.api.manageExtension?.('import-zip').then((r) => { if (r) ctx.showToast('Extension imported from .zip'); }); });
-slotEl.querySelector('#he-ext-update')?.addEventListener('click', () => { ctx.api.listExtensions?.(); ctx.showToast('Extensions checked; built-in filters active'); }); }
+slotEl.querySelector('#he-ext-update')?.addEventListener('click', () => { ctx.api.listExtensions?.(); ctx.showToast('Extensions checked; built-in blocker active'); }); }
 function renderGrid(mainEl) {
 const prevTop = mainEl.scrollTop || uiState.extScrollTop || 0;
 const q = uiState.extQuery.trim().toLowerCase(); const filtered = exts.filter((e) => !q || e.name.toLowerCase().includes(q) || (e.desc || '').toLowerCase().includes(q));
 mainEl.innerHTML = ` <div class="he-container he-container--wide"><div class="he-ext-grid"> ${filtered.map((ext) => {
 const extKey = ext.key || ext.id;
+const isUbo = ext.id === 'ext-ubo' || ext.key === 'ext-ubo';
+const descHtml = isUbo
+? `Built-in network ad &amp; tracker blocker with per-site allowlist (<span class="he-tabular">${Number(ctx.appState.ublockBlockedTotal || 0).toLocaleString()}</span> requests blocked).`
+: esc(ext.desc);
 return ` <article class="he-ext-card"><div class="he-ext-card-main">
-<div class="he-ext-icon-box" title="${ext.builtin ? 'Helium built-in component extension' : ''}"> ${(ext.id === 'ext-ubo' || ext.key === 'ext-ubo') ? ICONS.ubo : ICONS.extensions}
-${ext.builtin ? `<span class="he-ext-helium-badge" title="Managed by Helium services">${HELIUM_BADGE_STAR}</span>` : ''} </div><div class="he-row-text">
+<div class="he-ext-icon-box" title="${ext.builtin ? 'Built-in browser component' : ''}"> ${isUbo ? ICONS.ubo : ICONS.extensions}
+${ext.builtin ? `<span class="he-ext-helium-badge" title="Built-in browser component">${HELIUM_BADGE_STAR}</span>` : ''} </div><div class="he-row-text">
 <div style="display:flex;align-items:baseline;gap:8px;flex-wrap:wrap;"><span class="he-row-label he-row-label--strong" style="font-size:14px;">${esc(ext.name)}</span>
-<span class="he-row-sub" style="margin:0;">${esc(ext.version)}</span></div><div class="he-row-sub" style="margin-top:6px;">${esc(ext.desc)}</div></div></div><div class="he-ext-footer"><div style="display:flex;gap:8px;flex-wrap:wrap;">
+<span class="he-row-sub he-tabular" style="margin:0;">${esc(ext.version)}</span></div><div class="he-row-sub" style="margin-top:6px;">${descHtml}</div></div></div><div class="he-ext-footer"><div style="display:flex;gap:8px;flex-wrap:wrap;">
 <button type="button" class="he-btn he-btn--sm" data-ext-details="${esc(extKey)}">Details</button>
+${isUbo ? `<button type="button" class="he-btn he-btn--sm he-btn--neutral" data-ext-reset-stats="${esc(extKey)}">Reset stats</button>` : ''}
 ${(ext.popup && ext.enabled && !ext.builtin) ? `<button type="button" class="he-btn he-btn--sm he-btn--neutral" data-ext-popup="${esc(extKey)}">Open popup</button>` : ''}
 ${ext.builtin ? '' : `<button type="button" class="he-btn he-btn--sm he-btn--danger" data-ext-remove="${esc(extKey)}">Remove</button>`} </div>
 <button type="button" class="he-switch" role="switch" aria-checked="${ext.enabled}" aria-label="Enable ${esc(ext.name)}" data-ext-toggle="${esc(extKey)}"></button></div></article> `;
@@ -1085,6 +1093,8 @@ ${ext.builtin ? '' : `<button type="button" class="he-btn he-btn--sm he-btn--dan
 mainEl.querySelectorAll('[data-ext-toggle]').forEach((b) => { b.addEventListener('click', () => ctx.api.toggleExtension(b.dataset.extToggle)); }); mainEl.querySelectorAll('[data-ext-remove]').forEach((b) => {
 b.addEventListener('click', () => ctx.api.removeExtension(b.dataset.extRemove)); }); mainEl.querySelectorAll('[data-ext-details]').forEach((b) => {
 b.addEventListener('click', () => window.__heliumModal?.('ext-details', { extId: b.dataset.extDetails })); });
+mainEl.querySelectorAll('[data-ext-reset-stats]').forEach((b) => {
+b.addEventListener('click', () => { Promise.resolve(ctx.api.purgeUblockFilters?.()).then(() => ctx.showToast('Blocked request stats reset')).catch((err) => ctx.showToast(`Reset failed: ${err?.message || 'error'}`)); }); });
 mainEl.querySelectorAll('[data-ext-popup]').forEach((b) => {
 b.addEventListener('click', () => ctx.api.manageExtension?.('popup', b.dataset.extPopup)); }); }
 ctx.renderGrid = renderGrid;
