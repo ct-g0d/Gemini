@@ -10,6 +10,8 @@ const STEALTH_COVER_URL = 'https://chatgpt.com/';
 const STEALTH_FOCUS_GUARD_MS = 2000;
 const STEALTH_PREWARM_DELAY_MS = 1200;
 const STEALTH_MASK_OPACITY = 0.005;
+const WM_ACTIVATE = 0x0006;
+const WM_ENABLE = 0x000A;
 const WM_KEYDOWN = 0x0100;
 const WM_KEYUP = 0x0101;
 const WM_SYSKEYDOWN = 0x0104;
@@ -22,6 +24,13 @@ const NON_TYPING_KEYS = new Set(['Shift', 'Control', 'Alt', 'Meta', 'AltGraph', 
 
 function readWinParamU32(v) {
   return Buffer.isBuffer(v) && v.length >= 4 ? v.readUInt32LE(0) : (Number(v) >>> 0);
+}
+function isWinParamNonZero(v) {
+  if (Buffer.isBuffer(v)) {
+    for (let i = 0; i < v.length; i += 1) if (v[i] !== 0) return true;
+    return false;
+  }
+  return Boolean(Number(v));
 }
 
 function isTypingKeyInput(input = {}) {
@@ -72,7 +81,7 @@ class WindowController {
       whenProxyReady: typeof opts.whenProxyReady === 'function' ? opts.whenProxyReady : () => Promise.resolve(true),
       preconnect: typeof opts.preconnect === 'function' ? opts.preconnect : null,
       _isOwnedFocusActive: typeof opts.isOwnedFocusActive === 'function' ? opts.isOwnedFocusActive : null,
-      nativeDialogDepth: 0, ownedFocusGraceUntil: 0,
+      nativeDialogDepth: 0, ownedFocusGraceUntil: 0, winModalDisabled: false, _winInProcessDeactivateUntil: 0,
       viewFactory: opts.viewFactory, stealthCover: false, screenLocked: false, stealthCoverLoaded: false, stealthDark: null, stealthBg: null, lastTitleBarOverlayKey: '', stealthCoverView: null, stealthCoverAttached: false,
       stealthFocusGuardTimer: null, stealthPrewarmTimer: null, stealthSettleTimer: null, hasBeenFocused: Boolean(opts.browserWindow.isFocused?.()),
       _winModifiers: { ctrl: false, alt: false, meta: false, ctrlDownAt: 0 }, _winStealthFallbackTimer: null, _lastBieStealthAt: 0, _lastWinStealthAt: 0, _dlDismissHandle: null,
@@ -149,6 +158,7 @@ class WindowController {
     bw.on?.('app-command', (e, c) => { if (!this.stealthCover) { if (c === 'browser-backward') { e.preventDefault?.(); this.tabs.goBack(); } else if (c === 'browser-forward') { e.preventDefault?.(); this.tabs.goForward(); } } });
     bw.on?.('focus', () => {
       this.active = true; this.hasBeenFocused = true; this.hiddenToTray = false;
+      this.winModalDisabled = false; this._winInProcessDeactivateUntil = 0;
       this.resetWinStealthModifiers();
       if (this.screenLocked) {
         this.handleScreenUnlock('focus');
@@ -268,7 +278,8 @@ class WindowController {
   endNativeDialog() { this.nativeDialogDepth = Math.max(0, this.nativeDialogDepth - 1); }
   noteOwnedFocusHandoff(ms = 350) { this.ownedFocusGraceUntil = Math.max(this.ownedFocusGraceUntil || 0, Date.now() + Math.max(0, Number(ms) || 0)); }
   isOwnedFocusActive() {
-    if (this.nativeDialogDepth > 0 || Date.now() < (this.ownedFocusGraceUntil || 0)) return true;
+    if (this.nativeDialogDepth > 0 || this.winModalDisabled || Date.now() < (this.ownedFocusGraceUntil || 0)) return true;
+    try { if (typeof this.browserWindow?.isEnabled === 'function' && !this.browserWindow.isEnabled()) return true; } catch {}
     try { return Boolean(this._isOwnedFocusActive?.(this)); } catch { return false; }
   }
 
@@ -387,10 +398,34 @@ class WindowController {
     return false;
   }
 
+  handleWin32ModalMessage(msg, wParam, lParam) {
+    if (this.closed) return false;
+    if (msg === WM_ENABLE) {
+      const enabled = isWinParamNonZero(wParam);
+      this.winModalDisabled = !enabled;
+      this.noteOwnedFocusHandoff(enabled ? 400 : 500);
+      return true;
+    }
+    if (msg === WM_ACTIVATE) {
+      const state = readWinParamU32(wParam) & 0xFFFF;
+      if (state === 0) {
+        this._winInProcessDeactivateUntil = isWinParamNonZero(lParam) ? Date.now() + 1500 : 0;
+      } else {
+        this._winInProcessDeactivateUntil = 0;
+        this.winModalDisabled = false;
+      }
+      return true;
+    }
+    return false;
+  }
+
   installWin32StealthKeyHooks() {
     if (process.platform !== 'win32' || typeof this.browserWindow?.hookWindowMessage !== 'function') return false;
     for (const msg of [WM_KEYDOWN, WM_KEYUP, WM_SYSKEYDOWN, WM_SYSKEYUP]) {
       try { this.browserWindow.hookWindowMessage(msg, (wParam, lParam) => this.handleWin32KeyMessage(msg, wParam, lParam)); } catch {}
+    }
+    for (const msg of [WM_ENABLE, WM_ACTIVATE]) {
+      try { this.browserWindow.hookWindowMessage(msg, (wParam, lParam) => this.handleWin32ModalMessage(msg, wParam, lParam)); } catch {}
     }
     return true;
   }
@@ -508,7 +543,7 @@ class WindowController {
     this.stealthCover = true; this.syncStealthFocusGuard(); this.syncTitleBarOverlay();
     this.syncAtmosphereSuppression();
     try { this.overlayController?.dismiss?.(); } catch {}
-    this.tabs.setViewsSuppressed(true);
+    this.tabs.setViewsSuppressed(true, { detach: isLock });
     const v = this.mountStealthCoverTopmost();
     try { v?.webContents?.setBackgroundThrottling?.(false); } catch {}
     if (v && !this.screenLocked && this.browserWindow.isFocused?.()) { try { v.webContents?.focus?.(); } catch {} }
