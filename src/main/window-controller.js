@@ -81,7 +81,7 @@ class WindowController {
       whenProxyReady: typeof opts.whenProxyReady === 'function' ? opts.whenProxyReady : () => Promise.resolve(true),
       preconnect: typeof opts.preconnect === 'function' ? opts.preconnect : null,
       _isOwnedFocusActive: typeof opts.isOwnedFocusActive === 'function' ? opts.isOwnedFocusActive : null,
-      nativeDialogDepth: 0, ownedFocusGraceUntil: 0, winModalDisabled: false, _winInProcessDeactivateUntil: 0,
+      nativeDialogDepth: 0, ownedFocusGraceUntil: 0, winModalDisabled: false, _winInProcessDeactivateUntil: 0, _lastStealthReason: '', _lastStealthAt: 0,
       viewFactory: opts.viewFactory, stealthCover: false, screenLocked: false, stealthCoverLoaded: false, stealthDark: null, stealthBg: null, lastTitleBarOverlayKey: '', stealthCoverView: null, stealthCoverAttached: false,
       stealthFocusGuardTimer: null, stealthPrewarmTimer: null, stealthSettleTimer: null, hasBeenFocused: Boolean(opts.browserWindow.isFocused?.()),
       _winModifiers: { ctrl: false, alt: false, meta: false, ctrlDownAt: 0 }, _winStealthFallbackTimer: null, _lastBieStealthAt: 0, _lastWinStealthAt: 0, _dlDismissHandle: null,
@@ -404,6 +404,9 @@ class WindowController {
       const enabled = isWinParamNonZero(wParam);
       this.winModalDisabled = !enabled;
       this.noteOwnedFocusHandoff(enabled ? 400 : 500);
+      if (!enabled && this.stealthCover && !this.screenLocked && this._lastStealthReason === 'blur' && (Date.now() - (this._lastStealthAt || 0)) < 250) {
+        this.exitStealthCover('modal-dialog');
+      }
       return true;
     }
     if (msg === WM_ACTIVATE) {
@@ -540,7 +543,8 @@ class WindowController {
     }
     if (this.stealthSettleTimer) { clearTimeout(this.stealthSettleTimer); this.stealthSettleTimer = null; }
     const wasStealth = this.stealthCover;
-    this.stealthCover = true; this.syncStealthFocusGuard(); this.syncTitleBarOverlay();
+    this.stealthCover = true; this._lastStealthReason = String(reason || ''); this._lastStealthAt = Date.now();
+    this.syncStealthFocusGuard(); this.syncTitleBarOverlay();
     this.syncAtmosphereSuppression();
     try { this.overlayController?.dismiss?.(); } catch {}
     this.tabs.setViewsSuppressed(true, { detach: isLock });
@@ -574,12 +578,12 @@ class WindowController {
     return true;
   }
 
-  exitStealthCover() {
+  exitStealthCover(reason = 'manual') {
     if (this.closed || !this.stealthCover) return false;
     this.stealthCover = false;
+    this.cancelPendingReveal();
     if (this.screenLocked) {
       this.screenLocked = false;
-      this.cancelPendingReveal();
     }
     if (!this.hiddenToTray && !this.screenLocked) {
       try { if (this.browserWindow.getOpacity?.() < 1) this.browserWindow.setOpacity?.(1); } catch {}
@@ -609,8 +613,8 @@ class WindowController {
     if (this.tabs.visiblePage === 'browser' && active) {
       this.tabs.bringViewToFront(active); this.tabs.updateViewBounds(true);
       try { active.view?.setVisible?.(true); active.view?.webContents?.invalidate?.(); } catch {}
-      this.focusRemote(active);
-    } else this.focusShell();
+      if (reason !== 'modal-dialog') this.focusRemote(active);
+    } else if (reason !== 'modal-dialog') this.focusShell();
     if (this.stealthSettleTimer) clearTimeout(this.stealthSettleTimer);
     this.stealthSettleTimer = setTimeout(() => {
       this.stealthSettleTimer = null;

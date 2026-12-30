@@ -190,6 +190,15 @@ async function runUnitTests() {
   wc.handleWin32ModalMessage(0x000A, 1, 0);
   wc.ownedFocusGraceUntil = 0;
 
+  // Cross-thread race: blur fires a few ms before WM_ENABLE(0) arrives -> WM_ENABLE(0) reverts false-positive blur stealth
+  win._focused = false;
+  win.emit('blur');
+  assert.equal(wc.stealthCover, true, 'blur enters stealth before WM_ENABLE arrives');
+  wc.handleWin32ModalMessage(0x000A, 0, 0);
+  assert.equal(wc.stealthCover, false, 'WM_ENABLE(0) within 250ms reverts false-positive blur stealth');
+  wc.handleWin32ModalMessage(0x000A, 1, 0);
+  wc.ownedFocusGraceUntil = 0;
+
   // In-process WM_ACTIVATE deactivation (e.g. renderer picker before WM_ENABLE) skips blur stealth, external app (lParam=0) enters stealth
   wc.handleWin32ModalMessage(0x0006, 0, Buffer.from([1, 0, 0, 0, 0, 0, 0, 0]));
   assert.ok(wc._winInProcessDeactivateUntil > Date.now(), 'in-process WM_ACTIVATE sets short grace window');
@@ -592,6 +601,27 @@ app.whenReady().then(async () => {
   await new Promise((r) => setTimeout(r, 120));
   assert.equal(certOutcome, false, 'cert-deny settles callback with false');
   assert.equal(winCtrl.overlay.open, false, 'cert sheet dismissed after user choice');
+
+  // File System Access restricted folder sheet renders 3 buttons and settles 'allow' on click
+  winCtrl.permissionManager.headless = false;
+  let fsaOutcome = null;
+  sessionManager.getNormalSession().emit('file-system-access-restricted', {}, {
+    origin: ${JSON.stringify(baseUrl)},
+    path: 'C:\\\\Users\\\\test\\\\Downloads',
+    isDirectory: true,
+    webContents: activeTab.view.webContents,
+  }, (action) => { fsaOutcome = action; });
+  await new Promise((r) => setTimeout(r, 250));
+  const fsaClick = await winCtrl.overlay.view.webContents.executeJavaScript(\`(() => {
+    const btns = [...document.querySelectorAll('[data-sheet-idx]')].map((b) => b.textContent.trim());
+    const allowBtn = document.querySelector('[data-sheet-idx="0"]');
+    if (allowBtn) allowBtn.click();
+    return btns;
+  })()\`);
+  await new Promise((r) => setTimeout(r, 120));
+  assert.deepEqual(fsaClick, ['Allow', 'Choose another folder', 'Cancel'], 'restricted folder sheet renders Allow / Choose another folder / Cancel');
+  assert.equal(fsaOutcome, 'allow', 'clicking Allow settles file-system-access-restricted with allow');
+  assert.equal(winCtrl.overlay.open, false, 'restricted folder sheet dismissed after user choice');
 
   controller.quitting = true;
   console.log('LIVE_PARITY_AND_STEALTH_OK');

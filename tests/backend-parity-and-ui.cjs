@@ -1,6 +1,7 @@
 'use strict';
 
 const assert = require('node:assert/strict');
+const { EventEmitter } = require('node:events');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -272,6 +273,134 @@ const { Store, DEFAULT_SHORTCUTS } = require('../src/main/store.js');
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
     }
+  }
+
+  // 7. File System Access API (`fileSystem` permission + `file-system-access-restricted` sheet)
+  {
+    const ses = new EventEmitter();
+    let checkHandler = null;
+    let reqHandler = null;
+    ses.setPermissionCheckHandler = (fn) => { checkHandler = fn; };
+    ses.setPermissionRequestHandler = (fn) => { reqHandler = fn; };
+    ses.setDisplayMediaRequestHandler = () => {};
+    ses.setDevicePermissionHandler = () => {};
+    ses.setUSBProtectedClassesHandler = () => {};
+
+    const tabWc = new EventEmitter();
+    tabWc.id = 77;
+    tabWc.getURL = () => 'https://cyan-dl.pages.dev/';
+    tabWc.isDestroyed = () => false;
+
+    const shownSheets = [];
+    let handoffCount = 0;
+    const owner = {
+      id: 'w-fsa',
+      closed: false,
+      browserWindow: { isDestroyed: () => false },
+      noteOwnedFocusHandoff: () => { handoffCount += 1; },
+      overlay: { show: (req) => { shownSheets.push(req); return true; } },
+      tabs: {
+        ownsWebContents: (wc) => wc === tabWc,
+        getTabByWebContents: (wc) => (wc === tabWc ? { url: 'https://cyan-dl.pages.dev/' } : null),
+        isActiveWebContents: (wc) => wc === tabWc,
+      },
+    };
+    const pm = new PermissionManager({
+      headless: false,
+      ownerResolver: (wc) => (wc === tabWc ? owner : null),
+    });
+    pm.install(ses);
+
+    // Electron always passes isMainFrame=false for fileSystem checks/requests
+    assert.equal(
+      checkHandler(tabWc, 'fileSystem', 'https://cyan-dl.pages.dev', {
+        isMainFrame: false, filePath: 'D:\\Music\\U87', isDirectory: true, fileAccessType: 'writable',
+      }),
+      true,
+      'fileSystem check allows OS-picked directory handle on secure same-origin tab',
+    );
+    assert.equal(
+      checkHandler(tabWc, 'fileSystem', 'https://evil.example', {
+        isMainFrame: false, filePath: 'D:\\Music\\U87', isDirectory: true, fileAccessType: 'writable',
+      }),
+      false,
+      'fileSystem check rejects cross-origin frame',
+    );
+    assert.equal(
+      checkHandler(tabWc, 'fileSystem', 'http://insecure.example', {
+        isMainFrame: false, filePath: 'D:\\Music\\U87', isDirectory: true, fileAccessType: 'writable',
+      }),
+      false,
+      'fileSystem check rejects non-secure HTTP origin',
+    );
+
+    const granted = await new Promise((resolve) => {
+      reqHandler(tabWc, 'fileSystem', resolve, {
+        requestingUrl: 'https://cyan-dl.pages.dev/',
+        isMainFrame: false,
+        filePath: 'D:\\Music\\U87',
+        isDirectory: true,
+        fileAccessType: 'writable',
+      });
+    });
+    assert.equal(granted, true, 'fileSystem request grants user-picked folder');
+
+    // Subsequent subpath check with webContents=null (as Electron does in FileSystemAccessPermissionContext)
+    assert.equal(
+      checkHandler(null, 'fileSystem', 'https://cyan-dl.pages.dev', {
+        isMainFrame: false, filePath: 'D:\\Music\\U87\\01 - track.flac', isDirectory: false, fileAccessType: 'writable',
+      }),
+      true,
+      'subpath check under granted directory succeeds with null webContents',
+    );
+
+    // file-system-access-restricted: Allow / Choose another folder (tryAgain) / Cancel (deny)
+    let restrictedRes1 = null;
+    ses.emit('file-system-access-restricted', {}, {
+      origin: 'https://cyan-dl.pages.dev',
+      path: 'C:\\Users\\test\\Downloads',
+      isDirectory: true,
+      webContents: tabWc,
+    }, (act) => { restrictedRes1 = act; });
+    assert.equal(shownSheets.length, 1, 'restricted folder opens overlay confirmation sheet');
+    const reqId1 = shownSheets[0].payload.requestId;
+    assert.equal(pm.respondFileSystemRestricted(reqId1, 'allow', 'w-fsa'), true);
+    assert.equal(restrictedRes1, 'allow', 'clicking Allow passes allow callback');
+
+    let restrictedRes2 = null;
+    ses.emit('file-system-access-restricted', {}, {
+      origin: 'https://cyan-dl.pages.dev',
+      path: 'C:\\Users\\test\\Downloads',
+      isDirectory: true,
+      webContents: tabWc,
+    }, (act) => { restrictedRes2 = act; });
+    const reqId2 = shownSheets[1].payload.requestId;
+    assert.equal(pm.respondFileSystemRestricted(reqId2, 'tryAgain', 'w-fsa'), true);
+    assert.equal(restrictedRes2, 'tryAgain', 'clicking Choose another folder passes tryAgain callback');
+    assert.ok(handoffCount >= 1, 'tryAgain notes owned focus handoff before re-opening OS picker');
+
+    let restrictedRes3 = null;
+    ses.emit('file-system-access-restricted', {}, {
+      origin: 'https://cyan-dl.pages.dev',
+      path: 'C:\\Windows',
+      isDirectory: true,
+      webContents: tabWc,
+    }, (act) => { restrictedRes3 = act; });
+    const reqId3 = shownSheets[2].payload.requestId;
+    assert.equal(pm.respondFileSystemRestricted(reqId3, 'deny', 'w-fsa'), true);
+    assert.equal(restrictedRes3, 'deny', 'clicking Cancel passes deny callback');
+
+    // Blocking fileSystem for the origin rejects both check and request
+    pm.setDecision('https://cyan-dl.pages.dev', 'fileSystem', 'block');
+    assert.equal(
+      checkHandler(tabWc, 'fileSystem', 'https://cyan-dl.pages.dev', {
+        isMainFrame: false, filePath: 'D:\\Music\\U87', isDirectory: true, fileAccessType: 'writable',
+      }),
+      false,
+      'blocked origin is denied fileSystem check',
+    );
+    pm.clearSession();
+    assert.equal(pm.grantedFileSystem.size, 0, 'clearSession clears in-memory fileSystem grants');
   }
 
   console.log('PASS: backend parity & UI upgrades regression suite.');
