@@ -188,6 +188,7 @@ class TabController {
       onWindowShouldClose: opts.onWindowShouldClose || (() => {}),
       onFocusShell: opts.onFocusShell || (() => {}), onFocusRemote: opts.onFocusRemote || (() => {}),
       onFindShortcut: opts.onFindShortcut || (() => {}), onShortcut: opts.onShortcut || null,
+      onStabilityEvent: typeof opts.onStabilityEvent === 'function' ? opts.onStabilityEvent : null,
       onEnsureOverlayOnTop: opts.onEnsureOverlayOnTop || null,
       onVisit: opts.onVisit || (() => {}), onVisitTitle: opts.onVisitTitle || null, onPopup: opts.onPopup || (() => {}), onWindowOpen: opts.onWindowOpen || null,
       onExternalProtocol: typeof opts.onExternalProtocol === 'function' ? opts.onExternalProtocol : null,
@@ -341,7 +342,7 @@ class TabController {
     if (!wasAttached) { safeCall(this.container, 'addChildView', tab.view, 0); tab.viewAttached = true; }
     tab.viewState = 'live';
     this.setBackgroundThrottling(tab, false);
-    if (!wasAttached || forceInvalidate) { tab.lastViewBounds = null; safeCall(tab.view.webContents, 'invalidate'); }
+    if (!wasLive || forceInvalidate) { tab.lastViewBounds = null; safeCall(tab.view.webContents, 'invalidate'); }
     this.onEnsureOverlayOnTop?.();
     return true;
   }
@@ -438,7 +439,7 @@ class TabController {
     return this.attachTabView(tab);
   }
 
-  teardownView(tab, nextState = 'destroyed', { alreadyClosed = false } = {}) {
+  teardownView(tab, nextState = 'destroyed', { alreadyClosed = false, forceCrash = false } = {}) {
     if (tab?.watchdogTimer) { clearTimeout(tab.watchdogTimer); tab.watchdogTimer = null; }
     if (tab?._audioOffTimer) { clearTimeout(tab._audioOffTimer); tab._audioOffTimer = null; }
     if (tab?._thumbTimer) { clearTimeout(tab._thumbTimer); tab._thumbTimer = null; }
@@ -454,6 +455,7 @@ class TabController {
     if (wc && safeCall(wc, 'isDestroyed') !== true) {
       if (Number.isInteger(wc.id)) this.blockedByWcId.delete(wc.id);
       safeCall(wc, 'setAudioMuted', true); safeCall(wc, 'stop');
+      if (forceCrash && !alreadyClosed) safeCall(wc, 'forcefullyCrashRenderer');
       if (!alreadyClosed) { try { wc.close?.({ waitForBeforeUnload: false }); } catch {} }
       if (safeCall(wc, 'isDestroyed') !== true) { try { wc.destroy?.(); } catch {} }
     }
@@ -738,6 +740,7 @@ class TabController {
     });
     bind('render-process-gone', (_e, d = {}) => {
       if (tab.destroyed || d.reason === 'clean-exit') return;
+      this.onStabilityEvent?.('render-process-gone', { tabId: tab.id, url: tab.url, reason: d.reason || 'crashed', exitCode: d.exitCode });
       Object.assign(tab, { _mainFrameLoading: false, loading: false, crashed: true, unresponsive: false, loadError: { code: 'RENDERER_GONE', description: d.reason || 'crashed', reason: d.reason || 'crashed' } });
       if (tab.watchdogTimer) { clearTimeout(tab.watchdogTimer); tab.watchdogTimer = null; }
       const now = Date.now();
@@ -757,11 +760,28 @@ class TabController {
       this.notify();
     });
     bind('unresponsive', () => {
+      this.onStabilityEvent?.('tab-unresponsive', { tabId: tab.id, url: tab.url });
       tab.unresponsive = true; tab.unresponsiveSince = Date.now();
       if (!tab.watchdogTimer) { tab.watchdogTimer = setTimeout(() => { tab.watchdogTimer = null; this.checkWatchdog(); }, WATCHDOG_HANG_TIMEOUT_MS); tab.watchdogTimer.unref?.(); }
       this.notify();
     });
     bind('responsive', () => { tab.unresponsive = false; tab.unresponsiveSince = null; if (tab.watchdogTimer) { clearTimeout(tab.watchdogTimer); tab.watchdogTimer = null; } this.notify(); });
+    bind('destroyed', () => {
+      if (tab.destroyed || tab.sleepInFlight || tab.closeInFlight || tab.view?.webContents !== wc) return;
+      this.onStabilityEvent?.('tab-wc-destroyed-unexpected', { tabId: tab.id, url: tab.url });
+      const savedSnap = tab.savedState?.navigationHistory;
+      const entries = Array.isArray(savedSnap?.entries) && savedSnap.entries.length ? savedSnap.entries : (tab.url ? [{ url: tab.url, title: tab.title }] : null);
+      if (!tab.sleepSnapshot && entries) {
+        const idx = Number.isInteger(savedSnap?.index) && savedSnap.index >= 0 && savedSnap.index < entries.length ? savedSnap.index : entries.length - 1;
+        tab.sleepSnapshot = { entries, index: idx, url: tab.url, title: tab.title, favicon: tab.favicon, zoomFactor: tab.zoomFactor };
+      }
+      this.teardownView(tab, 'sleeping', { alreadyClosed: true });
+      if (this._activeTabId === tab.id && !tab.localPage && !this.viewsSuppressed && !this.overlayVisible) {
+        this.wakeTab(tab);
+        this.syncVisibleViews();
+      }
+      this.notify();
+    });
     bind('found-in-page', (_e, r) => { if (this.findState.tabId === tab.id && r) { this.findState.activeMatchOrdinal = r.activeMatchOrdinal || 0; this.findState.matches = r.matches || 0; this.notify(); } });
     bind('context-menu', (_e, params) => this.onContextMenu({ tab, params, webContents: wc }));
     bind('before-input-event', (event, input) => {
@@ -801,10 +821,10 @@ class TabController {
     return tab.savedState;
   }
 
-  recoverCrashedTab(tab, { clearCrashed = true } = {}) {
+  recoverCrashedTab(tab, { clearCrashed = true, forceCrash = false } = {}) {
     if (!tab || tab.destroyed) return false;
     const saved = tab.savedState, savedUrl = saved?.url || tab.url;
-    this.teardownView(tab, 'crashed'); this.ensureTabView(tab);
+    this.teardownView(tab, 'crashed', { forceCrash }); this.ensureTabView(tab);
     if (clearCrashed) tab.crashed = false;
     if (tab.view) {
       const nh = navHistory(tab.view.webContents);
@@ -826,10 +846,11 @@ class TabController {
       const hung = tab.unresponsive && tab.unresponsiveSince && (now - tab.unresponsiveSince) >= hangMs;
       const dead = !tab.crashed && tab.view?.webContents && safeCall(tab.view.webContents, 'isCrashed');
       if (!hung && !dead) continue;
+      this.onStabilityEvent?.('watchdog-recovery', { tabId: tab.id, url: tab.url, reason: hung ? 'unresponsive' : 'crashed', active: this._activeTabId === tab.id });
       tab.crashed = true; tab.unresponsive = false;
       tab.loadError = hung ? { code: 'UNRESPONSIVE', description: 'Page became unresponsive', reason: 'unresponsive' } : { code: 'RENDERER_GONE', description: 'The page renderer crashed.', reason: 'crashed' };
-      if (this._activeTabId === tab.id) this.recoverCrashedTab(tab);
-      else this.teardownView(tab, 'crashed');
+      if (this._activeTabId === tab.id) this.recoverCrashedTab(tab, { forceCrash: hung });
+      else this.teardownView(tab, 'crashed', { forceCrash: hung });
       this.notify();
     }
   }
@@ -893,12 +914,16 @@ class TabController {
   async _sleepTabAsync(tab, view, { force = false } = {}) {
     tab.sleepInFlight = true;
     const wc = view.webContents, wasAttached = tab.viewAttached;
+    // Unthrottle before probing or firing beforeunload so a background-throttled renderer
+    // does not time out the 1200ms close handshake and die asynchronously afterwards.
+    this.setBackgroundThrottling(tab, false);
     if (!force && typeof wc?.executeJavaScript === 'function') {
       const busyKind = await this._hasLiveBackgroundTasks(wc);
       if (busyKind) {
         tab.sleepInFlight = false;
         tab.lastActiveAt = nowIso(this.now);
         if (busyKind === 'active') this.setBackgroundThrottling(tab, false);
+        else if (tab.viewState === 'parked') this.setBackgroundThrottling(tab, true);
         return false;
       }
       if (tab.destroyed || tab.id === this._activeTabId || tab.view !== view) {
@@ -922,7 +947,8 @@ class TabController {
       try { wc.close({ waitForBeforeUnload: true }); } catch { finish(false); }
     });
     tab.sleepInFlight = false;
-    if (vetoed) {
+    const actuallyDestroyed = safeCall(wc, 'isDestroyed') === true;
+    if (vetoed && !actuallyDestroyed) {
       tab.sleepBlocked = true;
       tab.lastActiveAt = nowIso(this.now);
       this.setBackgroundThrottling(tab, false);
@@ -1026,7 +1052,8 @@ class TabController {
   activateTab(id) {
     const tab = this.tabs.get(id);
     if (!tab || tab.destroyed) return false;
-    if (this._activeTabId === id && this.visiblePage === (tab.localPage || 'browser') && (tab.localPage || (tab.view && tab.viewState === 'live'))) return true;
+    const viewDead = Boolean(tab.view && safeCall(tab.view.webContents, 'isDestroyed') === true);
+    if (this._activeTabId === id && this.visiblePage === (tab.localPage || 'browser') && (tab.localPage || (tab.view && !viewDead && tab.viewState === 'live'))) return true;
     const prev = this.getActive();
     if (prev && prev !== tab) {
       prev.lastActiveAt = nowIso(this.now);
@@ -1038,7 +1065,10 @@ class TabController {
     }
     this._activeTabId = id; tab.lastActiveAt = nowIso(this.now);
     this.visiblePage = tab.localPage || 'browser';
-    if (!tab.localPage && (tab.viewState === 'sleeping' || tab.viewState === 'deferred' || !tab.view)) this.wakeTab(tab);
+    if (!tab.localPage) {
+      if (viewDead) this.teardownView(tab, 'sleeping', { alreadyClosed: true });
+      if (tab.viewState === 'sleeping' || tab.viewState === 'deferred' || !tab.view) this.wakeTab(tab);
+    }
     this.syncVisibleViews();
     if (!this.viewsSuppressed && !this.overlayVisible) { if (this.visiblePage === 'browser' && tab.view) this.onFocusRemote(tab); else this.onFocusShell(); }
     this.notify(); return true;

@@ -108,6 +108,22 @@ function isAdUrl(url = '') {
     return AD_HOST_SUFFIXES.some((s) => h === s || h.endsWith(`.${s}`));
   } catch { return false; }
 }
+function safeTopFrameUrl(details) {
+  try {
+    const frame = details?.frame;
+    if (frame && !frame.isDestroyed?.()) {
+      const top = frame.top;
+      if (top && !top.isDestroyed?.() && typeof top.url === 'string' && top.url) return top.url;
+      if (typeof frame.url === 'string' && frame.url) return frame.url;
+    }
+  } catch {}
+  return typeof details?.referrer === 'string' ? details.referrer : '';
+}
+function hasHeaderKey(headers, lowerName) {
+  if (!headers || typeof headers !== 'object') return false;
+  for (const k in headers) if (k.toLowerCase() === lowerName) return true;
+  return false;
+}
 
 function browserUserAgent(fallback = '', chromeVersion = process.versions.chrome) {
   const cleaned = String(fallback || '').replace(/\s+(?:ChatGPT|Surfex|Geminii|Electron)\/[^\s]+/gi, '').replace(/\s{2,}/g, ' ').trim();
@@ -355,27 +371,31 @@ class SessionManager {
     if (typeof s.webRequest.onBeforeRequest === 'function') {
       const filter = httpsOnly ? { urls: ['http://*/*', ...AD_URL_PATTERNS] } : { urls: AD_URL_PATTERNS };
       s.webRequest.onBeforeRequest(filter, (details, cb) => {
-        const url = details?.url || '';
-        if (httpsOnly && details?.resourceType === 'mainFrame') {
-          const candidate = shouldUpgradeToHttps(url);
-          if (candidate) {
-            const st = this._httpsState(s);
-            const now = Date.now();
-            const fallbackUntil = st.fallback.get(candidate.host);
-            if (fallbackUntil && fallbackUntil > now) return cb({});
-            if (fallbackUntil) st.fallback.delete(candidate.host);
-            st.upgraded.set(candidate.host, now + HTTPS_UPGRADE_TTL_MS);
-            return cb({ redirectURL: candidate.redirectURL });
+        let called = false;
+        const done = (res) => { if (!called) { called = true; try { cb(res); } catch {} } };
+        try {
+          const url = details?.url || '';
+          if (httpsOnly && details?.resourceType === 'mainFrame') {
+            const candidate = shouldUpgradeToHttps(url);
+            if (candidate) {
+              const st = this._httpsState(s);
+              const now = Date.now();
+              const fallbackUntil = st.fallback.get(candidate.host);
+              if (fallbackUntil && fallbackUntil > now) return done({});
+              if (fallbackUntil) st.fallback.delete(candidate.host);
+              st.upgraded.set(candidate.host, now + HTTPS_UPGRADE_TTL_MS);
+              return done({ redirectURL: candidate.redirectURL });
+            }
           }
-        }
-        if (details?.resourceType !== 'mainFrame' && this.ublockEnabledProvider?.() && (!httpsOnly || isAdUrl(url))) {
-          const topUrl = details?.frame?.top?.url || details?.referrer || '';
-          if (!isOriginAllowlisted(topUrl, adblockExceptions)) {
-            this.onBlockedRequest?.(details.webContentsId, url);
-            return cb({ cancel: true });
+          if (details?.resourceType !== 'mainFrame' && this.ublockEnabledProvider?.() && (!httpsOnly || isAdUrl(url))) {
+            const topUrl = adblockExceptions.length ? safeTopFrameUrl(details) : '';
+            if (!isOriginAllowlisted(topUrl, adblockExceptions)) {
+              try { this.onBlockedRequest?.(details.webContentsId, url); } catch {}
+              return done({ cancel: true });
+            }
           }
-        }
-        cb({});
+        } catch {}
+        done({});
       });
     }
 
@@ -392,20 +412,25 @@ class SessionManager {
       return;
     }
     s.webRequest.onHeadersReceived({ urls: ['http://*/*', 'https://*/*'] }, (details, cb) => {
-      const url = details?.url || '';
-      const wcId = Number.isInteger(details?.webContentsId) ? details.webContentsId : null;
-      if (details?.resourceType === 'mainFrame' || isGoogleAuthUrl(url) || isLoopbackUrl(url) || (wcId !== null && this.googleAuthWebContentsIds.has(wcId))) return cb({});
-      const topUrl = details?.frame?.top?.url || details?.referrer || '';
-      if (!topUrl || !isThirdPartyRequest(url, topUrl)) return cb({});
-      const resp = details?.responseHeaders;
-      if (!resp || typeof resp !== 'object') return cb({});
-      let stripped = false;
-      const next = {};
-      for (const [k, v] of Object.entries(resp)) {
-        if (k.toLowerCase() === 'set-cookie') { stripped = true; continue; }
-        next[k] = v;
-      }
-      cb(stripped ? { responseHeaders: next } : {});
+      let called = false;
+      const done = (res) => { if (!called) { called = true; try { cb(res); } catch {} } };
+      try {
+        const resp = details?.responseHeaders;
+        if (!resp || typeof resp !== 'object' || !hasHeaderKey(resp, 'set-cookie')) return done({});
+        const url = details?.url || '';
+        const wcId = Number.isInteger(details?.webContentsId) ? details.webContentsId : null;
+        if (details?.resourceType === 'mainFrame' || isGoogleAuthUrl(url) || isLoopbackUrl(url) || (wcId !== null && this.googleAuthWebContentsIds.has(wcId))) return done({});
+        const topUrl = safeTopFrameUrl(details);
+        if (!topUrl || !isThirdPartyRequest(url, topUrl)) return done({});
+        let stripped = false;
+        const next = {};
+        for (const [k, v] of Object.entries(resp)) {
+          if (k.toLowerCase() === 'set-cookie') { stripped = true; continue; }
+          next[k] = v;
+        }
+        return done(stripped ? { responseHeaders: next } : {});
+      } catch {}
+      done({});
     });
   }
 
@@ -419,42 +444,47 @@ class SessionManager {
     this._headerFilterWildcard.set(s, wildcard);
     const filter = wildcard ? { urls: ['http://*/*', 'https://*/*'] } : { urls: AUTH_HEADER_URLS };
     s.webRequest.onBeforeSendHeaders(filter, (details, cb) => {
-      const headers = details?.requestHeaders ? { ...details.requestHeaders } : {};
-      const url = details?.url || '';
-      const directAuth = isGoogleAuthUrl(url);
-      const loopback = isLoopbackUrl(url);
-      const wcId = Number.isInteger(details?.webContentsId) ? details.webContentsId : null;
-      if (directAuth && details?.resourceType === 'mainFrame' && wcId !== null && !this.googleAuthWebContentsIds.has(wcId)) {
-        this.googleAuthWebContentsIds.add(wcId);
-        this._syncHeaderFilter();
-      }
-      const isGoogleAuthReq = directAuth || (details?.resourceType !== 'mainFrame' && !loopback && wcId !== null && this.googleAuthWebContentsIds.has(wcId));
-      if (isGoogleAuthReq) {
-        let hasUa = false;
-        for (const k in headers) { const l = k.toLowerCase(); if (l.startsWith('sec-ch-ua')) delete headers[k]; else if (l === 'user-agent') { headers[k] = authUa; hasUa = true; } }
-        if (!hasUa) headers['User-Agent'] = authUa;
-        return cb({ requestHeaders: headers });
-      }
-      let restoredUa = false;
-      for (const k in headers) {
-        if (k.toLowerCase() === 'user-agent' && headers[k] === authUa) {
-          headers[k] = normalUa;
-          restoredUa = true;
+      let called = false;
+      const done = (res) => { if (!called) { called = true; try { cb(res); } catch {} } };
+      try {
+        const headers = details?.requestHeaders ? { ...details.requestHeaders } : {};
+        const url = details?.url || '';
+        const directAuth = isGoogleAuthUrl(url);
+        const loopback = isLoopbackUrl(url);
+        const wcId = Number.isInteger(details?.webContentsId) ? details.webContentsId : null;
+        if (directAuth && details?.resourceType === 'mainFrame' && wcId !== null && !this.googleAuthWebContentsIds.has(wcId)) {
+          this.googleAuthWebContentsIds.add(wcId);
+          this._syncHeaderFilter();
         }
-      }
-      if (blockThirdPartyCookies && details?.resourceType !== 'mainFrame' && !loopback) {
-        const topUrl = details?.frame?.top?.url || details?.referrer || '';
-        if (topUrl && isThirdPartyRequest(url, topUrl)) {
-          for (const k in headers) if (k.toLowerCase() === 'cookie') delete headers[k];
+        const isGoogleAuthReq = directAuth || (details?.resourceType !== 'mainFrame' && !loopback && wcId !== null && this.googleAuthWebContentsIds.has(wcId));
+        if (isGoogleAuthReq) {
+          let hasUa = false;
+          for (const k in headers) { const l = k.toLowerCase(); if (l.startsWith('sec-ch-ua')) delete headers[k]; else if (l === 'user-agent') { headers[k] = authUa; hasUa = true; } }
+          if (!hasUa) headers['User-Agent'] = authUa;
+          return done({ requestHeaders: headers });
         }
-      }
-      if (restoredUa || loopback || !(sendDnt || sendGpc || blockThirdPartyCookies)) {
-        for (const k in headers) if (hintNames.has(k.toLowerCase())) delete headers[k];
-        for (const [k, v] of hintEntries) headers[k] = v;
-      }
-      if (sendDnt) headers.DNT = '1';
-      if (sendGpc) headers['Sec-GPC'] = '1';
-      cb({ requestHeaders: headers });
+        let restoredUa = false;
+        for (const k in headers) {
+          if (k.toLowerCase() === 'user-agent' && headers[k] === authUa) {
+            headers[k] = normalUa;
+            restoredUa = true;
+          }
+        }
+        if (blockThirdPartyCookies && details?.resourceType !== 'mainFrame' && !loopback && hasHeaderKey(headers, 'cookie')) {
+          const topUrl = safeTopFrameUrl(details);
+          if (topUrl && isThirdPartyRequest(url, topUrl)) {
+            for (const k in headers) if (k.toLowerCase() === 'cookie') delete headers[k];
+          }
+        }
+        if (restoredUa || loopback || !(sendDnt || sendGpc || blockThirdPartyCookies)) {
+          for (const k in headers) if (hintNames.has(k.toLowerCase())) delete headers[k];
+          for (const [k, v] of hintEntries) headers[k] = v;
+        }
+        if (sendDnt) headers.DNT = '1';
+        if (sendGpc) headers['Sec-GPC'] = '1';
+        return done({ requestHeaders: headers });
+      } catch {}
+      done({});
     });
   }
 

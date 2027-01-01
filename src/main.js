@@ -71,7 +71,7 @@ function readHardwareAccelerationPref() {
 
 if (!readHardwareAccelerationPref()) {
   app.disableHardwareAcceleration();
-  app.commandLine.appendSwitch('enable-features', 'ParallelDownloading,BackForwardCache');
+  app.commandLine.appendSwitch('enable-features', 'ParallelDownloading');
 } else {
   if (process.platform === 'win32') app.commandLine.appendSwitch('use-angle', 'd3d11');
   app.commandLine.appendSwitch('enable-gpu-rasterization');
@@ -79,7 +79,7 @@ if (!readHardwareAccelerationPref()) {
   app.commandLine.appendSwitch('enable-accelerated-mjpeg-decode');
   app.commandLine.appendSwitch(
     'enable-features',
-    'ParallelDownloading,BackForwardCache,CanvasOopRasterization,D3D11VideoDecoder,PlatformHEVCDecoderSupport,MediaFoundationD3D11VideoCapture',
+    'ParallelDownloading,CanvasOopRasterization,D3D11VideoDecoder,PlatformHEVCDecoderSupport,MediaFoundationD3D11VideoCapture',
   );
 }
 
@@ -294,14 +294,18 @@ function guardDefaultSessionCookies(defaultSession) {
   if (defaultSessionCookieGuarded || !defaultSession?.webRequest?.onHeadersReceived) return;
   defaultSessionCookieGuarded = true;
   defaultSession.webRequest.onHeadersReceived((details, callback) => {
-    const hdrs = details?.responseHeaders;
-    if (hdrs && typeof hdrs === 'object') {
-      let changed = false;
-      const next = { ...hdrs };
-      for (const k of Object.keys(next)) if (k.toLowerCase() === 'set-cookie') { delete next[k]; changed = true; }
-      if (changed) return callback({ responseHeaders: next });
-    }
-    return callback({});
+    let called = false;
+    const done = (res) => { if (!called) { called = true; try { callback(res); } catch {} } };
+    try {
+      const hdrs = details?.responseHeaders;
+      if (hdrs && typeof hdrs === 'object') {
+        let changed = false;
+        const next = { ...hdrs };
+        for (const k of Object.keys(next)) if (k.toLowerCase() === 'set-cookie') { delete next[k]; changed = true; }
+        if (changed) return done({ responseHeaders: next });
+      }
+    } catch {}
+    done({});
   });
 }
 
@@ -493,6 +497,7 @@ function buildControllers() {
     onExternalProtocol: (url) => { if (!isHeadless) try { Promise.resolve(shell.openExternal(url)).catch(() => {}); } catch {} },
     isDarkTheme: () => preferDarkSurface(),
     syncNativeTheme,
+    onStabilityEvent: logStabilityEvent,
   });
   appController.applySecureDns = () => applySecureDnsPref(store.getSettingsRaw?.()?.privacy || {});
   appController.applySecureDns();
@@ -638,8 +643,19 @@ if (!hasSingleInstanceLock) {
         for (const c of controller.windows?.values?.() || []) {
           if (c.closed) continue;
           try { c.shellWebContents?.invalidate?.(); } catch {}
-          try { c.tabs?.getActive()?.view?.webContents?.invalidate?.(); } catch {}
-          try { if (c.stealthCover) c.stealthCoverView?.webContents?.invalidate?.(); } catch {}
+          try {
+            if (!c.stealthCover) {
+              c.tabs?.updateViewBounds?.(true);
+              const split = c.tabs?.getActiveSplit?.();
+              if (split) {
+                split.left?.view?.webContents?.invalidate?.();
+                split.right?.view?.webContents?.invalidate?.();
+              } else {
+                c.tabs?.getActive()?.view?.webContents?.invalidate?.();
+              }
+            }
+          } catch {}
+          try { if (c.stealthCover) { c.updateStealthCoverBounds?.(); c.stealthCoverView?.webContents?.invalidate?.(); } } catch {}
           if (gpuCrashTimestamps.length >= 3) {
             try { c.shellWebContents?.send?.('app:toast', 'GPU process restarted repeatedly — you can disable Hardware Acceleration in Settings → System.'); } catch {}
           }

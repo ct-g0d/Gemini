@@ -104,6 +104,7 @@ class WindowController {
       onFindShortcut: () => { this.focusShell(); this.shellWebContents?.send?.('tabs:find-shortcut'); },
       onEnsureOverlayOnTop: () => this.overlayController?.ensureOnTop?.(),
       onShortcut: opts.onShortcut ? (t, c) => opts.onShortcut(this, t, c) : null,
+      onStabilityEvent: typeof opts.onStabilityEvent === 'function' ? opts.onStabilityEvent : null,
       closeWindowWithLastTab: true, recentlyClosedLimit: 25, onVisit: opts.onVisit || (() => {}), onVisitTitle: opts.onVisitTitle || null, onPopup: opts.onPopup || (() => {}),
       onWindowOpen: opts.onWindowOpen || null, onExternalProtocol: opts.onExternalProtocol || null,
       allowsUrl: opts.allowsUrl || null, onConfirmBeforeUnload: opts.onConfirmBeforeUnload || null,
@@ -307,7 +308,7 @@ class WindowController {
 
   scheduleDismissDownloadsOverlay() {
     const st = this.overlayController?.open ? this.overlayController.state : null;
-    if (!st || st.surfaceType !== 'html-mirror' || !st.payload?.hasDownloadsBubble) return false;
+    if (!st || st.surfaceType !== 'html-mirror' || (!st.payload?.hasDownloadsBubble && !st.payload?.isPassiveOnly)) return false;
     if (this._dlDismissHandle) return true;
     this._dlDismissHandle = setImmediate(() => {
       this._dlDismissHandle = null;
@@ -319,8 +320,8 @@ class WindowController {
 
   dismissDownloadsOverlayIfOpen() {
     const st = this.overlayController?.open ? this.overlayController.state : null;
-    if (!st || st.surfaceType !== 'html-mirror' || !st.payload?.hasDownloadsBubble) return false;
-    if (st.payload.dismissDownloadsOnly) this.overlayController.dismiss('html-mirror');
+    if (!st || st.surfaceType !== 'html-mirror' || (!st.payload?.hasDownloadsBubble && !st.payload?.isPassiveOnly)) return false;
+    if (st.payload.dismissDownloadsOnly || st.payload.isPassiveOnly) this.overlayController.dismiss('html-mirror');
     else this.shellWebContents?.send?.('shell:dismiss-downloads-bubble');
     return true;
   }

@@ -346,7 +346,7 @@
     const t = e.target?.closest?.('[data-ov-id]');
     if (!t) {
       if ((e.button === 0 || e.button === 2) && isOutsideInteractiveSurface(e.target)
-        && (curBoundsMode !== 'panel' || Boolean(ovRoot.querySelector('#downloads-bubble')))) {
+        && (curBoundsMode !== 'panel' || Boolean(ovRoot.querySelector('#downloads-bubble, #tab-hover-card, #status-toast')))) {
         e.preventDefault();
         api.dismissOverlay?.();
       }
