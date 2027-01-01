@@ -21,6 +21,7 @@ class AppController {
       onExternalProtocol: typeof opts.onExternalProtocol === 'function' ? opts.onExternalProtocol : null,
       isDarkTheme: typeof opts.isDarkTheme === 'function' ? opts.isDarkTheme : () => false,
       syncNativeTheme: typeof opts.syncNativeTheme === 'function' ? opts.syncNativeTheme : null,
+      onStabilityEvent: typeof opts.onStabilityEvent === 'function' ? opts.onStabilityEvent : null,
       pendingAuth: new Map(), pendingPasswordDismiss: null,
     });
     this.historyMaintenanceTimer = setInterval(() => { if (this.store.pruneHistory?.()) this.emitModeState('normal'); }, 3600_000);
@@ -140,6 +141,7 @@ class AppController {
       isProxyReady: () => (privateMode ? this.sessionManager.privateProxySettled !== false : this.sessionManager.normalProxySettled !== false),
       whenProxyReady: (ms) => (privateMode ? (this.sessionManager.whenPrivateProxyReady?.(ms) || Promise.resolve(true)) : (this.sessionManager.whenNormalProxyReady?.(ms) || Promise.resolve(true))),
       preconnect: (url) => this.sessionManager.preconnect?.(url, { privateMode }),
+      onStabilityEvent: this.onStabilityEvent,
     });
     controller.applySettings(settings);
     controller.overlay = overlayController;
@@ -454,7 +456,7 @@ class AppController {
     let tabSig = `${full.activeTabId || ''}|${full.visiblePage || ''}|${full.overlayVisible ? 1 : 0}|${full.maximized ? 1 : 0}${full.fullscreen ? 1 : 0}${full.htmlFullscreen ? 1 : 0}${full.active ? 1 : 0}${full.stealthCover ? 1 : 0}${full.stealthDark ? 1 : 0}:${full.stealthBg || ''}|${full.sidePanelOpen ? 1 : 0}|${full.sidePanelView || ''}|${full.splitView ? `${full.splitView.leftTabId}:${full.splitView.rightTabId}:${full.splitView.ratio}:${full.splitView.vertical ? 1 : 0}` : ''}|${full.find?.text || ''}:${full.find?.activeMatchOrdinal || 0}:${full.find?.matches || 0}|${full.ublockBlockedPage || 0}|${full.overlay?.open ? full.overlay.version : 0}|${full.recentlyClosed?.length || 0}|`;
     for (let i = 0; i < (full.tabs?.length || 0); i++) {
       const t = full.tabs[i];
-      tabSig += `${t.id}\x1f${t.url}\x1f${t.title}\x1f${t.favicon}\x1f${t.pinned ? 1 : 0}${t.muted ? 1 : 0}${t.audible ? 1 : 0}${t.loading ? 1 : 0}${t.sleeping ? 1 : 0}${t.crashed ? 1 : 0}${t.canGoBack ? 1 : 0}${t.canGoForward ? 1 : 0}\x1f${t.loadProgress}\x1f${t.zoom}\x1f${t.history?.length || 0}:${t.historyIndex || 0}\x1f${t.groupId || ''}\x1f${t.containerId || ''}\x1e`;
+      tabSig += `${t.id}\x1f${t.url}\x1f${t.title}\x1f${t.favicon}\x1f${t.pinned ? 1 : 0}${t.muted ? 1 : 0}${t.audible ? 1 : 0}${t.loading ? 1 : 0}${t.sleeping ? 1 : 0}${t.crashed ? 1 : 0}${t.unresponsive ? 1 : 0}${t.canGoBack ? 1 : 0}${t.canGoForward ? 1 : 0}\x1f${t.loadProgress}\x1f${t.zoom}\x1f${t.history?.length || 0}:${t.historyIndex || 0}\x1f${t.groupId || ''}\x1f${t.containerId || ''}\x1e`;
     }
     for (let i = 0; i < (full.groups?.length || 0); i++) {
       const g = full.groups[i];

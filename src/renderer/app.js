@@ -486,7 +486,11 @@ if (floatingSidebarOpen) targets.push(vSidebar);
 if (zenTopOpen) targets.push(topContainer);
 if (openMenus.length) targets.push(...openMenus);
 if (omniOpen) targets.push(omni); if (findOpen) targets.push(findBar);
-if (hoverOpen) targets.push(hoverCard); if (toastOpen) targets.push(toastEl);
+const hasInteractiveTarget = targets.length > 0;
+// Avoid merging distant passive surfaces (bottom toast / non-sidebar hover card) with an interactive panel,
+// because a single overlay WebContentsView union box would span across and swallow clicks over the webpage.
+if (hoverOpen && (!hasInteractiveTarget || floatingSidebarOpen)) targets.push(hoverCard);
+if (toastOpen && !hasInteractiveTarget && !hoverOpen) targets.push(toastEl);
 const hasFullViewportMenu = openMenus.some((el) => el.id !== 'downloads-bubble');
 const downloadsBubble = $('downloads-bubble');
 const downloadsBubbleOpen = Boolean(downloadsBubble && !downloadsBubble.hidden);
@@ -511,7 +515,8 @@ maxX = Math.max(maxX, window.innerWidth); maxY = Math.max(maxY, Math.min(window.
 } else {
 const r = el.getBoundingClientRect();
 const isDl = el === downloadsBubble;
-const px = isDl ? 24 : padX; const pt = isDl ? 12 : padTop; const pb = isDl ? 30 : padBottom;
+const isToast = el === toastEl;
+const px = isToast ? 16 : (isDl ? 24 : padX); const pt = isToast ? 12 : (isDl ? 12 : padTop); const pb = isToast ? 16 : (isDl ? 30 : padBottom);
 let bx = Math.max(0, Math.floor(r.left - px)); let by = Math.max(0, Math.floor(r.top - pt));
 let br = Math.min(window.innerWidth, Math.ceil(r.right + px)); let bb = Math.min(window.innerHeight, Math.ceil(r.bottom + pb));
 if (el === hoverCard && hoverAnchorRect && !floatingSidebarOpen) {
@@ -605,11 +610,12 @@ const themeVars = {
 ovMirrorNodes.clear(); for (const [k, v] of nextMirrorNodes) ovMirrorNodes.set(k, v);
 if (focusSelector) pendingOverlayFocusEl = null;
 const dismissDownloadsOnly = downloadsBubbleOpen && targets.length === 1 && targets[0] === downloadsBubble;
-const payloadKey = `${boundsMode}|${bounds ? `${bounds.x},${bounds.y},${bounds.width},${bounds.height}` : ''}|${downloadsBubbleOpen ? 1 : 0}${dismissDownloadsOnly ? 1 : 0}|${themeAttrs.theme}|${themeAttrs.accent}|${themeAttrs.atmosphere}|${themeAttrs.verticalSide}|${rootClasses.join(',')}|${themeVars['--h-primary'] || ''}|${themeVars['--h-vtab-w'] || ''}|${focusToken ?? ''}|${html}`;
+const isPassiveOnly = targets.length > 0 && targets.every((el) => el === hoverCard || el === toastEl);
+const payloadKey = `${boundsMode}|${bounds ? `${bounds.x},${bounds.y},${bounds.width},${bounds.height}` : ''}|${downloadsBubbleOpen ? 1 : 0}${dismissDownloadsOnly ? 1 : 0}${isPassiveOnly ? 1 : 0}|${themeAttrs.theme}|${themeAttrs.accent}|${themeAttrs.atmosphere}|${themeAttrs.verticalSide}|${rootClasses.join(',')}|${themeVars['--h-primary'] || ''}|${themeVars['--h-vtab-w'] || ''}|${focusToken ?? ''}|${html}`;
 if (overlayMirrorActive && payloadKey === lastOverlayPayloadKey) return;
 lastOverlayPayloadKey = payloadKey; overlayMirrorActive = true;
 const shouldFocus = Boolean(focusSelector) || (!panelEligible && !floatingSidebarOpen);
-api.showOverlay('html-mirror', { html, themeAttrs, themeVars, rootClasses, boundsMode, ...(downloadsBubbleOpen ? { hasDownloadsBubble: true, dismissDownloadsOnly } : {}), ...(focusSelector ? { focusSelector, focusToken, ...(focusSelection ? { focusSelection } : {}) } : {}) }, bounds, { focus: shouldFocus }); }
+api.showOverlay('html-mirror', { html, themeAttrs, themeVars, rootClasses, boundsMode, ...(downloadsBubbleOpen ? { hasDownloadsBubble: true, dismissDownloadsOnly } : {}), ...(isPassiveOnly ? { isPassiveOnly: true } : {}), ...(focusSelector ? { focusSelector, focusToken, ...(focusSelection ? { focusSelection } : {}) } : {}) }, bounds, { focus: shouldFocus }); }
 function scheduleOverlayMirror() { if (suppressOverlayMirrorSync || overlaySyncRaf) return; overlaySyncRaf = 1; queueMicrotask(syncOverlayMirrorNow); }
 function reportElectronViewport(force = false) {
 if (api.isMock || typeof api.reportViewport !== 'function') return; if (document.body.classList.contains('stealth-cover')) return; const primaryEl = $('viewport') || $('contents-frame'); if (!primaryEl) return;
@@ -3031,7 +3037,7 @@ overlayMirrorActive = false; overlaySidebarHovered = false; overlayZenTopHovered
 lastOverlayPayloadKey = ''; ovMirrorNodes.clear(); pendingOverlayFocusEl = null;
 root.classList.remove('is-vertical-hover-expanded', 'is-zen-top-open');
 suppressOverlayMirrorSync = true;
-try { closePopups(); closeOmnibox(); closeModal(); if (!$('find-bar').hidden) closeFind(); } finally { suppressOverlayMirrorSync = false; }
+try { closePopups(); closeOmnibox(); closeModal(); if (!$('find-bar').hidden) closeFind(); hideTabHoverCard(); const st = $('status-toast'); if (st && !st.hidden) { clearTimeout(toastTimer); st.hidden = true; } } finally { suppressOverlayMirrorSync = false; }
 }); }
 function keyIsDigit(k) { return k >= '1' && k <= '9'; }
 bindEvents(); api.getState().then(render); })();

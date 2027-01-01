@@ -108,22 +108,29 @@ if (process.isMainFrame && !isGoogleAuthContext) {
     } catch {}
   };
 
-  const queryAllDeep = (root, selector, out = []) => {
+  const MAX_SHADOW_WALK_NODES = 300;
+  const queryAllDeep = (root, selector, out = [], budget = null) => {
     if (!root) return out;
+    const state = budget || { remaining: MAX_SHADOW_WALK_NODES, allowShadowScan: root !== document };
     try {
       if (root.shadowRoot) {
         attachShadowSubmit(root.shadowRoot);
-        queryAllDeep(root.shadowRoot, selector, out);
+        queryAllDeep(root.shadowRoot, selector, out, state);
       }
       if (typeof root.querySelectorAll === 'function') {
         const matched = root.querySelectorAll(selector);
         for (let i = 0; i < matched.length; i++) out.push(matched[i]);
-        const all = root.querySelectorAll('*');
-        for (let i = 0; i < all.length; i++) {
-          const sr = all[i].shadowRoot;
-          if (sr) {
-            attachShadowSubmit(sr);
-            queryAllDeep(sr, selector, out);
+        if (state.allowShadowScan && state.remaining > 0) {
+          const walker = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT);
+          let node = walker.nextNode();
+          while (node && state.remaining > 0) {
+            state.remaining -= 1;
+            const sr = node.shadowRoot;
+            if (sr) {
+              attachShadowSubmit(sr);
+              queryAllDeep(sr, selector, out, state);
+            }
+            node = walker.nextNode();
           }
         }
       }
@@ -131,7 +138,17 @@ if (process.isMainFrame && !isGoogleAuthContext) {
     return out;
   };
 
-  const isVisibleInput = (el) => el instanceof HTMLInputElement && !el.disabled && !el.readOnly && el.getClientRects().length > 0;
+  const hasPasswordFieldFast = (scope) => {
+    if (!scope || typeof scope.querySelector !== 'function') return false;
+    try {
+      if (scope.querySelector('input[type="password"]')) return true;
+      if (scope !== document) return queryAllDeep(scope, 'input[type="password"]').length > 0;
+    } catch {}
+    return false;
+  };
+
+  const isInteractiveInput = (el) => el instanceof HTMLInputElement && !el.disabled && !el.readOnly;
+  const isVisibleInput = (el) => isInteractiveInput(el) && el.getClientRects().length > 0;
 
   const hasAuthAutocomplete = (el) => {
     const ac = (el?.getAttribute?.('autocomplete') || el?.autocomplete || '').trim().toLowerCase();
@@ -143,12 +160,16 @@ if (process.isMainFrame && !isGoogleAuthContext) {
     if (hasAuthAutocomplete(el)) return true;
     const form = el.form;
     if (!form) return false;
-    return queryAllDeep(form, 'input[type="password"]').length > 0
-      || queryAllDeep(form, 'input[autocomplete]').some(hasAuthAutocomplete);
+    if (hasPasswordFieldFast(form)) return true;
+    try {
+      const acInputs = form.querySelectorAll('input[autocomplete]');
+      for (let i = 0; i < acInputs.length; i++) if (hasAuthAutocomplete(acInputs[i])) return true;
+    } catch {}
+    return false;
   };
 
-  const isUsernameCandidate = (el) => {
-    if (!isVisibleInput(el)) return false;
+  const isUsernameCandidate = (el, { checkLayout = true } = {}) => {
+    if (!(checkLayout ? isVisibleInput(el) : isInteractiveInput(el))) return false;
     if (el.autocomplete === 'username' || el.autocomplete === 'email' || el.type === 'email') return true;
     if (el.type === 'text' || el.type === 'tel') {
       const hint = `${el.name || ''} ${el.id || ''} ${el.placeholder || ''} ${el.autocomplete || ''} ${el.getAttribute?.('aria-label') || ''}`;
@@ -462,16 +483,25 @@ if (process.isMainFrame && !isGoogleAuthContext) {
   };
 
   const captureStepOneUsername = (container) => {
-    const inputs = queryAllDeep(container || document, 'input').filter(isVisibleInput);
+    const scope = container || document;
+    const selector = scope === document
+      ? 'input[autocomplete="username"], input[autocomplete="email"], input[type="email"]'
+      : 'input';
+    const inputs = queryAllDeep(scope, selector).filter(isVisibleInput);
     const userInput = findUsernameInput(inputs);
     if (userInput && isInAuthLikeForm(userInput) && userInput.value.trim()) rememberUsername(userInput.value.trim());
   };
 
   const handleSubmitLike = (container) => {
-    const { username, password } = fields(container, { includeNewPassword: true });
+    const scope = container || document;
+    if (scope === document && !hasPasswordFieldFast(scope)) {
+      captureStepOneUsername(scope);
+      return;
+    }
+    const { username, password } = fields(scope, { includeNewPassword: true });
     if (username?.value?.trim() && (password || isInAuthLikeForm(username))) rememberUsername(username.value.trim());
-    if (password?.value) offer(container);
-    else captureStepOneUsername(container);
+    if (password?.value) offer(scope);
+    else captureStepOneUsername(scope);
   };
 
   const findSubmitButton = (e) => {
@@ -488,12 +518,12 @@ if (process.isMainFrame && !isGoogleAuthContext) {
 
   document.addEventListener('input', e => {
     const target = eventTarget(e);
-    if (isUsernameCandidate(target) && isInAuthLikeForm(target) && target.value.trim()) rememberUsername(target.value.trim());
+    if (isUsernameCandidate(target, { checkLayout: false }) && isInAuthLikeForm(target) && target.value.trim()) rememberUsername(target.value.trim());
   }, true);
 
   document.addEventListener('change', e => {
     const target = eventTarget(e);
-    if (isUsernameCandidate(target) && isInAuthLikeForm(target) && target.value.trim()) rememberUsername(target.value.trim());
+    if (isUsernameCandidate(target, { checkLayout: false }) && isInAuthLikeForm(target) && target.value.trim()) rememberUsername(target.value.trim());
   }, true);
 
   document.addEventListener('submit', e => {
@@ -508,7 +538,12 @@ if (process.isMainFrame && !isGoogleAuthContext) {
       handleSubmitLike(btn.form);
     } else if (btn.type === 'submit') {
       const root = btn.getRootNode?.();
-      handleSubmitLike(root instanceof ShadowRoot ? root : document);
+      const scope = root instanceof ShadowRoot ? root : document;
+      const hit = scope.querySelector?.('input[type="password"], input[autocomplete="username"], input[autocomplete="email"], input[type="email"]');
+      if (hit) {
+        if (hit.type === 'password') handleSubmitLike(scope);
+        else if (isInteractiveInput(hit) && hit.value.trim()) rememberUsername(hit.value.trim());
+      }
     }
   }, true);
 
@@ -536,8 +571,8 @@ if (process.isMainFrame && !isGoogleAuthContext) {
       return;
     }
 
-    const container = target.form || rootNode || document;
-    if (type !== 'password' && !queryAllDeep(container, 'input[type="password"]').length) return;
+    const container = target.form || (rootNode instanceof ShadowRoot ? rootNode : document);
+    if (type !== 'password' && !hasPasswordFieldFast(container)) return;
     const { username, password } = fields(container);
     if (!password || password.value || ![username, password].includes(target)) return;
     const reqUser = username?.value || '';
