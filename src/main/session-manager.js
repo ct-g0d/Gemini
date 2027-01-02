@@ -3,6 +3,20 @@
 const { installLocalFiles } = require('./local-files.js');
 
 const GOOGLE_AUTH_HOST = /(^|\.)(accounts\.google\.[a-z.]+|accounts\.youtube\.com|myaccount\.google\.[a-z.]+|gds\.google\.com)$/i;
+const VERIFICATION_HOST_SUFFIXES = [
+  'captcha-delivery.com', 'datadome.co',
+  'challenges.cloudflare.com', 'cloudflare.com', 'turnstile.com',
+  'hcaptcha.com', 'recaptcha.net', 'gstatic.com',
+  'arkoselabs.com', 'funcaptcha.com', 'octocaptcha.com',
+  'geetest.com', 'gtimg.com', 'qcloud.com', 'aliyuncs.com', 'alicdn.com',
+  'dun.163.com', '163yun.com', 'dingxiang-inc.com', 'fengkongcloud.com',
+  'perimeterx.net', 'px-cloud.net', 'px-cdn.net', 'humansecurity.com',
+  'kasada.io', 'awswaf.com', 'incapsula.com', 'impervadns.net',
+  'friendlycaptcha.com', 'mtcaptcha.com', 'procaptcha.com',
+];
+const VERIFICATION_HOST_TOKEN_RE = /(?:^|[.-])(?:captcha|challenge|datadome|turnstile|arkose|geetest|perimeterx|botguard|octocaptcha)(?:$|[.-])/i;
+const VERIFICATION_PATH_RE = /\/(?:cdn-cgi\/challenge-platform|captcha|datadome|turnstile|recaptcha|hcaptcha)\b/i;
+const PARTITIONED_COOKIE_RE = /(?:^|;)\s*partitioned(?:\s*;|=|\s*$)/i;
 const FIREFOX_AUTH_VERSION = '137.0';
 const BG_RESOURCE_TYPES = new Set(['xhr', 'media', 'webSocket', 'object', 'other']);
 const HTTPS_UPGRADE_TTL_MS = 10_000;
@@ -119,6 +133,28 @@ function safeTopFrameUrl(details) {
   } catch {}
   return typeof details?.referrer === 'string' ? details.referrer : '';
 }
+function safeRequestFrameUrl(details) {
+  try {
+    const frame = details?.frame;
+    if (frame && !frame.isDestroyed?.() && typeof frame.url === 'string' && frame.url) return frame.url;
+  } catch {}
+  return typeof details?.referrer === 'string' ? details.referrer : '';
+}
+function isVerificationUrl(url = '') {
+  if (typeof url !== 'string' || !url) return false;
+  try {
+    const u = new URL(url);
+    if (u.protocol !== 'http:' && u.protocol !== 'https:') return false;
+    const h = u.hostname.toLowerCase().replace(/\.$/, '');
+    if (VERIFICATION_HOST_SUFFIXES.some((s) => h === s || h.endsWith(`.${s}`))) return true;
+    if (VERIFICATION_HOST_TOKEN_RE.test(h)) return true;
+    if (VERIFICATION_PATH_RE.test(u.pathname || '')) return true;
+    return false;
+  } catch { return false; }
+}
+function isPartitionedSetCookie(value = '') {
+  return typeof value === 'string' && PARTITIONED_COOKIE_RE.test(value);
+}
 function hasHeaderKey(headers, lowerName) {
   if (!headers || typeof headers !== 'object') return false;
   for (const k in headers) if (k.toLowerCase() === lowerName) return true;
@@ -149,8 +185,8 @@ function clientHintHeaders(userAgent = '', platform = process.platform) {
   const plat = platform === 'darwin' ? 'macOS' : platform === 'linux' ? 'Linux' : 'Windows';
   const fv = full.split('.').length >= 4 ? full : `${full}.0.0.0`.split('.').slice(0, 4).join('.');
   return {
-    'Sec-CH-UA': `"Not?A_Brand";v="99", "Google Chrome";v="${major}", "Chromium";v="${major}"`,
-    'Sec-CH-UA-Full-Version-List': `"Not?A_Brand";v="99.0.0.0", "Google Chrome";v="${fv}", "Chromium";v="${fv}"`,
+    'Sec-CH-UA': `"Not?A_Brand";v="24", "Chromium";v="${major}", "Google Chrome";v="${major}"`,
+    'Sec-CH-UA-Full-Version-List': `"Not?A_Brand";v="24.0.0.0", "Chromium";v="${fv}", "Google Chrome";v="${fv}"`,
     'Sec-CH-UA-Mobile': '?0', 'Sec-CH-UA-Platform': `"${plat}"`,
     'Sec-CH-UA-Platform-Version': platform === 'win32' ? '"15.0.0"' : '""',
     'Sec-CH-UA-Arch': '"x86"', 'Sec-CH-UA-Bitness': '"64"', 'Sec-CH-UA-Model': '""',
@@ -419,13 +455,25 @@ class SessionManager {
         if (!resp || typeof resp !== 'object' || !hasHeaderKey(resp, 'set-cookie')) return done({});
         const url = details?.url || '';
         const wcId = Number.isInteger(details?.webContentsId) ? details.webContentsId : null;
-        if (details?.resourceType === 'mainFrame' || isGoogleAuthUrl(url) || isLoopbackUrl(url) || (wcId !== null && this.googleAuthWebContentsIds.has(wcId))) return done({});
+        if (details?.resourceType === 'mainFrame' || isGoogleAuthUrl(url) || isLoopbackUrl(url) || isVerificationUrl(url) || (wcId !== null && this.googleAuthWebContentsIds.has(wcId))) return done({});
         const topUrl = safeTopFrameUrl(details);
-        if (!topUrl || !isThirdPartyRequest(url, topUrl)) return done({});
+        const frameUrl = safeRequestFrameUrl(details);
+        if (!topUrl || !isThirdPartyRequest(url, topUrl) || isVerificationUrl(topUrl) || isVerificationUrl(frameUrl)) return done({});
         let stripped = false;
         const next = {};
         for (const [k, v] of Object.entries(resp)) {
-          if (k.toLowerCase() === 'set-cookie') { stripped = true; continue; }
+          if (k.toLowerCase() === 'set-cookie') {
+            if (Array.isArray(v)) {
+              const kept = v.filter(isPartitionedSetCookie);
+              if (kept.length < v.length) stripped = true;
+              if (kept.length) next[k] = kept;
+            } else if (isPartitionedSetCookie(v)) {
+              next[k] = v;
+            } else {
+              stripped = true;
+            }
+            continue;
+          }
           next[k] = v;
         }
         return done(stripped ? { responseHeaders: next } : {});
@@ -437,13 +485,17 @@ class SessionManager {
   _installBeforeSendHeaders(s, { ua = this.userAgentProvider?.() || '', sendDnt = false, sendGpc = false, blockThirdPartyCookies = false } = {}) {
     if (!s?.webRequest || typeof s.webRequest.onBeforeSendHeaders !== 'function') return;
     const normalUa = ua || browserUserAgent();
-    const hintEntries = Object.entries(clientHintHeaders(normalUa));
-    const hintNames = new Set(hintEntries.map(([n]) => n.toLowerCase()));
+    const hints = clientHintHeaders(normalUa);
+    const secChUa = hints['Sec-CH-UA'];
+    const secChUaFull = hints['Sec-CH-UA-Full-Version-List'];
+    const lowEntropyHints = [
+      ['Sec-CH-UA', secChUa],
+      ['Sec-CH-UA-Mobile', hints['Sec-CH-UA-Mobile']],
+      ['Sec-CH-UA-Platform', hints['Sec-CH-UA-Platform']],
+    ];
     const authUa = googleAuthUserAgent();
-    const wildcard = Boolean(sendDnt || sendGpc || blockThirdPartyCookies || this.googleAuthWebContentsIds.size > 0 || this.firefoxUaWebContentsIds.size > 0);
-    this._headerFilterWildcard.set(s, wildcard);
-    const filter = wildcard ? { urls: ['http://*/*', 'https://*/*'] } : { urls: AUTH_HEADER_URLS };
-    s.webRequest.onBeforeSendHeaders(filter, (details, cb) => {
+    this._headerFilterWildcard.set(s, true);
+    s.webRequest.onBeforeSendHeaders({ urls: ['http://*/*', 'https://*/*'] }, (details, cb) => {
       let called = false;
       const done = (res) => { if (!called) { called = true; try { cb(res); } catch {} } };
       try {
@@ -464,22 +516,36 @@ class SessionManager {
           return done({ requestHeaders: headers });
         }
         let restoredUa = false;
+        let secChUaKey = null;
+        let secChUaFullKey = null;
         for (const k in headers) {
-          if (k.toLowerCase() === 'user-agent' && headers[k] === authUa) {
+          const l = k.toLowerCase();
+          if (l === 'user-agent' && headers[k] === authUa) {
             headers[k] = normalUa;
             restoredUa = true;
+          } else if (l === 'sec-ch-ua') {
+            secChUaKey = k;
+          } else if (l === 'sec-ch-ua-full-version-list') {
+            secChUaFullKey = k;
           }
         }
-        if (blockThirdPartyCookies && details?.resourceType !== 'mainFrame' && !loopback && hasHeaderKey(headers, 'cookie')) {
+        if (blockThirdPartyCookies && details?.resourceType !== 'mainFrame' && !loopback && !isVerificationUrl(url) && hasHeaderKey(headers, 'cookie')) {
           const topUrl = safeTopFrameUrl(details);
-          if (topUrl && isThirdPartyRequest(url, topUrl)) {
+          const frameUrl = safeRequestFrameUrl(details);
+          if (topUrl && isThirdPartyRequest(url, topUrl) && !isVerificationUrl(topUrl) && !isVerificationUrl(frameUrl)) {
             for (const k in headers) if (k.toLowerCase() === 'cookie') delete headers[k];
           }
         }
-        if (restoredUa || loopback || !(sendDnt || sendGpc || blockThirdPartyCookies)) {
-          for (const k in headers) if (hintNames.has(k.toLowerCase())) delete headers[k];
-          for (const [k, v] of hintEntries) headers[k] = v;
+        // Keep Sec-CH-UA aligned with real Google Chrome across all normal HTTPS/HTTP requests without injecting unrequested high-entropy headers.
+        if (secChUaKey) {
+          headers[secChUaKey] = secChUa;
+        } else if (restoredUa || loopback || details?.resourceType === 'mainFrame' || details?.resourceType === 'subFrame') {
+          for (const [hk, hv] of lowEntropyHints) {
+            if (!hasHeaderKey(headers, hk.toLowerCase())) headers[hk] = hv;
+            else if (hk === 'Sec-CH-UA') headers[hk] = hv;
+          }
         }
+        if (secChUaFullKey) headers[secChUaFullKey] = secChUaFull;
         if (sendDnt) headers.DNT = '1';
         if (sendGpc) headers['Sec-GPC'] = '1';
         return done({ requestHeaders: headers });
@@ -665,5 +731,5 @@ class SessionManager {
 module.exports = {
   SessionManager, browserAcceptLanguages, browserUserAgent, clientHintHeaders,
   isGoogleAuthUrl, googleAuthUserAgent, extractRegistrableDomain, isThirdPartyRequest,
-  normalizeAllowlistHost, isOriginAllowlisted, AD_HOST_SUFFIXES,
+  normalizeAllowlistHost, isOriginAllowlisted, isVerificationUrl, AD_HOST_SUFFIXES,
 };

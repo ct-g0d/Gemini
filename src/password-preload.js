@@ -37,22 +37,76 @@ try {
       },
       args: [authUa, nativeFirefoxUa],
     });
-  } else if (nativeFirefoxUa && (protocol === 'http:' || protocol === 'https:')) {
-    // Landed on a relying party via 302 redirect out of Google auth before the next navigation resets native UA:
-    // keep window.chrome / navigator.userAgentData intact and expose Chrome navigator.userAgent immediately.
+  } else if (protocol === 'http:' || protocol === 'https:') {
     const chromeVer = process.versions.chrome || '144.0.0.0';
+    const chromeMajor = chromeVer.split('.')[0] || '144';
     const osToken = { darwin: 'Macintosh; Intel Mac OS X 10_15_7', linux: 'X11; Linux x86_64' }[process.platform] || 'Windows NT 10.0; Win64; x64';
     const chromeUa = `Mozilla/5.0 (${osToken}) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${chromeVer} Safari/537.36`;
     contextBridge.executeInMainWorld({
-      func: (ua) => {
+      func: (ua, fullVer, majorVer, fixFirefoxUa) => {
+        const patchedRealms = new WeakSet();
+        const ensureGoogleChromeBrand = (list, fallbackVer) => {
+          if (!Array.isArray(list)) return list;
+          if (list.some((b) => b && b.brand === 'Google Chrome')) return list;
+          const chrom = list.find((b) => b && b.brand === 'Chromium');
+          const ver = chrom?.version || fallbackVer;
+          return [...list, { brand: 'Google Chrome', version: ver }];
+        };
+        const patchRealm = (win) => {
+          try {
+            if (!win || patchedRealms.has(win)) return;
+            patchedRealms.add(win);
+            if (fixFirefoxUa && win.Navigator?.prototype) {
+              const navProto = win.Navigator.prototype;
+              Object.defineProperty(navProto, 'userAgent', { get: () => ua, configurable: true });
+              Object.defineProperty(navProto, 'appVersion', { get: () => ua.replace(/^Mozilla\//, ''), configurable: true });
+              Object.defineProperty(navProto, 'vendor', { get: () => 'Google Inc.', configurable: true });
+            }
+            const uadProto = win.NavigatorUAData?.prototype;
+            if (uadProto) {
+              const brandsDesc = Object.getOwnPropertyDescriptor(uadProto, 'brands');
+              if (brandsDesc && typeof brandsDesc.get === 'function') {
+                Object.defineProperty(uadProto, 'brands', {
+                  get() { return ensureGoogleChromeBrand(brandsDesc.get.call(this), majorVer); },
+                  enumerable: true,
+                  configurable: true,
+                });
+              }
+              const origHigh = uadProto.getHighEntropyValues;
+              if (typeof origHigh === 'function') {
+                Object.defineProperty(uadProto, 'getHighEntropyValues', {
+                  value(hints) {
+                    return origHigh.call(this, hints).then((res) => {
+                      if (!res || typeof res !== 'object') return res;
+                      const out = { ...res };
+                      if (Array.isArray(out.brands)) out.brands = ensureGoogleChromeBrand(out.brands, majorVer);
+                      if (Array.isArray(out.fullVersionList)) out.fullVersionList = ensureGoogleChromeBrand(out.fullVersionList, fullVer);
+                      return out;
+                    });
+                  },
+                  writable: true,
+                  configurable: true,
+                });
+              }
+            }
+          } catch {}
+        };
+        patchRealm(window);
         try {
-          const navProto = Navigator.prototype;
-          Object.defineProperty(navProto, 'userAgent', { get: () => ua, configurable: true });
-          Object.defineProperty(navProto, 'appVersion', { get: () => ua.replace(/^Mozilla\//, ''), configurable: true });
-          Object.defineProperty(navProto, 'vendor', { get: () => 'Google Inc.', configurable: true });
+          const desc = Object.getOwnPropertyDescriptor(HTMLIFrameElement.prototype, 'contentWindow');
+          if (desc && typeof desc.get === 'function') {
+            Object.defineProperty(HTMLIFrameElement.prototype, 'contentWindow', {
+              get() {
+                const win = desc.get.call(this);
+                patchRealm(win);
+                return win;
+              },
+              configurable: true,
+            });
+          }
         } catch {}
       },
-      args: [chromeUa],
+      args: [chromeUa, chromeVer, chromeMajor, nativeFirefoxUa],
     });
   }
 } catch {}
